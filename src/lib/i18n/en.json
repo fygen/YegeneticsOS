@@ -1,0 +1,91 @@
+{
+  "brand": "YEGENETICS // CV-2027",
+  "nav": {
+    "to2d": "2D Circuit",
+    "to3d": "3D Grid",
+    "portal": "Portal",
+    "atsPdf": "ATS CV PDF",
+    "help": "? Help",
+    "fpsOn": "FPS Lock: ON",
+    "fpsOff": "FPS Lock: OFF"
+  },
+  "portal": {
+    "subtitle": "INTERACTIVE TRON PORTFOLIO & ATS CV COMPILER",
+    "chooseMode": "Select Visualization Interface",
+    "enter3dTitle": "3D TRON GRID",
+    "enter3dDesc": "Walk along the pitch-black neon timeline corridor. Inspect 4-sided HTML monoliths, live YouTube demos, and ground date circuit lines.",
+    "enter3dBadge": "WEBGL + CSS3D // DESKTOP & TOUCH",
+    "enter2dTitle": "2D TRON CIRCUIT",
+    "enter2dDesc": "Clean, high-contrast chronological circuit timeline sorted newest to oldest. Ideal for rapid scanning or devices without 3D acceleration.",
+    "enter2dBadge": "FAST // ACCESSIBLE // RESPONSIVE",
+    "webglMissing": "WebGL is unavailable on this device — 2D Circuit mode is recommended.",
+    "recommended": "RECOMMENDED"
+  },
+  "hud": {
+    "pressE": "Press [E] or tap to open Fullscreen",
+    "aboutMonolith": "ABOUT / PROFILE",
+    "jumpTo": "Timeline Jump",
+    "jump": "JUMP",
+    "interact": "OPEN",
+    "dragLook": "Drag to look · Click faces directly",
+    "fpsHint": "Pointer locked · Press ESC to release cursor",
+    "exitFps": "Exit FPS",
+    "enterFps": "FPS Lock [F]",
+    "morphTo2d": "TRANSITIONING TO 2D CIRCUIT...",
+    "morphTo3d": "MATERIALIZING 3D TRON GRID..."
+  },
+  "categories": {
+    "all": "All",
+    "experience": "Experience",
+    "project": "Projects",
+    "education": "Education"
+  },
+  "timeline2d": {
+    "orderNote": "Chronological Order: Newest → Oldest",
+    "searchPlaceholder": "Filter by skill, company, or keyword...",
+    "readFullscreen": "Fullscreen Read",
+    "skillsTitle": "Technical Arsenal",
+    "certsTitle": "Certifications",
+    "atsTitle": "ATS-Ready RenderCV PDFs",
+    "empty": "No timeline items match your filter.",
+    "links": "Links",
+    "details": "Details & Notes"
+  },
+  "reader": {
+    "close": "Close [ESC]",
+    "prev": "Previous",
+    "next": "Next",
+    "videos": "Live Video Demos",
+    "gallery": "Visual Gallery",
+    "links": "External Links",
+    "tech": "Technologies"
+  },
+  "youtube": {
+    "play": "Play",
+    "pause": "Pause",
+    "fullscreen": "Fullscreen",
+    "loadPrompt": "Tap / Click to Play Video"
+  },
+  "help": {
+    "title": "Navigation & Controls Guide",
+    "desktopTitle": "Desktop Controls",
+    "desktopWalk": "Walk forward / backward / strafe (case-insensitive)",
+    "desktopJump": "Jump",
+    "desktopInteract": "Open nearest block in Fullscreen Reader (case-insensitive)",
+    "desktopLook": "Drag mouse anywhere to look around while keeping 3D wall buttons & YouTube clickable. Press F (or click FPS Lock) for mouse-look mode.",
+    "desktopWall": "Click the [Fullscreen] button on any prism wall, scroll Markdown inside walls, or play/fullscreen YouTube directly.",
+    "mobileTitle": "Mobile (Android & iOS) Controls",
+    "mobileJoy": "Virtual Joystick (bottom-left): Walk in any direction along the neon route.",
+    "mobileLook": "Touch & Drag (right half): Look around the 3D arena.",
+    "mobileButtons": "JUMP & OPEN buttons (bottom-right): Jump or open nearby monolith in Fullscreen.",
+    "mobileVideo": "Tap any YouTube card directly to start/pause playback or enter fullscreen.",
+    "gotIt": "Got It"
+  },
+  "faces": {
+    "front": "OVERVIEW",
+    "right": "DETAILS (SCROLL)",
+    "left": "MEDIA & VIDEO",
+    "back": "STACK & LINKS",
+    "fullscreen": "Fullscreen"
+  }
+}

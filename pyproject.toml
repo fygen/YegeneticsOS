@@ -1,0 +1,15 @@
+[project]
+name = "cvauto-pipeline"
+version = "0.1.0"
+description = "Unified Markdown + Frontmatter to SvelteKit static content and RenderCV ATS PDF pipeline"
+requires-python = ">=3.12"
+dependencies = [
+    "rendercv[full]>=2.8",
+    "pyyaml>=6.0",
+    "python-frontmatter>=1.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]

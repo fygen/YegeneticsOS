@@ -1,0 +1,91 @@
+{
+  "brand": "YEGENETICS // CV-2027",
+  "nav": {
+    "to2d": "2D Devre",
+    "to3d": "3D Alan",
+    "portal": "Portal",
+    "atsPdf": "ATS CV PDF",
+    "help": "? Yardım",
+    "fpsOn": "FPS Kilidi: AÇIK",
+    "fpsOff": "FPS Kilidi: KAPALI"
+  },
+  "portal": {
+    "subtitle": "İNTERAKTİF TRON PORTFOLYO & ATS CV DERLEYİCİ",
+    "chooseMode": "Görüntüleme Modunu Seçin",
+    "enter3dTitle": "3D TRON ALANI",
+    "enter3dDesc": "Simsiyah neon tarih rotasında yürüyün. 4 yüzlü canlı HTML bloklarını, YouTube videolarını ve yerdeki neon tarih çizgilerini keşfedin.",
+    "enter3dBadge": "WEBGL + CSS3D // MASAÜSTÜ & DOKUNMATİK",
+    "enter2dTitle": "2D TRON DEVRE AKIŞI",
+    "enter2dDesc": "En yeniden eskiye sıralı, anlaşılır ve sade TRON devre zaman tüneli. Hızlı inceleme veya 3D desteklemeyen telefonlar için idealdir.",
+    "enter2dBadge": "HIZLI // SADE // MOBİL UYUMLU",
+    "webglMissing": "Bu cihazda WebGL desteği bulunamadı — 2D Devre modu önerilir.",
+    "recommended": "ÖNERİLEN"
+  },
+  "hud": {
+    "pressE": "Tam ekran açmak için [E] tuşuna basın veya dokunun",
+    "aboutMonolith": "HAKKIMDA / PROFİL",
+    "jumpTo": "Tarih Atlama",
+    "jump": "ZIPLA",
+    "interact": "AÇ",
+    "dragLook": "Sürükleyerek bak · Duvarlara doğrudan tıkla",
+    "fpsHint": "İmleç kilitli · Çıkmak için ESC'ye basın",
+    "exitFps": "FPS Çıkış",
+    "enterFps": "FPS Kilidi [F]",
+    "morphTo2d": "2D DEVRE ZAMAN TÜNELİNE GEÇİLİYOR...",
+    "morphTo3d": "3D TRON DÜNYASI OLUŞTURULUYOR..."
+  },
+  "categories": {
+    "all": "Tümü",
+    "experience": "Deneyim",
+    "project": "Projeler",
+    "education": "Eğitim"
+  },
+  "timeline2d": {
+    "orderNote": "Kronolojik Sıra: En Yeni → En Eski",
+    "searchPlaceholder": "Teknoloji, şirket veya anahtar kelime ara...",
+    "readFullscreen": "Tam Ekran Oku",
+    "skillsTitle": "Teknik Yetkinlikler",
+    "certsTitle": "Sertifikalar",
+    "atsTitle": "ATS Uyumlu RenderCV PDF'leri",
+    "empty": "Filtreye uyan kayıt bulunamadı.",
+    "links": "Bağlantılar",
+    "details": "Detaylar & Notlar"
+  },
+  "reader": {
+    "close": "Kapat [ESC]",
+    "prev": "Önceki",
+    "next": "Sonraki",
+    "videos": "Canlı Video Demoları",
+    "gallery": "Görsel Galeri",
+    "links": "Dış Bağlantılar",
+    "tech": "Teknolojiler"
+  },
+  "youtube": {
+    "play": "Oynat",
+    "pause": "Duraklat",
+    "fullscreen": "Tam Ekran",
+    "loadPrompt": "Videoyu Oynatmak İçin Dokunun / Tıklayın"
+  },
+  "help": {
+    "title": "Kontroller ve Kullanım Rehberi",
+    "desktopTitle": "Masaüstü Kontrolleri",
+    "desktopWalk": "İleri / geri / yanlara yürüme (büyük/küçük harf fark etmez)",
+    "desktopJump": "Zıplama",
+    "desktopInteract": "Yakındaki bloğu Tam Ekran Okuyucuda açar (büyük/küçük harf fark etmez)",
+    "desktopLook": "Fareyi sürükleyerek etrafa bakın; duvarlardaki butonlar ve YouTube her zaman tıklanabilir kalır. İsterseniz F tuşuyla FPS kilidini açabilirsiniz.",
+    "desktopWall": "Blok duvarlarındaki [Tam Ekran] butonunu kullanın, Markdown metnini kaydırın veya YouTube videosunu doğrudan oynatıp tam ekrana alın.",
+    "mobileTitle": "Mobil (Android & iOS) Kontrolleri",
+    "mobileJoy": "Sanal Joystick (sol alt): Neon rota boyunca istediğiniz yöne yürüyün.",
+    "mobileLook": "Dokunup Sürükle (sağ taraf): 3D alanda etrafa bakın.",
+    "mobileButtons": "ZIPLA ve AÇ butonları (sağ alt): Zıplayın veya yakındaki bloğu Tam Ekran açın.",
+    "mobileVideo": "YouTube oynatıcısına doğrudan dokunarak başlat/durdur yapabilir ve tam ekrana alabilirsiniz.",
+    "gotIt": "Anladım"
+  },
+  "faces": {
+    "front": "ÖZET",
+    "right": "DETAYLAR (KAYDIR)",
+    "left": "MEDYA & VİDEO",
+    "back": "TEKNOLOJİ & LİNKLER",
+    "fullscreen": "Tam Ekran"
+  }
+}

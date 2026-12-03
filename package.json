@@ -1,0 +1,33 @@
+{
+  "name": "cvauto",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build:content": "uv run python scripts/build_pipeline.py",
+    "build:site": "vite build",
+    "build:all": "npm run build:content && npm run build:site",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "translate": "uv run python scripts/translate_content.py"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.4",
+    "lucide-svelte": "^0.511.0",
+    "marked": "^15.0.7",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "^3.0.8",
+    "@sveltejs/kit": "^2.19.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/dompurify": "^3.2.0",
+    "@types/three": "^0.174.0",
+    "svelte": "^5.23.0",
+    "svelte-check": "^4.1.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.1"
+  }
+}

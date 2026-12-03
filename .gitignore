@@ -1,0 +1,12 @@
+node_modules/
+.venv/
+.svelte-kit/
+build/
+static/media/
+static/cv/
+src/lib/generated/
+.rendercv_build/
+__pycache__/
+*.pyc
+.DS_Store
+.env
