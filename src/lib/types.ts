@@ -1,10 +1,22 @@
-export type ViewMode = 'portal' | '3d' | '2d';
+export type ViewMode = 'portal' | '3d' | '2d' | 'arcade';
 export type TransitionDirection = 'idle' | 'to-2d' | 'to-3d';
 export type ItemCategory = 'experience' | 'project' | 'education';
 export type LangCode = 'en' | 'tr';
 export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type GravityMode = 'normal' | 'low' | 'zero';
 export type ThemePreset = 'cyan' | 'amber' | 'violet' | 'red' | 'emerald';
+export type ArcadeDifficulty = 'easy' | 'normal' | 'pro';
+export type ArcadeGameId = 'ricochet';
+
+export interface ArcadeHudState {
+	scorePlayer: number;
+	scoreAi: number;
+	rally: number;
+	discSpeed: number;
+	status: 'ready' | 'serving' | 'playing' | 'paused' | 'won' | 'lost';
+	unlockedIds: string[];
+	countdown: number;
+}
 
 export interface AimTarget {
 	itemId: string;

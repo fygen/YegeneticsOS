@@ -26,7 +26,7 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 	let logEl: HTMLDivElement | undefined = $state();
 
-	const quickChips = ['help', 'theme amber', 'gravity low', 'gravity 0', 'tp vertibird', 'skills', 'cv'];
+	const quickChips = ['help', 'play ricochet', 'theme amber', 'gravity low', 'gravity 0', 'tp vertibird', 'cv'];
 
 	$effect(() => {
 		if (appState.terminalOpen) {
@@ -76,6 +76,7 @@
 					'  theme cyan|amber|violet|red|emerald',
 					'  gravity normal|low|zero       (or 1 | 0)',
 					'  tp <start|keyword>            Teleport in 3D (e.g. tp vertibird, tp kuka)',
+					'  play ricochet | arcade        Launch Neon Ricochet 3D Arcade',
 					'  cv [all|web|deep]             List or open ATS RenderCV PDF',
 					'  lang tr|en                    Switch language',
 					'  quality auto|low|medium|high  3D render quality',
@@ -125,6 +126,13 @@
 			} else {
 				append('err', 'Usage: gravity normal | low | zero (or 0 / 1)');
 			}
+			return;
+		}
+
+		if (cmd === 'arcade' || cmd === 'play') {
+			appState.mode = 'arcade';
+			appState.terminalOpen = false;
+			append('out', 'Launching Neon Ricochet Arena...');
 			return;
 		}
 

@@ -5,6 +5,7 @@
 	import TopNavbar from '$lib/components/TopNavbar.svelte';
 	import YegeneticsScene from '$lib/components/YegeneticsScene.svelte';
 	import Timeline2D from '$lib/components/Timeline2D.svelte';
+	import ArcadeScene from '$lib/components/ArcadeScene.svelte';
 	import FullscreenReader from '$lib/components/FullscreenReader.svelte';
 	import HelpModal from '$lib/components/HelpModal.svelte';
 	import ModeTransition from '$lib/components/ModeTransition.svelte';
@@ -21,12 +22,15 @@
 		return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
-	async function switchMode(target: '3d' | '2d' | 'portal') {
+	async function switchMode(target: '3d' | '2d' | 'arcade' | 'portal') {
 		if (target === appState.mode || appState.transition !== 'idle') return;
 		appState.pdfMenuOpen = false;
 
-		if (target === 'portal') {
-			appState.mode = 'portal';
+		if (target === 'portal' || target === 'arcade') {
+			entering2dFrom3d = false;
+			entering3dFrom2d = false;
+			exiting2dTo3d = false;
+			appState.mode = target;
 			return;
 		}
 
@@ -85,9 +89,12 @@
 			onReady={(w) => {
 				worldRef = w;
 			}}
+			onEnterArcade={() => switchMode('arcade')}
 		/>
 	{:else if appState.mode === '2d'}
 		<Timeline2D enteringFrom3d={entering2dFrom3d} exitingTo3d={exiting2dTo3d} />
+	{:else if appState.mode === 'arcade'}
+		<ArcadeScene onExitTo3d={() => switchMode('3d')} />
 	{/if}
 {/if}
 

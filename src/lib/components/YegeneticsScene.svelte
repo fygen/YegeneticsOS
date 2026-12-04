@@ -8,10 +8,11 @@
 
 	interface Props {
 		onReady?: (world: YegeneticsWorld) => void;
+		onEnterArcade?: () => void;
 		animateEntrance?: boolean;
 	}
 
-	let { onReady, animateEntrance = false }: Props = $props();
+	let { onReady, onEnterArcade, animateEntrance = false }: Props = $props();
 
 	let viewportEl: HTMLDivElement | undefined = $state();
 	let world: YegeneticsWorld | null = null;
@@ -53,11 +54,16 @@
 					onToggleTerminal: () => {
 						appState.terminalOpen = !appState.terminalOpen;
 					},
+					onEnterArcade: () => {
+						onEnterArcade?.();
+					},
 					onTelemetry: (stats) => {
 						appState.telemetry = stats;
 					},
 					onWebGLError: (err) => {
-						appState.pushDebugLog(`WebGL Init Error: ${String(err)}`);
+						const msg = err instanceof Error ? err.message : String(err);
+						appState.webglDiagnostic = msg;
+						appState.pushDebugLog(`WebGL Init Error: ${msg}`);
 						appState.webglSupported = false;
 						appState.showToast(t('hud.webglFallback', appState.lang), 3400);
 						appState.mode = '2d';

@@ -12,14 +12,15 @@
 		Volume2,
 		VolumeX,
 		Music,
-		Download
+		Download,
+		Gamepad2
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { withBase } from '$lib/utils/markdown';
 
 	interface Props {
-		onSwitchMode: (target: '3d' | '2d' | 'portal') => void;
+		onSwitchMode: (target: '3d' | '2d' | 'arcade' | 'portal') => void;
 	}
 
 	let { onSwitchMode }: Props = $props();
@@ -60,10 +61,40 @@
 				<GitBranch size={15} />
 				<span>{t('nav.to2d', appState.lang)}</span>
 			</button>
+
+			<button type="button" class="nav-btn neon-violet" onclick={() => onSwitchMode('arcade')}>
+				<Gamepad2 size={15} />
+				<span>{t('nav.arcade', appState.lang)}</span>
+			</button>
 		{:else if appState.mode === '2d'}
 			<button type="button" class="nav-btn neon-cyan" onclick={() => onSwitchMode('3d')}>
 				<Box size={15} />
 				<span>{t('nav.to3d', appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-violet" onclick={() => onSwitchMode('arcade')}>
+				<Gamepad2 size={15} />
+				<span>{t('nav.arcade', appState.lang)}</span>
+			</button>
+		{:else if appState.mode === 'arcade'}
+			<button
+				type="button"
+				class="nav-btn"
+				onclick={() => appState.cycleQuality()}
+				title={t('quality.label', appState.lang)}
+			>
+				<Gauge size={14} />
+				<span class="hide-sm">{t(`quality.${appState.quality}`, appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-cyan" onclick={() => onSwitchMode('3d')}>
+				<Box size={15} />
+				<span>{t('nav.to3d', appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-amber" onclick={() => onSwitchMode('2d')}>
+				<GitBranch size={15} />
+				<span>{t('nav.to2d', appState.lang)}</span>
 			</button>
 		{/if}
 
@@ -289,6 +320,12 @@
 		border-color: rgba(0, 240, 255, 0.75);
 		color: var(--neon-cyan);
 		background: rgba(0, 240, 255, 0.14);
+	}
+
+	.nav-btn.neon-violet {
+		border-color: rgba(180, 76, 255, 0.72);
+		color: #e4baff;
+		background: rgba(180, 76, 255, 0.14);
 	}
 
 	.install-btn {

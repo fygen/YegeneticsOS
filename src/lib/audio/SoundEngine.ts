@@ -216,6 +216,80 @@ class SoundEngine {
 		osc.stop(now + 0.025);
 	}
 
+	playRicochet(speedRatio = 1) {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'triangle';
+		const baseFreq = 320 + Math.min(2, Math.max(0.6, speedRatio)) * 180;
+		osc.frequency.setValueAtTime(baseFreq, now);
+		osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.72, now + 0.08);
+		gain.gain.setValueAtTime(0.06, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.09);
+	}
+
+	playPaddleHit(boosted = false) {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = boosted ? 'sawtooth' : 'sine';
+		osc.frequency.setValueAtTime(boosted ? 480 : 280, now);
+		osc.frequency.exponentialRampToValueAtTime(boosted ? 820 : 420, now + 0.11);
+		gain.gain.setValueAtTime(boosted ? 0.085 : 0.07, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.13);
+	}
+
+	playTargetUnlock() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const notes = [523.25, 659.25, 783.99];
+		notes.forEach((freq, idx) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'triangle';
+			const t0 = now + idx * 0.055;
+			osc.frequency.setValueAtTime(freq, t0);
+			gain.gain.setValueAtTime(0.06, t0);
+			gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(t0);
+			osc.stop(t0 + 0.12);
+		});
+	}
+
+	playGoal(scoredByPlayer: boolean) {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'triangle';
+		if (scoredByPlayer) {
+			osc.frequency.setValueAtTime(392, now);
+			osc.frequency.setValueAtTime(523.25, now + 0.09);
+			osc.frequency.setValueAtTime(783.99, now + 0.18);
+		} else {
+			osc.frequency.setValueAtTime(260, now);
+			osc.frequency.exponentialRampToValueAtTime(88, now + 0.3);
+		}
+		gain.gain.setValueAtTime(0.09, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.35);
+	}
+
 	private startAmbient() {
 		if (!this.ctx || this.ctx.state !== 'running' || this.ambientNodes) return;
 		try {

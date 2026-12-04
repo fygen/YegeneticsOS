@@ -3,6 +3,7 @@ import { soundEngine } from '$lib/audio/SoundEngine';
 import type { AimTarget, CvItem, GravityMode, LangCode, PdfEntry, PerfTelemetry, ProfileData, QualityLevel } from '$lib/types';
 import { ControlsManager, type BoxObstacle } from './ControlsManager';
 import { createAboutFaceTextures, createItemFaceTextures, type FaceTextureSet } from './FaceTextureFactory';
+import { createSafeWebGLRenderer, disposeWebGLRenderer } from './webgl';
 
 export interface ColumnNode {
 	id: string;
@@ -27,6 +28,7 @@ export interface WorldCallbacks {
 	onSprintChange: (sprinting: boolean) => void;
 	onCrouchChange: (crouching: boolean) => void;
 	onToggleTerminal: () => void;
+	onEnterArcade?: () => void;
 	onTelemetry?: (stats: PerfTelemetry) => void;
 	onWebGLError?: (err: unknown) => void;
 	isModalOpen: () => boolean;
@@ -55,6 +57,8 @@ export class YegeneticsWorld {
 	private pathRibbonMat: THREE.MeshBasicMaterial | null = null;
 	private gravityMode: GravityMode = 'normal';
 	private elapsedZeroG = 0;
+	private readonly arcadeGatePos = new THREE.Vector3(-5.6, 0, 2.2);
+	private arcadeGateTriggered = false;
 
 	private columns: ColumnNode[] = [];
 	private interactableMeshes: THREE.Mesh[] = [];
@@ -67,6 +71,8 @@ export class YegeneticsWorld {
 
 	private rafId = 0;
 	private pausedHidden = false;
+	private contextLost = false;
+	private disposeContextListeners: (() => void) | null = null;
 	private clock = new THREE.Clock();
 	private resizeObserver: ResizeObserver;
 
@@ -119,10 +125,19 @@ export class YegeneticsWorld {
 		this.camera = new THREE.PerspectiveCamera(65, width / height, 0.1, 210);
 
 		try {
-			this.renderer = new THREE.WebGLRenderer({
+			const created = createSafeWebGLRenderer({
 				antialias: !isTouch && initialQuality === 'high',
-				powerPreference: 'high-performance'
+				onContextLost: () => {
+					this.contextLost = true;
+				},
+				onContextRestored: () => {
+					this.contextLost = false;
+					this.clock.getDelta();
+				}
 			});
+			this.renderer = created.renderer;
+			this.rendererLabel = created.rendererLabel;
+			this.disposeContextListeners = created.disposeContextListeners;
 		} catch (err) {
 			this.callbacks.onWebGLError?.(err);
 			throw err;
@@ -138,23 +153,17 @@ export class YegeneticsWorld {
 		this.renderer.domElement.style.touchAction = 'none';
 		container.appendChild(this.renderer.domElement);
 
-		try {
-			const gl = this.renderer.getContext();
-			const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-			if (dbg) {
-				this.rendererLabel = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)).slice(0, 42);
-			}
-		} catch {
-			// Safe fallback label
-		}
-
 		this.controls = new ControlsManager(this.camera, container, {
 			onInteract: () => {
 				if (this.controls.isPointerLocked()) {
 					const hit = this.raycastCenter();
 					if (hit) {
 						this.controls.exitPointerLock();
-						this.callbacks.onOpenFullscreen(hit.itemId, { autoVideo: hit.isVideo, fromFps: true });
+						if (hit.itemId === '__arcade__') {
+							this.callbacks.onEnterArcade?.();
+						} else {
+							this.callbacks.onOpenFullscreen(hit.itemId, { autoVideo: hit.isVideo, fromFps: true });
+						}
 						return;
 					}
 				}
@@ -423,7 +432,68 @@ export class YegeneticsWorld {
 		this.worldDisposables.push(coreGeo, coreMat, ringGeo, ringMat, edgeBase, mergedEdgeGeo, mergedEdgeMat);
 
 		this.createGroundPathRibbon(pathPoints);
+		this.createArcadeGate(lang);
 		this.controls.setObstacles(obstacles, -(items.length + 2) * zSpacing);
+	}
+
+	private createArcadeGate(lang: LangCode) {
+		const gateGroup = new THREE.Group();
+		gateGroup.position.copy(this.arcadeGatePos);
+		gateGroup.rotation.y = 0.42;
+
+		const pillarGeo = new THREE.BoxGeometry(0.26, 3.6, 0.26);
+		const pillarMat = new THREE.MeshBasicMaterial({ color: 0xb44cff });
+		const leftP = new THREE.Mesh(pillarGeo, pillarMat);
+		leftP.position.set(-1.35, 1.8, 0);
+		const rightP = new THREE.Mesh(pillarGeo, pillarMat);
+		rightP.position.set(1.35, 1.8, 0);
+
+		const topGeo = new THREE.BoxGeometry(3.1, 0.28, 0.3);
+		const topBar = new THREE.Mesh(topGeo, pillarMat);
+		topBar.position.set(0, 3.65, 0);
+
+		// Portal shimmer plane (clickable via Raycaster!)
+		const portalGeo = new THREE.PlaneGeometry(2.44, 3.4);
+		const portalMat = new THREE.MeshBasicMaterial({
+			color: 0xff9e00,
+			transparent: true,
+			opacity: 0.24,
+			side: THREE.DoubleSide
+		});
+		const portalPlane = new THREE.Mesh(portalGeo, portalMat);
+		portalPlane.position.set(0, 1.75, 0);
+		const gateLabel = lang === 'tr' ? 'ARCADE KAPISI // NEON RICOCHET' : 'ARCADE GATE // NEON RICOCHET';
+		portalPlane.userData = { itemId: '__arcade__', title: gateLabel, face: 'front', hasVideo: false };
+		this.interactableMeshes.push(portalPlane);
+
+		// Neon sign header above gate
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 128;
+		const c2d = canvas.getContext('2d')!;
+		c2d.fillStyle = '#070412';
+		c2d.fillRect(4, 8, 504, 112);
+		c2d.strokeStyle = '#ff9e00';
+		c2d.lineWidth = 4;
+		c2d.strokeRect(4, 8, 504, 112);
+		c2d.fillStyle = '#ffd38a';
+		c2d.font = 'bold 28px ui-monospace, Menlo, monospace';
+		c2d.textAlign = 'center';
+		c2d.textBaseline = 'middle';
+		c2d.fillText(gateLabel, 256, 64);
+
+		const signTex = new THREE.CanvasTexture(canvas);
+		signTex.generateMipmaps = false;
+		signTex.minFilter = THREE.LinearFilter;
+		signTex.colorSpace = THREE.SRGBColorSpace;
+		const signGeo = new THREE.PlaneGeometry(3.2, 0.8);
+		const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
+		const signMesh = new THREE.Mesh(signGeo, signMat);
+		signMesh.position.set(0, 4.28, 0);
+
+		gateGroup.add(leftP, rightP, topBar, portalPlane, signMesh);
+		this.worldGroup.add(gateGroup);
+		this.worldDisposables.push(pillarGeo, pillarMat, topGeo, portalGeo, portalMat, signTex, signGeo, signMat);
 	}
 
 	private createColumnNode(
@@ -639,6 +709,10 @@ export class YegeneticsWorld {
 			hasVideo: boolean;
 		};
 		const uvY = hit.uv ? hit.uv.y : 0.5;
+		if (itemId === '__arcade__') {
+			this.callbacks.onEnterArcade?.();
+			return;
+		}
 		const isVideoHotspot = face === 'left' && hasVideo && uvY > 0.3 && uvY < 0.85;
 		this.callbacks.onOpenFullscreen(itemId, { autoVideo: isVideoHotspot, fromFps: false });
 	}
@@ -663,6 +737,10 @@ export class YegeneticsWorld {
 		const target = this.raycastCenter();
 		if (!target) return;
 		this.controls.exitPointerLock();
+		if (target.itemId === '__arcade__') {
+			this.callbacks.onEnterArcade?.();
+			return;
+		}
 		this.callbacks.onOpenFullscreen(target.itemId, { autoVideo: target.isVideo, fromFps: true });
 	}
 
@@ -746,6 +824,7 @@ export class YegeneticsWorld {
 	private startLoop() {
 		const tick = () => {
 			this.rafId = requestAnimationFrame(tick);
+			if (this.pausedHidden || this.contextLost) return;
 			const dt = this.clock.getDelta();
 			this.frameCounter++;
 
@@ -835,6 +914,16 @@ export class YegeneticsWorld {
 			this.currentNearest = nextNearest;
 			this.callbacks.onNearestChange(nextNearest);
 		}
+
+		// Walk-through ARCADE GATE trigger
+		if (!this.arcadeGateTriggered && !this.callbacks.isModalOpen()) {
+			const gateDist = Math.hypot(px - this.arcadeGatePos.x, pz - this.arcadeGatePos.z);
+			if (gateDist < 1.8 && this.camera.position.y < 4.5) {
+				this.arcadeGateTriggered = true;
+				this.controls.exitPointerLock();
+				this.callbacks.onEnterArcade?.();
+			}
+		}
 	}
 
 	private updateTelemetryAndDrs(dt: number) {
@@ -887,7 +976,8 @@ export class YegeneticsWorld {
 		this.sharedFaceGeo.dispose();
 		this.placeholderFaceMat.dispose();
 		for (const d of this.disposables) d.dispose();
-		this.renderer.dispose();
+		this.disposeContextListeners?.();
+		disposeWebGLRenderer(this.renderer);
 		this.renderer.domElement.remove();
 	}
 }

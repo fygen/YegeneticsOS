@@ -1,8 +1,11 @@
 import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { probeWebGL } from '$lib/three/webgl';
 import type {
 	AimTarget,
+	ArcadeDifficulty,
+	ArcadeGameId,
 	CvItem,
 	GeneratedContent,
 	GravityMode,
@@ -34,16 +37,7 @@ export interface BeforeInstallPromptEvent extends Event {
 }
 
 export function detectWebGLSupport(): boolean {
-	if (typeof window === 'undefined') return false;
-	try {
-		const canvas = document.createElement('canvas');
-		return Boolean(
-			window.WebGLRenderingContext &&
-				(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
-		);
-	} catch {
-		return false;
-	}
+	return probeWebGL().supported;
 }
 
 function detectInitialLang(): LangCode {
@@ -68,6 +62,8 @@ function detectDebugMode(): boolean {
 	return new URLSearchParams(window.location.search).get('debug') === '1';
 }
 
+const initialWebGLProbe = probeWebGL();
+
 class AppState {
 	mode = $state<ViewMode>('portal');
 	transition = $state<TransitionDirection>('idle');
@@ -77,7 +73,8 @@ class AppState {
 	gravityMode = $state<GravityMode>('normal');
 	categoryFilter = $state<'all' | ItemCategory>('all');
 	searchQuery = $state<string>('');
-	webglSupported = $state<boolean>(detectWebGLSupport());
+	webglSupported = $state<boolean>(initialWebGLProbe.supported);
+	webglDiagnostic = $state<string | null>(initialWebGLProbe.reason);
 	readerItemId = $state<string | null>(null);
 	readerAutoVideo = $state<boolean>(false);
 	resumeFpsOnClose = $state<boolean>(false);
@@ -105,6 +102,11 @@ class AppState {
 	// Audio state
 	sfxEnabled = $state<boolean>(soundEngine.isSfxEnabled());
 	musicEnabled = $state<boolean>(soundEngine.isMusicEnabled());
+
+	// Arcade state
+	arcadeGame = $state<ArcadeGameId>('ricochet');
+	arcadeDifficulty = $state<ArcadeDifficulty>('normal');
+	arcadeUnlockedIds = $state<string[]>([]);
 
 	// PWA state
 	canInstallPwa = $state<boolean>(false);
@@ -290,6 +292,22 @@ class AppState {
 	pushDebugLog(msg: string) {
 		const ts = new Date().toISOString().slice(11, 19);
 		this.debugLogs = [`[${ts}] ${msg}`, ...this.debugLogs].slice(0, 60);
+	}
+
+	recheckWebGL(): boolean {
+		const res = probeWebGL();
+		this.webglSupported = res.supported;
+		this.webglDiagnostic = res.reason;
+		this.pushDebugLog(
+			`WebGL probe: supported=${res.supported} renderer=${res.rendererInfo || 'none'} reason=${res.reason || 'ok'}`
+		);
+		return res.supported;
+	}
+
+	unlockArcadeItem(id: string) {
+		if (!this.arcadeUnlockedIds.includes(id)) {
+			this.arcadeUnlockedIds = [...this.arcadeUnlockedIds, id];
+		}
 	}
 }
 

@@ -47,6 +47,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
       - name: Build static SvelteKit site
         env:
           # For <username>.github.io root repos set BASE_PATH="" via repo variable BASE_PATH;

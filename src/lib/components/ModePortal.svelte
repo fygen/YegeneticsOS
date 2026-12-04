@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { Box, GitBranch, FileDown, Globe, AlertTriangle, Download } from 'lucide-svelte';
+	import { Box, GitBranch, FileDown, Globe, AlertTriangle, Download, Gamepad2, RefreshCw } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { withBase } from '$lib/utils/markdown';
 
 	interface Props {
-		onSelectMode: (target: '3d' | '2d') => void;
+		onSelectMode: (target: '3d' | '2d' | 'arcade') => void;
 	}
 
 	let { onSelectMode }: Props = $props();
@@ -13,6 +13,20 @@
 	const showInstall = $derived(
 		!appState.isStandalone && (appState.canInstallPwa || appState.isIosBrowser)
 	);
+
+	function handleRetryWebGL() {
+		const ok = appState.recheckWebGL();
+		if (ok) {
+			appState.showToast(t('portal.webglRecovered', appState.lang), 2200);
+		}
+	}
+
+	function handleSelect(target: '3d' | '2d' | 'arcade') {
+		if ((target === '3d' || target === 'arcade') && !appState.webglSupported) {
+			appState.recheckWebGL();
+		}
+		onSelectMode(target);
+	}
 </script>
 
 <section class="portal-shell">
@@ -40,7 +54,17 @@
 		{#if !appState.webglSupported}
 			<div class="webgl-warn">
 				<AlertTriangle size={18} />
-				<span>{t('portal.webglMissing', appState.lang)}</span>
+				<div class="webgl-warn-body">
+					<span class="webgl-warn-title">{t('portal.webglMissing', appState.lang)}</span>
+					{#if appState.webglDiagnostic}
+						<span class="webgl-warn-diag">{appState.webglDiagnostic}</span>
+					{/if}
+					<span class="webgl-warn-hint">{t('portal.webglHint', appState.lang)}</span>
+				</div>
+				<button type="button" class="webgl-retry-btn" onclick={handleRetryWebGL}>
+					<RefreshCw size={14} />
+					<span>{t('portal.webglRetry', appState.lang)}</span>
+				</button>
 			</div>
 		{/if}
 
@@ -51,7 +75,7 @@
 				type="button"
 				class="mode-btn mode-3d"
 				class:dimmed={!appState.webglSupported}
-				onclick={() => onSelectMode('3d')}
+				onclick={() => handleSelect('3d')}
 			>
 				<div class="mode-top">
 					<Box size={32} />
@@ -64,7 +88,7 @@
 				{/if}
 			</button>
 
-			<button type="button" class="mode-btn mode-2d" onclick={() => onSelectMode('2d')}>
+			<button type="button" class="mode-btn mode-2d" onclick={() => handleSelect('2d')}>
 				<div class="mode-top">
 					<GitBranch size={32} />
 					<span class="mode-badge">{t('portal.enter2dBadge', appState.lang)}</span>
@@ -74,6 +98,20 @@
 				{#if !appState.webglSupported}
 					<span class="rec-tag amber">{t('portal.recommended', appState.lang)}</span>
 				{/if}
+			</button>
+
+			<button
+				type="button"
+				class="mode-btn mode-arcade"
+				class:dimmed={!appState.webglSupported}
+				onclick={() => handleSelect('arcade')}
+			>
+				<div class="mode-top">
+					<Gamepad2 size={32} />
+					<span class="mode-badge">{t('portal.enterArcadeBadge', appState.lang)}</span>
+				</div>
+				<h2>{t('portal.enterArcadeTitle', appState.lang)}</h2>
+				<p>{t('portal.enterArcadeDesc', appState.lang)}</p>
 			</button>
 		</div>
 
@@ -204,13 +242,56 @@
 		margin-top: 16px;
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
 		padding: 10px 14px;
 		border-radius: 8px;
 		border: 1px solid rgba(255, 158, 0, 0.6);
 		background: rgba(255, 158, 0, 0.1);
 		color: #ffd38a;
 		font-size: 0.85rem;
+	}
+
+	.webgl-warn-body {
+		flex: 1 1 260px;
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+
+	.webgl-warn-title {
+		font-weight: 600;
+	}
+
+	.webgl-warn-diag {
+		font-family: var(--font-mono);
+		font-size: 0.74rem;
+		color: #ffb85c;
+		opacity: 0.92;
+	}
+
+	.webgl-warn-hint {
+		font-size: 0.76rem;
+		color: var(--text-muted);
+	}
+
+	.webgl-retry-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 7px 12px;
+		border-radius: 7px;
+		border: 1px solid rgba(255, 158, 0, 0.75);
+		background: rgba(255, 158, 0, 0.18);
+		color: #fff;
+		font-family: var(--font-mono);
+		font-size: 0.76rem;
+		cursor: pointer;
+	}
+
+	.webgl-retry-btn:hover {
+		background: rgba(255, 158, 0, 0.3);
 	}
 
 	.choose-label {
@@ -224,11 +305,11 @@
 
 	.mode-grid {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 18px;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 16px;
 	}
 
-	@media (max-width: 720px) {
+	@media (max-width: 860px) {
 		.mode-grid {
 			grid-template-columns: 1fr;
 		}
@@ -268,6 +349,21 @@
 		transform: translateY(-3px);
 		border-color: var(--neon-amber);
 		box-shadow: 0 0 34px rgba(255, 158, 0, 0.32);
+	}
+
+	.mode-arcade {
+		border: 1.5px solid rgba(180, 76, 255, 0.65);
+		box-shadow: 0 0 24px rgba(180, 76, 255, 0.14);
+	}
+
+	.mode-arcade:hover {
+		transform: translateY(-3px);
+		border-color: var(--neon-violet);
+		box-shadow: 0 0 34px rgba(180, 76, 255, 0.35);
+	}
+
+	.mode-arcade .mode-top {
+		color: #d69bff;
 	}
 
 	.mode-btn.dimmed {
