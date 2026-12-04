@@ -6,7 +6,66 @@ export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type GravityMode = 'normal' | 'low' | 'zero';
 export type ThemePreset = 'cyan' | 'amber' | 'violet' | 'red' | 'emerald';
 export type ArcadeDifficulty = 'easy' | 'normal' | 'pro';
-export type ArcadeGameId = 'ricochet';
+export type ArcadeGameId = 'arena3d' | 'ricochet';
+export type NetMode = 'offline' | 'wifi-auto' | 'room-code' | 'qr-host' | 'qr-guest';
+export type NetStatus = 'idle' | 'connecting' | 'connected' | 'error';
+export type SwingStyle = 'straight' | 'forehand' | 'backhand' | 'vertical';
+
+export interface RemotePeerState {
+	id: string;
+	name: string;
+	color: string;
+	scene: ViewMode;
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+	pitch: number;
+	crouching: boolean;
+	sprinting: boolean;
+	hasDisc: boolean;
+	parryActive: boolean;
+	desynced: boolean;
+	score: number;
+	pingMs: number;
+	lastSeen: number;
+}
+
+export interface DiscThrowEvent {
+	discId: string;
+	ownerId: string;
+	ownerColor: string;
+	px: number;
+	py: number;
+	pz: number;
+	vx: number;
+	vy: number;
+	vz: number;
+	sx: number;
+	sy: number;
+	sz: number;
+	style: SwingStyle;
+}
+
+export interface Arena3DHudState {
+	score: number;
+	deaths: number;
+	combo: number;
+	discReady: boolean;
+	discReturning: boolean;
+	parryCooldownPct: number;
+	parryActive: boolean;
+	charging: boolean;
+	chargeStyle: SwingStyle;
+	chargePct: number;
+	desynced: boolean;
+	desyncTimer: number;
+	lastKiller: string;
+	botActive: boolean;
+	peerScores: Array<{ id: string; name: string; color: string; score: number; isSelf?: boolean }>;
+	incomingParryPrompt: { active: boolean; screenX: number; screenY: number; dist: number } | null;
+	unlockedIds: string[];
+}
 
 export interface ArcadeHudState {
 	scorePlayer: number;

@@ -13,7 +13,9 @@
 		VolumeX,
 		Music,
 		Download,
-		Gamepad2
+		Gamepad2,
+		Wifi,
+		QrCode
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -100,6 +102,32 @@
 
 		<button
 			type="button"
+			class="nav-btn net-pill"
+			class:net-online={appState.netPeerCount > 0}
+			onclick={() => {
+				appState.netDrawerOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('net.title', appState.lang)}
+		>
+			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
+				<QrCode size={14} />
+			{:else}
+				<Wifi size={14} />
+			{/if}
+			<span>
+				{#if appState.netMode === 'offline'}
+					{t('net.pillSolo', appState.lang)}
+				{:else if appState.netPeerCount > 0}
+					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
+				{:else}
+					{appState.netRoomLabel || 'Wi-Fi'}
+				{/if}
+			</span>
+		</button>
+
+		<button
+			type="button"
 			class="nav-btn icon-only"
 			class:active-pill={appState.sfxEnabled}
 			onclick={() => appState.toggleSfx()}
@@ -115,6 +143,32 @@
 
 		<button
 			type="button"
+			class="nav-btn net-pill"
+			class:net-online={appState.netPeerCount > 0}
+			onclick={() => {
+				appState.netDrawerOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('net.title', appState.lang)}
+		>
+			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
+				<QrCode size={14} />
+			{:else}
+				<Wifi size={14} />
+			{/if}
+			<span>
+				{#if appState.netMode === 'offline'}
+					{t('net.pillSolo', appState.lang)}
+				{:else if appState.netPeerCount > 0}
+					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
+				{:else}
+					{appState.netRoomLabel || 'Wi-Fi'}
+				{/if}
+			</span>
+		</button>
+
+		<button
+			type="button"
 			class="nav-btn icon-only"
 			class:active-pill={appState.musicEnabled}
 			onclick={() => appState.toggleMusic()}
@@ -122,6 +176,32 @@
 			aria-label="Toggle Ambient Synth"
 		>
 			<Music size={14} />
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn net-pill"
+			class:net-online={appState.netPeerCount > 0}
+			onclick={() => {
+				appState.netDrawerOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('net.title', appState.lang)}
+		>
+			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
+				<QrCode size={14} />
+			{:else}
+				<Wifi size={14} />
+			{/if}
+			<span>
+				{#if appState.netMode === 'offline'}
+					{t('net.pillSolo', appState.lang)}
+				{:else if appState.netPeerCount > 0}
+					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
+				{:else}
+					{appState.netRoomLabel || 'Wi-Fi'}
+				{/if}
+			</span>
 		</button>
 
 		<button
@@ -198,6 +278,32 @@
 		>
 			<HelpCircle size={15} />
 			<span class="hide-sm">{t('nav.help', appState.lang)}</span>
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn net-pill"
+			class:net-online={appState.netPeerCount > 0}
+			onclick={() => {
+				appState.netDrawerOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('net.title', appState.lang)}
+		>
+			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
+				<QrCode size={14} />
+			{:else}
+				<Wifi size={14} />
+			{/if}
+			<span>
+				{#if appState.netMode === 'offline'}
+					{t('net.pillSolo', appState.lang)}
+				{:else if appState.netPeerCount > 0}
+					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
+				{:else}
+					{appState.netRoomLabel || 'Wi-Fi'}
+				{/if}
+			</span>
 		</button>
 
 		<button
@@ -337,6 +443,18 @@
 	.help-btn {
 		border-color: rgba(180, 76, 255, 0.6);
 		color: #e4baff;
+	}
+
+	.net-pill {
+		border-color: rgba(0, 240, 255, 0.45);
+		color: var(--neon-ice);
+	}
+
+	.net-pill.net-online {
+		border-color: var(--neon-green);
+		background: rgba(0, 255, 157, 0.14);
+		color: #b5ffe1;
+		box-shadow: 0 0 10px rgba(0, 255, 157, 0.25);
 	}
 
 	.icon-only {

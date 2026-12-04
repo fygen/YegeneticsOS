@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { networkManager } from '$lib/net/NetworkManager';
 import type { AimTarget, CvItem, GravityMode, LangCode, PdfEntry, PerfTelemetry, ProfileData, QualityLevel } from '$lib/types';
 import { ControlsManager, type BoxObstacle } from './ControlsManager';
 import { createAboutFaceTextures, createItemFaceTextures, type FaceTextureSet } from './FaceTextureFactory';
+import { RemoteAvatarManager } from './RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from './webgl';
 
 export interface ColumnNode {
@@ -52,6 +54,7 @@ export class YegeneticsWorld {
 	private camera: THREE.PerspectiveCamera;
 	private renderer: THREE.WebGLRenderer;
 	private controls: ControlsManager;
+	private remoteAvatars: RemoteAvatarManager;
 
 	private floorShaderMat: THREE.ShaderMaterial | null = null;
 	private pathRibbonMat: THREE.MeshBasicMaterial | null = null;
@@ -193,6 +196,7 @@ export class YegeneticsWorld {
 		});
 
 		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
+		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 		this.setupLightsAndShaderFloor();
 
 		this.resizeObserver = new ResizeObserver(() => this.handleResize());
@@ -857,6 +861,10 @@ export class YegeneticsWorld {
 
 			this.updateProximityPoolAndLights();
 
+			// Sync Safe-Lobby Neon Cyber Avatars over WebRTC / Offline QR
+			networkManager.publishPose('3d', this.controls.getPoseSnapshot());
+			this.remoteAvatars.update(dt, networkManager.getPeersForScene('3d'));
+
 			if (this.controls.isPointerLocked() && this.frameCounter % 4 === 0 && !this.callbacks.isModalOpen()) {
 				const aim = this.raycastCenter();
 				const aimKey = aim ? `${aim.itemId}:${aim.isVideo ? 'v' : 'r'}` : '';
@@ -972,6 +980,7 @@ export class YegeneticsWorld {
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
+		this.remoteAvatars.dispose();
 		this.clearWorld();
 		this.sharedFaceGeo.dispose();
 		this.placeholderFaceMat.dispose();

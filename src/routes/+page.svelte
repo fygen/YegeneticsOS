@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
+	import { networkManager } from '$lib/net/NetworkManager';
 	import type { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
 	import ModePortal from '$lib/components/ModePortal.svelte';
 	import TopNavbar from '$lib/components/TopNavbar.svelte';
@@ -12,11 +14,20 @@
 	import DebugOverlay from '$lib/components/DebugOverlay.svelte';
 	import TerminalOverlay from '$lib/components/TerminalOverlay.svelte';
 	import PwaManager from '$lib/components/PwaManager.svelte';
+	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 
 	let worldRef: YegeneticsWorld | null = null;
 	let entering2dFrom3d = $state(false);
 	let entering3dFrom2d = $state(false);
 	let exiting2dTo3d = $state(false);
+
+	onMount(() => {
+		void networkManager.bootstrapFromUrlOrAutoWifi();
+	});
+
+	$effect(() => {
+		networkManager.setCurrentScene(appState.mode);
+	});
 
 	function prefersReducedMotion(): boolean {
 		return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -111,6 +122,7 @@
 	onGravityChange={(mode) => worldRef?.setGravityMode(mode)}
 />
 <PwaManager />
+<NetworkDrawer />
 <DebugOverlay />
 
 <style>

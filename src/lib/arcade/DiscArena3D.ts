@@ -1,0 +1,1333 @@
+import * as THREE from 'three';
+import { soundEngine } from '$lib/audio/SoundEngine';
+import { networkManager } from '$lib/net/NetworkManager';
+import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
+import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
+import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
+import type {
+	ArcadeDifficulty,
+	Arena3DHudState,
+	CvItem,
+	DiscThrowEvent,
+	PerfTelemetry,
+	QualityLevel,
+	RemotePeerState,
+	SwingStyle
+} from '$lib/types';
+import {
+	computeLaunchVectors,
+	predictDiscPath,
+	resolveDiscClashes,
+	stepDiscPhysics,
+	type ArenaBounds,
+	type ArenaBox,
+	type DiscState
+} from './DiscPhysics';
+
+export interface DiscArena3DOptions {
+	items: CvItem[];
+	themeHex: string;
+	difficulty: ArcadeDifficulty;
+	quality: QualityLevel;
+	isTouch: boolean;
+	onHudUpdate: (hud: Arena3DHudState) => void;
+	onUnlockItem: (item: CvItem) => void;
+	onTelemetry?: (stats: PerfTelemetry) => void;
+	onWebGLError?: (err: unknown) => void;
+	isModalOpen?: () => boolean;
+}
+
+interface DiscVisual {
+	state: DiscState;
+	group: THREE.Group;
+	ringMat: THREE.MeshBasicMaterial;
+	coreMat: THREE.MeshBasicMaterial;
+}
+
+interface CvCrystalTarget {
+	item: CvItem;
+	mesh: THREE.Mesh;
+	mat: THREE.MeshBasicMaterial;
+	pos: THREE.Vector3;
+	unlocked: boolean;
+}
+
+interface SparkParticle {
+	mesh: THREE.Mesh;
+	mat: THREE.MeshBasicMaterial;
+	vel: THREE.Vector3;
+	life: number;
+	maxLife: number;
+}
+
+const ARENA_HALF = 14;
+const ARENA_HEIGHT = 9;
+const ARENA_BOUNDS: ArenaBounds = {
+	minX: -ARENA_HALF,
+	maxX: ARENA_HALF,
+	minY: 0,
+	maxY: ARENA_HEIGHT,
+	minZ: -ARENA_HALF,
+	maxZ: ARENA_HALF
+};
+
+const SPAWN_POINTS: Array<[number, number, number, number]> = [
+	[0, 1.75, 11.2, 0],
+	[0, 1.75, -11.2, Math.PI],
+	[-11.2, 1.75, 0, -Math.PI / 2],
+	[11.2, 1.75, 0, Math.PI / 2]
+];
+
+export class DiscArena3D {
+	private container: HTMLElement;
+	private options: DiscArena3DOptions;
+
+	private scene = new THREE.Scene();
+	private camera: THREE.PerspectiveCamera;
+	private renderer: THREE.WebGLRenderer;
+	private controls: ControlsManager;
+	private remoteAvatars: RemoteAvatarManager;
+	private disposeContextListeners: (() => void) | null = null;
+	private contextLost = false;
+	private pausedHidden = false;
+	private externalPaused = false;
+	private resizeObserver: ResizeObserver;
+	private rafId = 0;
+	private clock = new THREE.Clock();
+
+	private qualityMode: QualityLevel;
+	private currentDpr = 1;
+	private frameTimes: number[] = [];
+	private lastTelemetryTime = 0;
+	private fpsAccumulator = 0;
+	private fpsFrames = 0;
+	private rendererLabel = 'WebGL2';
+
+	private floorMat: THREE.ShaderMaterial | null = null;
+	private wallEdgeMat: THREE.LineBasicMaterial | null = null;
+	private disposables: Array<{ dispose: () => void }> = [];
+
+	// Geometry obstacles (shared between ControlsManager & DiscPhysics)
+	private physicsBoxes: ArenaBox[] = [];
+	private controlBoxes: BoxObstacle[] = [];
+	private crystals: CvCrystalTarget[] = [];
+	private unlockedIds: string[] = [];
+
+	// First-person hand disc & M&B preview line
+	private handDiscGroup = new THREE.Group();
+	private handDiscRingMat: THREE.MeshBasicMaterial;
+	private previewLine: THREE.Line;
+	private previewPositions = new Float32Array(26 * 3);
+	private previewGeo = new THREE.BufferGeometry();
+	private previewMat: THREE.LineBasicMaterial;
+
+	// Pooled spark burst particles (zero GC during play)
+	private sparks: SparkParticle[] = [];
+	private nextSparkIdx = 0;
+
+	// Active discs in flight
+	private discs = new Map<string, DiscVisual>();
+	private discGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.055, 6);
+	private discCoreGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.065, 6);
+	private discCounter = 0;
+
+	// Local player combat state
+	private score = 0;
+	private deaths = 0;
+	private combo = 0;
+	private charging = false;
+	private chargeTime = 0;
+	private chargeStyle: SwingStyle = 'straight';
+	private swipeAccumX = 0;
+	private swipeAccumY = 0;
+	private parryTimer = 0;
+	private parryCooldown = 0;
+	private desyncTimer = 0;
+	private lastKiller = '';
+	private hurtCooldown = 0;
+
+	// Smart 3D Neon Bot (auto-active when no remote human peers are in Arena)
+	private botState: RemotePeerState = {
+		id: '__arena_bot__',
+		name: 'NEON-AI',
+		color: '#ff3366',
+		scene: 'arcade',
+		x: 0,
+		y: 0,
+		z: -10.5,
+		yaw: Math.PI,
+		pitch: 0,
+		crouching: false,
+		sprinting: false,
+		hasDisc: true,
+		parryActive: false,
+		desynced: false,
+		score: 0,
+		pingMs: 0,
+		lastSeen: Date.now()
+	};
+	private botThrowCooldown = 1.4;
+	private botStrafeAngle = 0;
+	private botParryTimer = 0;
+	private botDesyncTimer = 0;
+	private botVelY = 0;
+
+	private unsubThrow: () => void;
+	private unsubParry: () => void;
+	private unsubHit: () => void;
+	private unsubClash: () => void;
+	private lastHudEmit = 0;
+
+	private readonly _fwd = new THREE.Vector3();
+	private readonly _right = new THREE.Vector3();
+	private readonly _up = new THREE.Vector3();
+	private readonly _proj = new THREE.Vector3();
+
+	constructor(container: HTMLElement, options: DiscArena3DOptions) {
+		this.container = container;
+		this.options = options;
+		this.qualityMode = options.quality;
+
+		const width = container.clientWidth || window.innerWidth;
+		const height = container.clientHeight || window.innerHeight;
+
+		this.scene.background = new THREE.Color(0x000000);
+		this.scene.fog = new THREE.FogExp2(0x000000, 0.016);
+		this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 140);
+		this.scene.add(this.camera);
+
+		try {
+			const created = createSafeWebGLRenderer({
+				antialias: !options.isTouch && options.quality === 'high',
+				onContextLost: () => {
+					this.contextLost = true;
+				},
+				onContextRestored: () => {
+					this.contextLost = false;
+					this.clock.getDelta();
+				}
+			});
+			this.renderer = created.renderer;
+			this.rendererLabel = created.rendererLabel;
+			this.disposeContextListeners = created.disposeContextListeners;
+		} catch (err) {
+			options.onWebGLError?.(err);
+			throw err;
+		}
+
+		this.currentDpr = this.targetDpr(options.quality);
+		this.renderer.setPixelRatio(this.currentDpr);
+		this.renderer.setSize(width, height);
+		this.renderer.domElement.style.position = 'absolute';
+		this.renderer.domElement.style.inset = '0';
+		this.renderer.domElement.style.width = '100%';
+		this.renderer.domElement.style.height = '100%';
+		this.renderer.domElement.style.touchAction = 'none';
+		container.appendChild(this.renderer.domElement);
+
+		this.controls = new ControlsManager(this.camera, container, {
+			onFpsClick: () => {
+				// LMB handled seamlessly via mousedown/mouseup for M&B hold+release
+			},
+			onPointerDelta: (dx, dy) => {
+				if (this.charging) {
+					this.accumulateSwipe(dx, dy);
+				}
+			},
+			onJump: (dbl) => (dbl ? soundEngine.playDoubleJump() : soundEngine.playJump()),
+			onLand: (imp) => soundEngine.playLand(imp),
+			onSlide: () => soundEngine.playSlide(),
+			onMantle: () => soundEngine.playMantle(),
+			isPaused: () => this.isFrozen()
+		});
+		this.controls.setBounds(-ARENA_HALF + 0.75, ARENA_HALF - 0.75, -ARENA_HALF + 0.75, ARENA_HALF - 0.75);
+		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
+
+		this.remoteAvatars = new RemoteAvatarManager(this.scene);
+
+		// First-person hand disc attached to camera
+		this.handDiscRingMat = new THREE.MeshBasicMaterial({ color: options.themeHex, wireframe: true });
+		const handRing = new THREE.Mesh(this.discGeo, this.handDiscRingMat);
+		const handCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const handCore = new THREE.Mesh(this.discCoreGeo, handCoreMat);
+		this.handDiscGroup.add(handRing, handCore);
+		this.handDiscGroup.position.set(0.42, -0.34, -0.68);
+		this.camera.add(this.handDiscGroup);
+		this.disposables.push(this.handDiscRingMat, handCoreMat);
+
+		// Preview trajectory line
+		this.previewGeo.setAttribute('position', new THREE.BufferAttribute(this.previewPositions, 3));
+		this.previewMat = new THREE.LineBasicMaterial({
+			color: options.themeHex,
+			transparent: true,
+			opacity: 0.78
+		});
+		this.previewLine = new THREE.Line(this.previewGeo, this.previewMat);
+		this.previewLine.visible = false;
+		this.previewLine.frustumCulled = false;
+		this.scene.add(this.previewLine);
+		this.disposables.push(this.previewGeo, this.previewMat);
+
+		this.buildArenaGeometry(options.themeHex);
+		this.buildCvCrystals(options.items);
+		this.buildSparkPool();
+		this.bindEvents();
+
+		this.unsubThrow = networkManager.onThrow((ev) => this.spawnDiscFromEvent(ev));
+		this.unsubParry = networkManager.onParry((ev) => {
+			soundEngine.playParryDeflect();
+			this.emitSparks(new THREE.Vector3(ev.px, ev.py, ev.pz), ev.ownerColor, 10);
+		});
+		this.unsubHit = networkManager.onHit((ev) => {
+			if (ev.attackerId === networkManager.getLocalId()) {
+				this.score += 1;
+				this.combo += 1;
+				soundEngine.playGoal(true);
+				this.emitHud(true);
+			}
+		});
+		this.unsubClash = networkManager.onClash((ev) => {
+			soundEngine.playDiscClash();
+			this.emitSparks(new THREE.Vector3(ev.x, ev.y, ev.z), '#ffffff', 12);
+		});
+
+		this.resizeObserver = new ResizeObserver(() => this.handleResize());
+		this.resizeObserver.observe(container);
+		this.startLoop();
+		this.emitHud(true);
+	}
+
+	private isFrozen(): boolean {
+		return this.externalPaused || this.pausedHidden || this.contextLost || Boolean(this.options.isModalOpen?.());
+	}
+
+	private targetDpr(q: QualityLevel): number {
+		const raw = window.devicePixelRatio || 1;
+		if (q === 'low') return Math.min(raw, 1.0);
+		if (q === 'medium') return Math.min(raw, 1.25);
+		if (q === 'high') return Math.min(raw, 1.75);
+		return Math.min(raw, this.options.isTouch ? 1.25 : 1.5);
+	}
+
+	setQuality(q: QualityLevel) {
+		this.qualityMode = q;
+		this.currentDpr = this.targetDpr(q);
+		this.renderer.setPixelRatio(this.currentDpr);
+	}
+
+	setThemeColor(hex: string) {
+		if (this.floorMat) this.floorMat.uniforms.uGridColor.value.set(hex);
+		if (this.wallEdgeMat) this.wallEdgeMat.color.set(hex);
+		this.handDiscRingMat.color.set(hex);
+		this.previewMat.color.set(hex);
+	}
+
+	setDifficulty(diff: ArcadeDifficulty) {
+		this.options.difficulty = diff;
+	}
+
+	setPaused(paused: boolean) {
+		this.externalPaused = paused;
+		if (paused) {
+			this.charging = false;
+			this.previewLine.visible = false;
+		}
+	}
+
+	setJoystick(x: number, y: number) {
+		this.controls.setJoystickVector(x, y);
+	}
+
+	triggerJump() {
+		this.controls.triggerJump();
+	}
+
+	setCrouch(active: boolean) {
+		this.controls.setCrouchToggle(active);
+	}
+
+	setSprint(active: boolean) {
+		this.controls.setSprintToggle(active);
+	}
+
+	requestPointerLock() {
+		this.controls.requestPointerLock();
+	}
+
+	restart() {
+		this.score = 0;
+		this.deaths = 0;
+		this.combo = 0;
+		this.desyncTimer = 0;
+		this.lastKiller = '';
+		this.botState.score = 0;
+		this.botState.desynced = false;
+		this.botDesyncTimer = 0;
+		for (const d of this.discs.values()) {
+			this.scene.remove(d.group);
+			d.ringMat.dispose();
+			d.coreMat.dispose();
+		}
+		this.discs.clear();
+		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
+		this.emitHud(true);
+	}
+
+	// Mobile & Desktop Charge / Throw / Parry API
+	startMobileCharge() {
+		if (this.isFrozen() || this.desyncTimer > 0) return;
+		this.startCharge();
+	}
+
+	updateMobileSwipe(dx: number, dy: number) {
+		if (!this.charging) return;
+		this.accumulateSwipe(dx, dy);
+	}
+
+	releaseMobileCharge() {
+		if (this.charging) this.releaseCharge();
+	}
+
+	triggerParry(): boolean {
+		if (this.isFrozen() || this.desyncTimer > 0) return false;
+		if (this.parryCooldown > 0 || this.parryTimer > 0) return false;
+		soundEngine.unlock();
+		this.parryTimer = 0.36;
+		this.parryCooldown = 0.78;
+		this.tryImmediateParryDeflect();
+		this.emitHud(true);
+		return true;
+	}
+
+	private startCharge() {
+		if (this.hasActiveOwnedDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
+		soundEngine.unlock();
+		this.charging = true;
+		this.chargeTime = 0;
+		this.chargeStyle = 'straight';
+		this.swipeAccumX = 0;
+		this.swipeAccumY = 0;
+		soundEngine.playDiscCharge();
+	}
+
+	private accumulateSwipe(dx: number, dy: number) {
+		this.swipeAccumX = this.swipeAccumX * 0.72 + dx;
+		this.swipeAccumY = this.swipeAccumY * 0.72 + dy;
+		const mag = Math.hypot(this.swipeAccumX, this.swipeAccumY);
+		if (mag < 11) return;
+
+		if (Math.abs(this.swipeAccumX) >= Math.abs(this.swipeAccumY)) {
+			this.chargeStyle = this.swipeAccumX > 0 ? 'forehand' : 'backhand';
+		} else {
+			this.chargeStyle = 'vertical';
+		}
+	}
+
+	private releaseCharge() {
+		if (!this.charging) return;
+		this.charging = false;
+		this.previewLine.visible = false;
+		if (this.hasActiveOwnedDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
+
+		const chargePct = Math.min(1, this.chargeTime / 0.55);
+		this.camera.updateMatrixWorld();
+		this.camera.getWorldDirection(this._fwd);
+		this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+		this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+
+		const { vel, spin } = computeLaunchVectors(this._fwd, this._right, this._up, this.chargeStyle, chargePct);
+		const spawnPos = this.camera.position.clone().addScaledVector(this._fwd, 0.95).addScaledVector(this._right, 0.2);
+
+		this.discCounter += 1;
+		const localId = networkManager.getLocalId();
+		const color = networkManager.getColor() || this.options.themeHex;
+		const ev: DiscThrowEvent = {
+			discId: `${localId}-${this.discCounter}`,
+			ownerId: localId,
+			ownerColor: color,
+			px: spawnPos.x,
+			py: spawnPos.y,
+			pz: spawnPos.z,
+			vx: vel.x,
+			vy: vel.y,
+			vz: vel.z,
+			sx: spin.x,
+			sy: spin.y,
+			sz: spin.z,
+			style: this.chargeStyle
+		};
+
+		this.spawnDiscFromEvent(ev);
+		networkManager.broadcastThrow(ev);
+		soundEngine.playDiscThrow(this.chargeStyle !== 'straight');
+		this.emitHud(true);
+	}
+
+	private buildArenaGeometry(themeHex: string) {
+		// 1-draw-call GLSL neon floor grid
+		const floorGeo = new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2);
+		const floorMat = new THREE.ShaderMaterial({
+			uniforms: {
+				uGridColor: { value: new THREE.Color(themeHex) },
+				uBgColor: { value: new THREE.Color(0x02060c) }
+			},
+			vertexShader: `
+				precision highp float;
+				varying vec3 vWorldPos;
+				void main() {
+					vec4 wp = modelMatrix * vec4(position, 1.0);
+					vWorldPos = wp.xyz;
+					gl_Position = projectionMatrix * viewMatrix * wp;
+				}
+			`,
+			fragmentShader: `
+				precision highp float;
+				varying vec3 vWorldPos;
+				uniform vec3 uGridColor;
+				uniform vec3 uBgColor;
+				void main() {
+					vec2 coord = vWorldPos.xz * 0.5;
+					vec2 grid = abs(fract(coord - 0.5) - 0.5);
+					float line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
+					float edge = max(abs(vWorldPos.x), abs(vWorldPos.z));
+					float rim = smoothstep(13.1, 14.0, edge);
+					vec3 col = mix(uBgColor, uGridColor * 0.34, line);
+					col += uGridColor * rim * 0.45;
+					gl_FragColor = vec4(col, 1.0);
+				}
+			`
+		});
+		this.floorMat = floorMat;
+		const floor = new THREE.Mesh(floorGeo, floorMat);
+		floor.rotation.x = -Math.PI / 2;
+		this.scene.add(floor);
+		this.disposables.push(floorGeo, floorMat);
+
+		// Outer arena wireframe cage & ceiling grid (clearly communicates ricochet boundaries)
+		const cageGeo = new THREE.BoxGeometry(ARENA_HALF * 2, ARENA_HEIGHT, ARENA_HALF * 2);
+		const cageEdges = new THREE.EdgesGeometry(cageGeo);
+		const wallEdgeMat = new THREE.LineBasicMaterial({ color: themeHex, transparent: true, opacity: 0.72 });
+		this.wallEdgeMat = wallEdgeMat;
+		const cageLines = new THREE.LineSegments(cageEdges, wallEdgeMat);
+		cageLines.position.y = ARENA_HEIGHT * 0.5;
+		this.scene.add(cageLines);
+
+		const ceilingGrid = new THREE.GridHelper(ARENA_HALF * 2, 14, themeHex, '#0a2233');
+		ceilingGrid.position.y = ARENA_HEIGHT;
+		this.scene.add(ceilingGrid);
+		this.disposables.push(cageGeo, cageEdges, wallEdgeMat, ceilingGrid);
+
+		// Symmetrical multi-level obstacles: 4 climbable cover pillars + raised central platform
+		const specs: Array<{ x: number; z: number; w: number; h: number; d: number; color: string }> = [
+			{ x: -6.4, z: -6.4, w: 2.2, h: 4.1, d: 2.2, color: '#00f0ff' },
+			{ x: 6.4, z: -6.4, w: 2.2, h: 4.1, d: 2.2, color: '#ff9e00' },
+			{ x: -6.4, z: 6.4, w: 2.2, h: 4.1, d: 2.2, color: '#ff9e00' },
+			{ x: 6.4, z: 6.4, w: 2.2, h: 4.1, d: 2.2, color: '#00f0ff' },
+			{ x: 0, z: 0, w: 4.8, h: 2.35, d: 4.8, color: '#b44cff' }
+		];
+
+		const darkBlockMat = new THREE.MeshBasicMaterial({ color: 0x050c14 });
+		this.disposables.push(darkBlockMat);
+
+		for (const s of specs) {
+			const geo = new THREE.BoxGeometry(s.w, s.h, s.d);
+			const mesh = new THREE.Mesh(geo, darkBlockMat);
+			mesh.position.set(s.x, s.h * 0.5, s.z);
+			this.scene.add(mesh);
+
+			const edgeGeo = new THREE.EdgesGeometry(geo);
+			const edgeMat = new THREE.LineBasicMaterial({ color: s.color });
+			const edges = new THREE.LineSegments(edgeGeo, edgeMat);
+			edges.position.copy(mesh.position);
+			this.scene.add(edges);
+			this.disposables.push(geo, edgeGeo, edgeMat);
+
+			const hw = s.w * 0.5;
+			const hd = s.d * 0.5;
+			this.physicsBoxes.push({
+				minX: s.x - hw,
+				maxX: s.x + hw,
+				minY: 0,
+				maxY: s.h,
+				minZ: s.z - hd,
+				maxZ: s.z + hd
+			});
+			this.controlBoxes.push({
+				minX: s.x - hw,
+				maxX: s.x + hw,
+				minZ: s.z - hd,
+				maxZ: s.z + hd,
+				topY: s.h
+			});
+		}
+
+		this.controls.setObstacles(this.controlBoxes, -ARENA_HALF + 0.75);
+	}
+
+	private buildCvCrystals(items: CvItem[]) {
+		const sample = items.slice(0, 4);
+		const positions: Array<[number, number, number]> = [
+			[-10.2, 2.3, -10.2],
+			[10.2, 2.3, -10.2],
+			[-10.2, 2.3, 10.2],
+			[10.2, 2.3, 10.2]
+		];
+		const geo = new THREE.OctahedronGeometry(0.55, 0);
+		this.disposables.push(geo);
+
+		sample.forEach((item, idx) => {
+			const [px, py, pz] = positions[idx % positions.length];
+			const mat = new THREE.MeshBasicMaterial({
+				color: item.accentColor || '#00ff9d',
+				wireframe: true
+			});
+			const mesh = new THREE.Mesh(geo, mat);
+			mesh.position.set(px, py, pz);
+			this.scene.add(mesh);
+			this.disposables.push(mat);
+			this.crystals.push({
+				item,
+				mesh,
+				mat,
+				pos: new THREE.Vector3(px, py, pz),
+				unlocked: false
+			});
+		});
+	}
+
+	private buildSparkPool() {
+		const geo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+		this.disposables.push(geo);
+		for (let i = 0; i < 28; i++) {
+			const mat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+			const mesh = new THREE.Mesh(geo, mat);
+			mesh.visible = false;
+			this.scene.add(mesh);
+			this.disposables.push(mat);
+			this.sparks.push({
+				mesh,
+				mat,
+				vel: new THREE.Vector3(),
+				life: 0,
+				maxLife: 0.35
+			});
+		}
+	}
+
+	private emitSparks(point: THREE.Vector3, colorHex: string, count = 8) {
+		for (let i = 0; i < count; i++) {
+			const sp = this.sparks[this.nextSparkIdx];
+			this.nextSparkIdx = (this.nextSparkIdx + 1) % this.sparks.length;
+			sp.mesh.position.copy(point);
+			sp.mat.color.set(colorHex);
+			sp.vel.set(
+				(Math.random() - 0.5) * 14,
+				(Math.random() - 0.2) * 12,
+				(Math.random() - 0.5) * 14
+			);
+			sp.life = 0.28 + Math.random() * 0.15;
+			sp.maxLife = sp.life;
+			sp.mesh.visible = true;
+		}
+	}
+
+	private spawnDiscFromEvent(ev: DiscThrowEvent) {
+		if (this.discs.has(ev.discId)) return;
+
+		const group = new THREE.Group();
+		group.position.set(ev.px, ev.py, ev.pz);
+
+		const ringMat = new THREE.MeshBasicMaterial({ color: ev.ownerColor, wireframe: true });
+		const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const ring = new THREE.Mesh(this.discGeo, ringMat);
+		const core = new THREE.Mesh(this.discCoreGeo, coreMat);
+		group.add(ring, core);
+
+		if (ev.style === 'vertical') {
+			group.rotation.z = Math.PI / 2;
+		} else if (ev.style === 'forehand') {
+			group.rotation.z = -0.32;
+		} else if (ev.style === 'backhand') {
+			group.rotation.z = 0.32;
+		}
+
+		this.scene.add(group);
+
+		const peer = networkManager.getPeersForScene('arcade').find((p) => p.id === ev.ownerId);
+		const ownerName =
+			ev.ownerId === networkManager.getLocalId()
+				? networkManager.getNickname()
+				: ev.ownerId === this.botState.id
+					? this.botState.name
+					: peer?.name || 'Node';
+
+		this.discs.set(ev.discId, {
+			state: {
+				id: ev.discId,
+				ownerId: ev.ownerId,
+				ownerName,
+				color: ev.ownerColor,
+				pos: new THREE.Vector3(ev.px, ev.py, ev.pz),
+				vel: new THREE.Vector3(ev.vx, ev.vy, ev.vz),
+				spin: new THREE.Vector3(ev.sx, ev.sy, ev.sz),
+				style: ev.style,
+				bouncesLeft: 4,
+				maxBounces: 4,
+				age: 0,
+				maxAge: 2.3,
+				returning: false,
+				active: true,
+				radius: 0.38
+			},
+			group,
+			ringMat,
+			coreMat
+		});
+	}
+
+	private hasActiveOwnedDisc(ownerId: string): boolean {
+		for (const d of this.discs.values()) {
+			if (d.state.ownerId === ownerId && d.state.active) return true;
+		}
+		return false;
+	}
+
+	private tryImmediateParryDeflect() {
+		const localId = networkManager.getLocalId();
+		const playerPos = this.camera.position;
+		this.camera.getWorldDirection(this._fwd);
+
+		for (const d of this.discs.values()) {
+			const s = d.state;
+			if (!s.active || s.ownerId === localId || s.returning) continue;
+			const dist = s.pos.distanceTo(playerPos);
+			if (dist <= 2.95) {
+				// Deflect directly back along player crosshair at 1.25x speed!
+				const speed = Math.min(44, Math.max(30, s.vel.length() * 1.25));
+				s.vel.copy(this._fwd).multiplyScalar(speed);
+				s.spin.set(0, 0, 0);
+				s.ownerId = localId;
+				s.ownerName = networkManager.getNickname();
+				s.color = networkManager.getColor() || this.options.themeHex;
+				s.bouncesLeft = 4;
+				s.age = 0;
+				d.ringMat.color.set(s.color);
+				soundEngine.playParryDeflect();
+				this.emitSparks(s.pos, s.color, 12);
+				networkManager.broadcastParry(s.pos.x, s.pos.y, s.pos.z);
+				networkManager.broadcastThrow({
+					discId: `${s.id}-p`,
+					px: s.pos.x,
+					py: s.pos.y,
+					pz: s.pos.z,
+					vx: s.vel.x,
+					vy: s.vel.y,
+					vz: s.vel.z,
+					sx: 0,
+					sy: 0,
+					sz: 0,
+					style: 'straight'
+				});
+			}
+		}
+	}
+
+	private findOwnerPosition(ownerId: string): THREE.Vector3 {
+		if (ownerId === networkManager.getLocalId()) {
+			return this.camera.position;
+		}
+		if (ownerId === this.botState.id) {
+			return new THREE.Vector3(this.botState.x, this.botState.y + 1.35, this.botState.z);
+		}
+		const p = networkManager.getPeersForScene('arcade').find((x) => x.id === ownerId);
+		if (p) return new THREE.Vector3(p.x, p.y + 1.35, p.z);
+		return new THREE.Vector3(0, 1.5, 0);
+	}
+
+	private pickFarthestSpawn(): [number, number, number, number] {
+		const threats = networkManager.getPeersForScene('arcade');
+		let best = SPAWN_POINTS[0];
+		let bestMinDist = -1;
+		for (const sp of SPAWN_POINTS) {
+			let minDist = Infinity;
+			for (const t of threats) {
+				minDist = Math.min(minDist, Math.hypot(sp[0] - t.x, sp[2] - t.z));
+			}
+			if (threats.length === 0) {
+				minDist = Math.hypot(sp[0] - this.botState.x, sp[2] - this.botState.z);
+			}
+			if (minDist > bestMinDist) {
+				bestMinDist = minDist;
+				best = sp;
+			}
+		}
+		return best;
+	}
+
+	private updateBot(dt: number) {
+		if (this.botDesyncTimer > 0) {
+			this.botDesyncTimer -= dt;
+			this.botState.desynced = true;
+			if (this.botDesyncTimer <= 0) {
+				this.botState.desynced = false;
+				this.botState.x = (Math.random() > 0.5 ? 1 : -1) * 9.5;
+				this.botState.z = -10.5;
+				this.botState.y = 0;
+			}
+			return;
+		}
+
+		const speed =
+			this.options.difficulty === 'pro' ? 6.8 : this.options.difficulty === 'normal' ? 4.8 : 3.2;
+		this.botStrafeAngle += dt * (this.options.difficulty === 'pro' ? 1.55 : 0.95);
+		const targetX = Math.sin(this.botStrafeAngle) * 8.5;
+		const targetZ = -9.5 + Math.cos(this.botStrafeAngle * 0.7) * 3.5;
+
+		this.botState.x += (targetX - this.botState.x) * Math.min(1, dt * speed * 0.35);
+		this.botState.z += (targetZ - this.botState.z) * Math.min(1, dt * speed * 0.35);
+
+		// Occasional bot hop
+		if (this.botState.y <= 0.01 && Math.random() < dt * 0.35) {
+			this.botVelY = 7.2;
+		}
+		if (this.botState.y > 0 || this.botVelY > 0) {
+			this.botVelY -= 18.5 * dt;
+			this.botState.y = Math.max(0, this.botState.y + this.botVelY * dt);
+			if (this.botState.y === 0) this.botVelY = 0;
+		}
+
+		const dx = this.camera.position.x - this.botState.x;
+		const dz = this.camera.position.z - this.botState.z;
+		this.botState.yaw = Math.atan2(-dx, -dz);
+		this.botState.hasDisc = !this.hasActiveOwnedDisc(this.botState.id);
+
+		if (this.botParryTimer > 0) {
+			this.botParryTimer -= dt;
+			this.botState.parryActive = this.botParryTimer > 0;
+		} else {
+			this.botState.parryActive = false;
+		}
+
+		// Bot throw AI
+		this.botThrowCooldown -= dt;
+		if (this.botThrowCooldown <= 0 && this.botState.hasDisc && this.desyncTimer <= 0) {
+			this.botThrowCooldown =
+				this.options.difficulty === 'pro' ? 1.35 : this.options.difficulty === 'normal' ? 1.85 : 2.45;
+			const styles: SwingStyle[] = ['forehand', 'backhand', 'straight', 'vertical'];
+			const style = styles[Math.floor(Math.random() * styles.length)];
+			const origin = new THREE.Vector3(this.botState.x, this.botState.y + 1.45, this.botState.z);
+			const fwd = this.camera.position.clone().sub(origin).normalize();
+			const up = new THREE.Vector3(0, 1, 0);
+			const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+			const { vel, spin } = computeLaunchVectors(fwd, right, up, style, 0.55);
+
+			this.discCounter += 1;
+			this.spawnDiscFromEvent({
+				discId: `bot-${this.discCounter}`,
+				ownerId: this.botState.id,
+				ownerColor: this.botState.color,
+				px: origin.x + fwd.x * 0.9,
+				py: origin.y,
+				pz: origin.z + fwd.z * 0.9,
+				vx: vel.x,
+				vy: vel.y,
+				vz: vel.z,
+				sx: spin.x,
+				sy: spin.y,
+				sz: spin.z,
+				style
+			});
+		}
+	}
+
+	private updateDiscsAndCollisions(dt: number, humanPeers: RemotePeerState[]) {
+		const localId = networkManager.getLocalId();
+		const activeList: DiscState[] = [];
+
+		for (const [id, vis] of this.discs.entries()) {
+			const ownerPos = this.findOwnerPosition(vis.state.ownerId);
+			const res = stepDiscPhysics(vis.state, dt, this.physicsBoxes, ARENA_BOUNDS, ownerPos);
+
+			for (const b of res.bounces) {
+				this.emitSparks(b.point, vis.state.color, 6);
+				soundEngine.playRicochet(1.1);
+			}
+
+			if (!vis.state.active) {
+				this.scene.remove(vis.group);
+				vis.ringMat.dispose();
+				vis.coreMat.dispose();
+				this.discs.delete(id);
+				continue;
+			}
+
+			vis.group.position.copy(vis.state.pos);
+			vis.group.rotation.y += dt * 18;
+			activeList.push(vis.state);
+		}
+
+		// Mid-air Disc-to-Disc Neon Clashes
+		const clashes = resolveDiscClashes(activeList);
+		for (const pt of clashes) {
+			soundEngine.playDiscClash();
+			this.emitSparks(pt, '#ffffff', 12);
+			networkManager.broadcastClash(pt.x, pt.y, pt.z);
+		}
+
+		// Check CV crystal targets (owned by local player)
+		for (const c of this.crystals) {
+			c.mesh.rotation.y += dt * 1.4;
+			c.mesh.rotation.x += dt * 0.7;
+			if (c.unlocked) continue;
+			for (const d of activeList) {
+				if (d.ownerId === localId && d.pos.distanceTo(c.pos) < 0.98) {
+					c.unlocked = true;
+					c.mat.color.set('#ffffff');
+					c.mesh.scale.setScalar(0.5);
+					if (!this.unlockedIds.includes(c.item.id)) {
+						this.unlockedIds = [...this.unlockedIds, c.item.id];
+					}
+					soundEngine.playTargetUnlock();
+					this.emitSparks(c.pos, c.item.accentColor || '#00ff9d', 12);
+					this.options.onUnlockItem(c.item);
+					break;
+				}
+			}
+		}
+
+		// Solo Bot hit / parry checks when bot is active
+		if (humanPeers.length === 0 && this.botDesyncTimer <= 0) {
+			for (const d of activeList) {
+				if (d.ownerId !== localId || d.returning) continue;
+				const botCenterY = this.botState.y + 1.0;
+				const horiz = Math.hypot(d.pos.x - this.botState.x, d.pos.z - this.botState.z);
+				if (horiz < 0.85 && Math.abs(d.pos.y - botCenterY) < 1.05) {
+					const parryChance =
+						this.options.difficulty === 'pro' ? 0.48 : this.options.difficulty === 'normal' ? 0.28 : 0.12;
+					if (Math.random() < parryChance) {
+						this.botParryTimer = 0.35;
+						const back = this.camera.position.clone().sub(d.pos).normalize();
+						d.vel.copy(back).multiplyScalar(33);
+						d.spin.set(0, 0, 0);
+						d.ownerId = this.botState.id;
+						d.ownerName = this.botState.name;
+						d.color = this.botState.color;
+						const vis = this.discs.get(d.id);
+						if (vis) vis.ringMat.color.set(this.botState.color);
+						soundEngine.playParryDeflect();
+						this.emitSparks(d.pos, this.botState.color, 10);
+					} else {
+						this.botDesyncTimer = 2.4;
+						this.score += 1;
+						this.combo += 1;
+						d.returning = true;
+						soundEngine.playGoal(true);
+						this.emitSparks(new THREE.Vector3(this.botState.x, botCenterY, this.botState.z), '#ff3366', 16);
+					}
+					break;
+				}
+			}
+		}
+
+		// Local defender-fair hit check + Parry + Incoming Disc Ring projection
+		const pose = this.controls.getPoseSnapshot();
+		const playerFootY = pose.feetY;
+		const playerHeadY = this.camera.position.y + 0.18;
+
+		if (this.parryTimer > 0) {
+			this.tryImmediateParryDeflect();
+		} else if (this.desyncTimer <= 0 && this.hurtCooldown <= 0) {
+			for (const d of activeList) {
+				if (d.ownerId === localId || d.returning) continue;
+				const horiz = Math.hypot(d.pos.x - this.camera.position.x, d.pos.z - this.camera.position.z);
+				if (horiz < 0.72 && d.pos.y >= playerFootY - 0.1 && d.pos.y <= playerHeadY) {
+					// Hit confirmed on defender's own client!
+					this.deaths += 1;
+					this.combo = 0;
+					this.desyncTimer = 2.8;
+					this.hurtCooldown = 3.2;
+					this.lastKiller = d.ownerName;
+					this.charging = false;
+					this.previewLine.visible = false;
+					if (d.ownerId === this.botState.id) {
+						this.botState.score += 1;
+					}
+					d.returning = true;
+					soundEngine.playDesyncShatter();
+					networkManager.broadcastHit(d.ownerId, d.ownerName);
+					this.emitHud(true);
+					break;
+				}
+			}
+		}
+	}
+
+	private computeIncomingParryPrompt(): Arena3DHudState['incomingParryPrompt'] {
+		if (this.desyncTimer > 0) return null;
+		const localId = networkManager.getLocalId();
+		let closestDist = 11.5;
+		let targetPos: THREE.Vector3 | null = null;
+
+		for (const d of this.discs.values()) {
+			const s = d.state;
+			if (!s.active || s.ownerId === localId || s.returning) continue;
+			const toPlayer = this.camera.position.clone().sub(s.pos);
+			const dist = toPlayer.length();
+			if (dist > closestDist || dist < 0.8) continue;
+			toPlayer.normalize();
+			if (s.vel.dot(toPlayer) > 2.5) {
+				closestDist = dist;
+				targetPos = s.pos;
+			}
+		}
+
+		if (!targetPos) return null;
+		this._proj.copy(targetPos).project(this.camera);
+		if (this._proj.z >= 1) return null;
+		const sx = (this._proj.x * 0.5 + 0.5) * 100;
+		const sy = (-this._proj.y * 0.5 + 0.5) * 100;
+		if (sx < 5 || sx > 95 || sy < 5 || sy > 95) return null;
+
+		return {
+			active: true,
+			screenX: Math.round(sx * 10) / 10,
+			screenY: Math.round(sy * 10) / 10,
+			dist: Number(closestDist.toFixed(1))
+		};
+	}
+
+	private updateViewModelAndPreview(dt: number) {
+		const localId = networkManager.getLocalId();
+		const hasReady = !this.hasActiveOwnedDisc(localId) && this.desyncTimer <= 0;
+		this.handDiscGroup.visible = hasReady;
+
+		if (hasReady) {
+			this.handDiscGroup.children[0].rotation.y += dt * (this.charging ? 14 : 3.5);
+			let targetRotZ = 0.08;
+			let targetX = 0.42;
+			if (this.charging) {
+				if (this.chargeStyle === 'forehand') {
+					targetRotZ = -0.38;
+					targetX = 0.54;
+				} else if (this.chargeStyle === 'backhand') {
+					targetRotZ = 0.42;
+					targetX = 0.24;
+				} else if (this.chargeStyle === 'vertical') {
+					targetRotZ = Math.PI * 0.48;
+					targetX = 0.36;
+				}
+			}
+			this.handDiscGroup.rotation.z += (targetRotZ - this.handDiscGroup.rotation.z) * Math.min(1, dt * 16);
+			this.handDiscGroup.position.x += (targetX - this.handDiscGroup.position.x) * Math.min(1, dt * 16);
+		}
+
+		if (this.charging && hasReady) {
+			const chargePct = Math.min(1, this.chargeTime / 0.55);
+			this.camera.updateMatrixWorld();
+			this.camera.getWorldDirection(this._fwd);
+			this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+			this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+			const startPos = this.camera.position
+				.clone()
+				.addScaledVector(this._fwd, 0.95)
+				.addScaledVector(this._right, 0.2);
+
+			const pts = predictDiscPath(
+				startPos,
+				this._fwd,
+				this._right,
+				this._up,
+				this.chargeStyle,
+				chargePct,
+				this.physicsBoxes,
+				ARENA_BOUNDS
+			);
+
+			const count = Math.min(26, pts.length);
+			for (let i = 0; i < count; i++) {
+				this.previewPositions[i * 3] = pts[i].x;
+				this.previewPositions[i * 3 + 1] = pts[i].y;
+				this.previewPositions[i * 3 + 2] = pts[i].z;
+			}
+			this.previewGeo.setDrawRange(0, count);
+			(this.previewGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+			this.previewLine.visible = true;
+		} else {
+			this.previewLine.visible = false;
+		}
+	}
+
+	private updateSparks(dt: number) {
+		for (let i = 0; i < this.sparks.length; i++) {
+			const sp = this.sparks[i];
+			if (sp.life <= 0) continue;
+			sp.life -= dt;
+			if (sp.life <= 0) {
+				sp.mesh.visible = false;
+				continue;
+			}
+			sp.vel.y -= 14 * dt;
+			sp.mesh.position.addScaledVector(sp.vel, dt);
+			const s = Math.max(0.15, sp.life / sp.maxLife);
+			sp.mesh.scale.setScalar(s);
+		}
+	}
+
+	private onMouseDown = (e: MouseEvent) => {
+		if (this.isFrozen() || this.options.isTouch) return;
+		const el = e.target as HTMLElement | null;
+		if (el?.closest('button, a, input, nav, aside, .modal-backdrop')) return;
+		soundEngine.unlock();
+
+		if (!this.controls.isPointerLocked()) {
+			this.controls.requestPointerLock();
+		}
+
+		if (e.button === 0) {
+			this.startCharge();
+		} else if (e.button === 2) {
+			e.preventDefault();
+			this.triggerParry();
+		}
+	};
+
+	private onMouseUp = (e: MouseEvent) => {
+		if (e.button === 0 && this.charging) {
+			this.releaseCharge();
+		}
+	};
+
+	private onContextMenu = (e: MouseEvent) => {
+		e.preventDefault();
+	};
+
+	private onKeyDown = (e: KeyboardEvent) => {
+		if (this.isFrozen()) return;
+		const activeTag = document.activeElement?.tagName;
+		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+		if (e.code === 'KeyQ' || e.key.toLowerCase() === 'q') {
+			e.preventDefault();
+			this.triggerParry();
+		}
+	};
+
+	private onVisibilityChange = () => {
+		this.pausedHidden = document.hidden;
+		if (this.pausedHidden) {
+			cancelAnimationFrame(this.rafId);
+			this.rafId = 0;
+		} else if (!this.rafId) {
+			this.clock.getDelta();
+			this.startLoop();
+		}
+	};
+
+	private bindEvents() {
+		const el = this.renderer.domElement;
+		el.addEventListener('mousedown', this.onMouseDown);
+		el.addEventListener('contextmenu', this.onContextMenu);
+		window.addEventListener('mouseup', this.onMouseUp);
+		window.addEventListener('keydown', this.onKeyDown);
+		document.addEventListener('visibilitychange', this.onVisibilityChange);
+	}
+
+	private handleResize() {
+		const w = this.container.clientWidth || window.innerWidth;
+		const h = this.container.clientHeight || window.innerHeight;
+		if (w <= 0 || h <= 0) return;
+		this.camera.aspect = w / h;
+		this.camera.updateProjectionMatrix();
+		this.renderer.setSize(w, h);
+	}
+
+	private emitHud(force = false) {
+		const now = performance.now();
+		if (!force && now - this.lastHudEmit < 65) return;
+		this.lastHudEmit = now;
+
+		const peers = networkManager.getPeersForScene('arcade');
+		const botActive = peers.length === 0;
+		const peerScores = [
+			{
+				id: networkManager.getLocalId(),
+				name: networkManager.getNickname(),
+				color: networkManager.getColor(),
+				score: this.score,
+				isSelf: true
+			},
+			...peers.map((p) => ({
+				id: p.id,
+				name: p.name,
+				color: p.color,
+				score: p.score
+			}))
+		];
+		if (botActive) {
+			peerScores.push({
+				id: this.botState.id,
+				name: this.botState.name,
+				color: this.botState.color,
+				score: this.botState.score
+			});
+		}
+
+		const localId = networkManager.getLocalId();
+		let discReady = true;
+		let discReturning = false;
+		for (const d of this.discs.values()) {
+			if (d.state.ownerId === localId && d.state.active) {
+				discReady = false;
+				discReturning = d.state.returning;
+				break;
+			}
+		}
+
+		this.options.onHudUpdate({
+			score: this.score,
+			deaths: this.deaths,
+			combo: this.combo,
+			discReady,
+			discReturning,
+			parryCooldownPct: Math.min(1, Math.max(0, 1 - this.parryCooldown / 0.78)),
+			parryActive: this.parryTimer > 0,
+			charging: this.charging,
+			chargeStyle: this.chargeStyle,
+			chargePct: Math.min(1, this.chargeTime / 0.55),
+			desynced: this.desyncTimer > 0,
+			desyncTimer: Number(Math.max(0, this.desyncTimer).toFixed(1)),
+			lastKiller: this.lastKiller,
+			botActive,
+			peerScores,
+			incomingParryPrompt: this.computeIncomingParryPrompt(),
+			unlockedIds: this.unlockedIds
+		});
+	}
+
+	private updateTelemetryAndDrs(dt: number) {
+		const ms = dt * 1000;
+		this.fpsAccumulator += dt;
+		this.fpsFrames++;
+
+		if (this.qualityMode === 'auto') {
+			this.frameTimes.push(ms);
+			if (this.frameTimes.length >= 30) {
+				let sum = 0;
+				for (let i = 0; i < this.frameTimes.length; i++) sum += this.frameTimes[i];
+				const avgMs = sum / this.frameTimes.length;
+				this.frameTimes.length = 0;
+				const maxDpr = this.targetDpr('auto');
+				if (avgMs > 25 && this.currentDpr > 0.72) {
+					this.currentDpr = Math.max(0.7, Number((this.currentDpr - 0.15).toFixed(2)));
+					this.renderer.setPixelRatio(this.currentDpr);
+				} else if (avgMs < 13 && this.currentDpr < maxDpr) {
+					this.currentDpr = Math.min(maxDpr, Number((this.currentDpr + 0.1).toFixed(2)));
+					this.renderer.setPixelRatio(this.currentDpr);
+				}
+			}
+		}
+
+		const now = performance.now();
+		if (now - this.lastTelemetryTime >= 500 && this.fpsAccumulator > 0) {
+			const fps = Math.round(this.fpsFrames / this.fpsAccumulator);
+			this.options.onTelemetry?.({
+				fps,
+				frameMs: Number(((this.fpsAccumulator / this.fpsFrames) * 1000).toFixed(1)),
+				dpr: this.currentDpr,
+				drawCalls: this.renderer.info.render.calls,
+				textures: this.renderer.info.memory.textures,
+				rendererInfo: this.rendererLabel
+			});
+			this.lastTelemetryTime = now;
+			this.fpsAccumulator = 0;
+			this.fpsFrames = 0;
+		}
+	}
+
+	private startLoop() {
+		const tick = () => {
+			this.rafId = requestAnimationFrame(tick);
+			if (this.pausedHidden || this.contextLost) return;
+
+			const dt = Math.min(this.clock.getDelta(), 0.05);
+
+			if (!this.isFrozen()) {
+				if (this.parryTimer > 0) this.parryTimer = Math.max(0, this.parryTimer - dt);
+				if (this.parryCooldown > 0) this.parryCooldown = Math.max(0, this.parryCooldown - dt);
+				if (this.hurtCooldown > 0) this.hurtCooldown = Math.max(0, this.hurtCooldown - dt);
+
+				if (this.desyncTimer > 0) {
+					this.desyncTimer = Math.max(0, this.desyncTimer - dt);
+					if (this.desyncTimer <= 0) {
+						const [sx, sy, sz, yaw] = this.pickFarthestSpawn();
+						this.controls.setPose(sx, sy, sz, yaw, -0.02);
+						soundEngine.playRespawn();
+					}
+				} else {
+					this.controls.update(dt);
+					if (this.charging) {
+						this.chargeTime += dt;
+					}
+				}
+
+				const humanPeers = networkManager.getPeersForScene('arcade');
+				if (humanPeers.length === 0) {
+					this.updateBot(dt);
+					this.remoteAvatars.update(dt, [this.botState]);
+				} else {
+					this.remoteAvatars.update(dt, humanPeers);
+				}
+
+				const pose = this.controls.getPoseSnapshot();
+				networkManager.publishPose('arcade', {
+					...pose,
+					hasDisc: !this.hasActiveOwnedDisc(networkManager.getLocalId()),
+					parryActive: this.parryTimer > 0,
+					desynced: this.desyncTimer > 0,
+					score: this.score
+				});
+
+				this.updateDiscsAndCollisions(dt, humanPeers);
+				this.updateViewModelAndPreview(dt);
+				this.updateSparks(dt);
+				this.emitHud();
+			}
+
+			this.renderer.render(this.scene, this.camera);
+			this.updateTelemetryAndDrs(dt);
+		};
+		tick();
+	}
+
+	dispose() {
+		cancelAnimationFrame(this.rafId);
+		this.unsubThrow();
+		this.unsubParry();
+		this.unsubHit();
+		this.unsubClash();
+
+		const el = this.renderer.domElement;
+		el.removeEventListener('mousedown', this.onMouseDown);
+		el.removeEventListener('contextmenu', this.onContextMenu);
+		window.removeEventListener('mouseup', this.onMouseUp);
+		window.removeEventListener('keydown', this.onKeyDown);
+		document.removeEventListener('visibilitychange', this.onVisibilityChange);
+
+		this.resizeObserver.disconnect();
+		this.controls.dispose();
+		this.remoteAvatars.dispose();
+
+		for (const d of this.discs.values()) {
+			this.scene.remove(d.group);
+			d.ringMat.dispose();
+			d.coreMat.dispose();
+		}
+		this.discs.clear();
+		this.discGeo.dispose();
+		this.discCoreGeo.dispose();
+		for (const d of this.disposables) d.dispose();
+
+		this.disposeContextListeners?.();
+		disposeWebGLRenderer(this.renderer);
+		this.renderer.domElement.remove();
+	}
+}

@@ -14,6 +14,7 @@ export interface ControlsCallbacks {
 	onInteract?: () => void;
 	onFpsChange?: (locked: boolean) => void;
 	onFpsClick?: () => void;
+	onPointerDelta?: (dx: number, dy: number) => void;
 	onScreenTap?: (clientX: number, clientY: number) => void;
 	onSprintChange?: (sprinting: boolean) => void;
 	onCrouchChange?: (crouching: boolean) => void;
@@ -87,6 +88,8 @@ export class ControlsManager {
 	private pointerMovedDist = 0;
 	private activePointerId: number | null = null;
 	private pointerLocked = false;
+	private minXBound = -16;
+	private maxXBound = 16;
 	private minZBound = -220;
 	private maxZBound = 14;
 
@@ -102,6 +105,26 @@ export class ControlsManager {
 	setObstacles(obstacles: BoxObstacle[], minZBound: number) {
 		this.obstacles = obstacles;
 		this.minZBound = minZBound;
+	}
+
+	setBounds(minX: number, maxX: number, minZ: number, maxZ: number) {
+		this.minXBound = minX;
+		this.maxXBound = maxX;
+		this.minZBound = minZ;
+		this.maxZBound = maxZ;
+	}
+
+	getPoseSnapshot() {
+		return {
+			x: this.camera.position.x,
+			y: this.feetY,
+			z: this.camera.position.z,
+			yaw: this.yaw,
+			pitch: this.pitch,
+			crouching: this.currentlyCrouching,
+			sprinting: this.currentlySprinting,
+			feetY: this.feetY
+		};
 	}
 
 	setPose(x: number, y: number, z: number, yaw = 0, pitch = -0.04) {
@@ -337,6 +360,7 @@ export class ControlsManager {
 		if (this.callbacks.isPaused?.()) return;
 		if (this.pointerLocked) {
 			this.addLookDelta(e.movementX, e.movementY);
+			this.callbacks.onPointerDelta?.(e.movementX, e.movementY);
 			return;
 		}
 		if (!this.dragging || e.pointerId !== this.activePointerId) return;
@@ -346,6 +370,7 @@ export class ControlsManager {
 		this.lastPointerX = e.clientX;
 		this.lastPointerY = e.clientY;
 		this.addLookDelta(dx * 1.15, dy * 1.15);
+		this.callbacks.onPointerDelta?.(dx, dy);
 	};
 
 	private onPointerUp = (e: PointerEvent) => {
@@ -472,7 +497,7 @@ export class ControlsManager {
 			const nextX = this.camera.position.x + dx;
 			const hitX = this.findCollidingObstacle(nextX, this.camera.position.z, this.feetY);
 			if (!hitX) {
-				this.camera.position.x = Math.max(-16, Math.min(16, nextX));
+				this.camera.position.x = Math.max(this.minXBound, Math.min(this.maxXBound, nextX));
 			} else {
 				this.tryAutoMantle(hitX);
 			}

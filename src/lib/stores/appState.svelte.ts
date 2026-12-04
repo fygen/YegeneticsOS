@@ -1,6 +1,7 @@
 import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
 	AimTarget,
@@ -12,9 +13,12 @@ import type {
 	ItemCategory,
 	LangCode,
 	LocaleBundle,
+	NetMode,
+	NetStatus,
 	PdfEntry,
 	PerfTelemetry,
 	QualityLevel,
+	RemotePeerState,
 	ThemePreset,
 	TransitionDirection,
 	ViewMode
@@ -104,9 +108,22 @@ class AppState {
 	musicEnabled = $state<boolean>(soundEngine.isMusicEnabled());
 
 	// Arcade state
-	arcadeGame = $state<ArcadeGameId>('ricochet');
+	arcadeGame = $state<ArcadeGameId>('arena3d');
 	arcadeDifficulty = $state<ArcadeDifficulty>('normal');
 	arcadeUnlockedIds = $state<string[]>([]);
+
+	// Serverless WebRTC / Offline QR state
+	netDrawerOpen = $state<boolean>(false);
+	netMode = $state<NetMode>('offline');
+	netStatus = $state<NetStatus>('idle');
+	netRoomLabel = $state<string>('');
+	netRoomCode = $state<string>('');
+	netPeerCount = $state<number>(0);
+	netAvgPing = $state<number>(0);
+	netPeers = $state<RemotePeerState[]>([]);
+	netNickname = $state<string>(networkManager.getNickname());
+	netColor = $state<string>(networkManager.getColor());
+	autoWifiEnabled = $state<boolean>(networkManager.isAutoWifiEnabled());
 
 	// PWA state
 	canInstallPwa = $state<boolean>(false);
@@ -129,6 +146,19 @@ class AppState {
 			this.isStandalone =
 				window.matchMedia('(display-mode: standalone)').matches ||
 				Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
+
+			networkManager.subscribe((snap: NetworkSnapshot) => {
+				this.netMode = snap.mode;
+				this.netStatus = snap.status;
+				this.netRoomLabel = snap.roomLabel;
+				this.netRoomCode = snap.roomCode;
+				this.netPeerCount = snap.peerCount;
+				this.netAvgPing = snap.avgPing;
+				this.netPeers = snap.peers;
+				this.netNickname = snap.nickname;
+				this.netColor = snap.color;
+				this.autoWifiEnabled = snap.autoWifiEnabled;
+			});
 		}
 	}
 

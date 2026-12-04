@@ -290,6 +290,108 @@ class SoundEngine {
 		osc.stop(now + 0.35);
 	}
 
+	playDiscCharge() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'sine';
+		osc.frequency.setValueAtTime(220, now);
+		osc.frequency.exponentialRampToValueAtTime(440, now + 0.14);
+		gain.gain.setValueAtTime(0.045, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.16);
+	}
+
+	playDiscThrow(curved: boolean) {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = curved ? 'sawtooth' : 'triangle';
+		osc.frequency.setValueAtTime(curved ? 680 : 540, now);
+		osc.frequency.exponentialRampToValueAtTime(curved ? 240 : 190, now + 0.18);
+		gain.gain.setValueAtTime(0.085, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.2);
+	}
+
+	playDiscClash() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const freqs = [1180, 1760];
+		for (const f of freqs) {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'square';
+			osc.frequency.setValueAtTime(f, now);
+			osc.frequency.exponentialRampToValueAtTime(f * 0.45, now + 0.16);
+			gain.gain.setValueAtTime(0.06, now);
+			gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(now);
+			osc.stop(now + 0.18);
+		}
+	}
+
+	playParryDeflect() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(880, now);
+		osc.frequency.exponentialRampToValueAtTime(1760, now + 0.11);
+		gain.gain.setValueAtTime(0.11, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.15);
+	}
+
+	playDesyncShatter() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'sawtooth';
+		osc.frequency.setValueAtTime(420, now);
+		osc.frequency.exponentialRampToValueAtTime(52, now + 0.45);
+		gain.gain.setValueAtTime(0.12, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.47);
+	}
+
+	playRespawn() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const notes = [330, 440, 659.25];
+		notes.forEach((freq, idx) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'sine';
+			const t0 = now + idx * 0.06;
+			osc.frequency.setValueAtTime(freq, t0);
+			gain.gain.setValueAtTime(0.06, t0);
+			gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.15);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(t0);
+			osc.stop(t0 + 0.16);
+		});
+	}
+
 	private startAmbient() {
 		if (!this.ctx || this.ctx.state !== 'running' || this.ambientNodes) return;
 		try {

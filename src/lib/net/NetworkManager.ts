@@ -1,0 +1,687 @@
+import type {
+	DiscThrowEvent,
+	NetMode,
+	NetStatus,
+	RemotePeerState,
+	SwingStyle,
+	ViewMode
+} from '$lib/types';
+import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
+import { resolveAutoWifiRoomId, TrysteroTransport } from './TrysteroTransport';
+
+export const NEON_PLAYER_COLORS = [
+	'#00f0ff',
+	'#ff9e00',
+	'#ff3366',
+	'#00ff9d',
+	'#b44cff',
+	'#ffe600'
+] as const;
+
+export interface PlayerPoseInput {
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+	pitch: number;
+	crouching: boolean;
+	sprinting: boolean;
+	hasDisc?: boolean;
+	parryActive?: boolean;
+	desynced?: boolean;
+	score?: number;
+}
+
+export interface NetworkSnapshot {
+	mode: NetMode;
+	status: NetStatus;
+	roomLabel: string;
+	roomCode: string;
+	peerCount: number;
+	avgPing: number;
+	peers: RemotePeerState[];
+	qrSlots: QrSlotSummary[];
+	nickname: string;
+	color: string;
+	autoWifiEnabled: boolean;
+}
+
+export type ParryEvent = { ownerId: string; ownerColor: string; px: number; py: number; pz: number };
+export type HitEvent = { targetId: string; targetName: string; attackerId: string; attackerName: string };
+export type ClashEvent = { x: number; y: number; z: number };
+
+function randomToken(len: number): string {
+	const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+	let out = '';
+	for (let i = 0; i < len; i++) {
+		out += chars[Math.floor(Math.random() * chars.length)];
+	}
+	return out;
+}
+
+class NetworkManager {
+	private localId = '';
+	private nickname = '';
+	private color = NEON_PLAYER_COLORS[0] as string;
+	private autoWifiEnabled = true;
+
+	private mode: NetMode = 'offline';
+	private status: NetStatus = 'idle';
+	private roomLabel = '';
+	private roomCode = '';
+	private currentScene: ViewMode = 'portal';
+	private localScore = 0;
+
+	private trystero = new TrysteroTransport();
+	private qr = new OfflineQrTransport();
+	private peers = new Map<string, RemotePeerState>();
+
+	private lastPoseSentAt = 0;
+	private pingTimer: ReturnType<typeof setInterval> | null = null;
+	private bootstrapped = false;
+
+	private stateListeners = new Set<(snap: NetworkSnapshot) => void>();
+	private throwListeners = new Set<(ev: DiscThrowEvent) => void>();
+	private parryListeners = new Set<(ev: ParryEvent) => void>();
+	private hitListeners = new Set<(ev: HitEvent) => void>();
+	private clashListeners = new Set<(ev: ClashEvent) => void>();
+
+	constructor() {
+		if (typeof window !== 'undefined') {
+			let sid = window.sessionStorage.getItem('yg_peer_id');
+			if (!sid) {
+				sid = `N${randomToken(6)}`;
+				window.sessionStorage.setItem('yg_peer_id', sid);
+			}
+			this.localId = sid;
+
+			const storedNick = window.localStorage.getItem('yg_nick');
+			this.nickname = storedNick && storedNick.trim() ? storedNick.trim().slice(0, 14) : `NODE-${sid.slice(1, 5)}`;
+
+			const storedColor = window.localStorage.getItem('yg_color');
+			this.color =
+				storedColor && (NEON_PLAYER_COLORS as readonly string[]).includes(storedColor)
+					? storedColor
+					: NEON_PLAYER_COLORS[Math.floor(Math.random() * NEON_PLAYER_COLORS.length)];
+
+			const autoPref = window.localStorage.getItem('yg_autowifi');
+			this.autoWifiEnabled = autoPref !== 'false';
+		} else {
+			this.localId = 'N000000';
+			this.nickname = 'NODE-0000';
+		}
+
+		this.qr.setHandlers(
+			(fromId, packet) => this.handleIncomingPacket(fromId, packet),
+			() => this.syncQrPeersAndEmit()
+		);
+	}
+
+	getLocalId(): string {
+		return this.localId;
+	}
+
+	getNickname(): string {
+		return this.nickname;
+	}
+
+	getColor(): string {
+		return this.color;
+	}
+
+	isAutoWifiEnabled(): boolean {
+		return this.autoWifiEnabled;
+	}
+
+	setIdentity(nickname: string, color?: string) {
+		const clean = nickname.trim().slice(0, 14);
+		if (clean) {
+			this.nickname = clean;
+			if (typeof window !== 'undefined') {
+				window.localStorage.setItem('yg_nick', clean);
+			}
+		}
+		if (color && (NEON_PLAYER_COLORS as readonly string[]).includes(color)) {
+			this.color = color;
+			if (typeof window !== 'undefined') {
+				window.localStorage.setItem('yg_color', color);
+			}
+		}
+		this.broadcastHello();
+		this.emitState();
+	}
+
+	setAutoWifiEnabled(on: boolean) {
+		this.autoWifiEnabled = on;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_autowifi', String(on));
+		}
+		if (on && this.mode === 'offline') {
+			void this.connectAutoWifi();
+		} else if (!on && this.mode === 'wifi-auto') {
+			this.disconnect();
+		} else {
+			this.emitState();
+		}
+	}
+
+	setCurrentScene(scene: ViewMode) {
+		if (this.currentScene === scene) return;
+		this.currentScene = scene;
+		this.broadcastHello();
+	}
+
+	setLocalScore(score: number) {
+		this.localScore = score;
+	}
+
+	subscribe(cb: (snap: NetworkSnapshot) => void): () => void {
+		this.stateListeners.add(cb);
+		cb(this.getSnapshot());
+		return () => {
+			this.stateListeners.delete(cb);
+		};
+	}
+
+	onThrow(cb: (ev: DiscThrowEvent) => void): () => void {
+		this.throwListeners.add(cb);
+		return () => this.throwListeners.delete(cb);
+	}
+
+	onParry(cb: (ev: ParryEvent) => void): () => void {
+		this.parryListeners.add(cb);
+		return () => this.parryListeners.delete(cb);
+	}
+
+	onHit(cb: (ev: HitEvent) => void): () => void {
+		this.hitListeners.add(cb);
+		return () => this.hitListeners.delete(cb);
+	}
+
+	onClash(cb: (ev: ClashEvent) => void): () => void {
+		this.clashListeners.add(cb);
+		return () => this.clashListeners.delete(cb);
+	}
+
+	getSnapshot(): NetworkSnapshot {
+		const peerList = Array.from(this.peers.values());
+		const pings = peerList.filter((p) => p.pingMs > 0).map((p) => p.pingMs);
+		const avgPing = pings.length > 0 ? Math.round(pings.reduce((a, b) => a + b, 0) / pings.length) : 0;
+		return {
+			mode: this.mode,
+			status: this.status,
+			roomLabel: this.roomLabel,
+			roomCode: this.roomCode,
+			peerCount: peerList.length,
+			avgPing,
+			peers: peerList,
+			qrSlots: this.qr.getSlotsSummary(),
+			nickname: this.nickname,
+			color: this.color,
+			autoWifiEnabled: this.autoWifiEnabled
+		};
+	}
+
+	getPeersForScene(scene: ViewMode): RemotePeerState[] {
+		const out: RemotePeerState[] = [];
+		for (const p of this.peers.values()) {
+			if (p.scene === scene) out.push(p);
+		}
+		return out;
+	}
+
+	async bootstrapFromUrlOrAutoWifi(): Promise<void> {
+		if (this.bootstrapped || typeof window === 'undefined') return;
+		this.bootstrapped = true;
+
+		const params = new URLSearchParams(window.location.search);
+		const urlRoom = (params.get('room') || '').trim().toUpperCase();
+		if (urlRoom.length >= 3 && urlRoom.length <= 12) {
+			await this.joinRoomCode(urlRoom);
+			return;
+		}
+		if (this.autoWifiEnabled) {
+			await this.connectAutoWifi();
+		}
+	}
+
+	async connectAutoWifi(): Promise<boolean> {
+		this.teardownTransports();
+		this.mode = 'wifi-auto';
+		this.status = 'connecting';
+		this.roomLabel = 'Wi-Fi';
+		this.roomCode = '';
+		this.emitState();
+
+		const resolved = await resolveAutoWifiRoomId();
+		if (!resolved.ok) {
+			this.mode = 'offline';
+			this.status = 'idle';
+			this.roomLabel = '';
+			this.emitState();
+			return false;
+		}
+
+		// User may have switched mode while ipify was resolving
+		if (this.mode !== 'wifi-auto') return false;
+
+		try {
+			await this.connectTrysteroRoom(resolved.roomId);
+			this.status = 'connected';
+			this.startPingLoop();
+			this.emitState();
+			return true;
+		} catch {
+			this.mode = 'offline';
+			this.status = 'error';
+			this.roomLabel = '';
+			this.emitState();
+			return false;
+		}
+	}
+
+	async joinRoomCode(rawCode: string): Promise<boolean> {
+		const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+		if (code.length < 3) return false;
+
+		this.teardownTransports();
+		this.mode = 'room-code';
+		this.status = 'connecting';
+		this.roomCode = code;
+		this.roomLabel = code;
+		this.emitState();
+
+		try {
+			await this.connectTrysteroRoom(`yg-room-${code}`);
+			this.status = 'connected';
+			this.startPingLoop();
+			this.emitState();
+			return true;
+		} catch {
+			this.mode = 'offline';
+			this.status = 'error';
+			this.emitState();
+			return false;
+		}
+	}
+
+	async createNewRoomCode(): Promise<string> {
+		const code = randomToken(4);
+		await this.joinRoomCode(code);
+		return code;
+	}
+
+	/**
+	 * 2-6 Player Star-Hub Offline QR: Host opens a fresh invite slot.
+	 */
+	async createQrHostInvite(): Promise<{ slotId: string; offerCode: string }> {
+		if (this.mode !== 'qr-host') {
+			this.teardownTransports();
+			this.mode = 'qr-host';
+			this.status = 'connecting';
+			this.roomLabel = 'QR-HOST';
+			this.roomCode = '';
+		}
+		const res = await this.qr.createHostOfferSlot();
+		this.startPingLoop();
+		this.emitState();
+		return res;
+	}
+
+	async acceptQrGuestAnswer(slotId: string, answerCode: string): Promise<void> {
+		await this.qr.acceptGuestAnswer(slotId, answerCode);
+		this.emitState();
+	}
+
+	async acceptQrHostOffer(offerCode: string): Promise<{ answerCode: string }> {
+		this.teardownTransports();
+		this.mode = 'qr-guest';
+		this.status = 'connecting';
+		this.roomLabel = 'QR-LAN';
+		this.roomCode = '';
+		this.emitState();
+
+		const res = await this.qr.acceptHostOffer(offerCode);
+		this.startPingLoop();
+		this.emitState();
+		return res;
+	}
+
+	removeQrSlot(slotId: string): void {
+		this.qr.removeSlot(slotId);
+		this.peers.delete(slotId);
+		this.emitState();
+	}
+
+	disconnect(): void {
+		this.teardownTransports();
+		this.mode = 'offline';
+		this.status = 'idle';
+		this.roomLabel = '';
+		this.roomCode = '';
+		this.emitState();
+	}
+
+	publishPose(scene: ViewMode, pose: PlayerPoseInput): void {
+		this.currentScene = scene;
+		if (typeof pose.score === 'number') this.localScore = pose.score;
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+
+		const now = performance.now();
+		if (now - this.lastPoseSentAt < 50) return; // 20Hz throttle
+		this.lastPoseSentAt = now;
+
+		const packet: Record<string, string | number | boolean> = {
+			k: 'pose',
+			id: this.localId,
+			n: this.nickname,
+			cl: this.color,
+			sc: scene,
+			x: Math.round(pose.x * 100) / 100,
+			y: Math.round(pose.y * 100) / 100,
+			z: Math.round(pose.z * 100) / 100,
+			yw: Math.round(pose.yaw * 1000) / 1000,
+			pt: Math.round(pose.pitch * 1000) / 1000,
+			cr: pose.crouching ? 1 : 0,
+			sp: pose.sprinting ? 1 : 0,
+			hd: pose.hasDisc === false ? 0 : 1,
+			pa: pose.parryActive ? 1 : 0,
+			dz: pose.desynced ? 1 : 0,
+			sr: this.localScore
+		};
+
+		this.sendPacket(packet, true);
+	}
+
+	broadcastThrow(ev: Omit<DiscThrowEvent, 'ownerId' | 'ownerColor'> & { ownerColor?: string }): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'throw',
+				id: this.localId,
+				did: ev.discId,
+				cl: ev.ownerColor || this.color,
+				px: Math.round(ev.px * 100) / 100,
+				py: Math.round(ev.py * 100) / 100,
+				pz: Math.round(ev.pz * 100) / 100,
+				vx: Math.round(ev.vx * 100) / 100,
+				vy: Math.round(ev.vy * 100) / 100,
+				vz: Math.round(ev.vz * 100) / 100,
+				sx: Math.round(ev.sx * 100) / 100,
+				sy: Math.round(ev.sy * 100) / 100,
+				sz: Math.round(ev.sz * 100) / 100,
+				st: ev.style
+			},
+			false
+		);
+	}
+
+	broadcastParry(px: number, py: number, pz: number): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'parry',
+				id: this.localId,
+				cl: this.color,
+				px: Math.round(px * 100) / 100,
+				py: Math.round(py * 100) / 100,
+				pz: Math.round(pz * 100) / 100
+			},
+			false
+		);
+	}
+
+	broadcastHit(attackerId: string, attackerName: string): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'hit',
+				tid: this.localId,
+				tn: this.nickname,
+				aid: attackerId,
+				an: attackerName
+			},
+			false
+		);
+	}
+
+	broadcastClash(x: number, y: number, z: number): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'clash',
+				x: Math.round(x * 100) / 100,
+				y: Math.round(y * 100) / 100,
+				z: Math.round(z * 100) / 100
+			},
+			false
+		);
+	}
+
+	private broadcastHello(): void {
+		if (this.mode === 'offline') return;
+		this.sendPacket(
+			{
+				k: 'hello',
+				id: this.localId,
+				n: this.nickname,
+				cl: this.color,
+				sc: this.currentScene,
+				sr: this.localScore
+			},
+			false
+		);
+	}
+
+	private sendPacket(packet: Record<string, unknown>, isPose: boolean): void {
+		if (this.mode === 'wifi-auto' || this.mode === 'room-code') {
+			if (isPose) {
+				this.trystero.broadcastPose(packet);
+			} else {
+				this.trystero.broadcastEvent(packet);
+			}
+		} else if (this.mode === 'qr-host' || this.mode === 'qr-guest') {
+			this.qr.broadcast({ ...packet, from: this.localId });
+		}
+	}
+
+	private async connectTrysteroRoom(roomId: string): Promise<void> {
+		await this.trystero.connect(roomId, {
+			onPeerJoin: (transportPeerId) => {
+				if (!this.peers.has(transportPeerId)) {
+					this.peers.set(transportPeerId, this.makeDefaultPeer(transportPeerId));
+				}
+				this.broadcastHello();
+				this.emitState();
+			},
+			onPeerLeave: (transportPeerId) => {
+				// Remove any peer mapped to this transportPeerId or direct ID
+				this.peers.delete(transportPeerId);
+				for (const [key, peer] of this.peers.entries()) {
+					if (key === transportPeerId || peer.id === transportPeerId) {
+						this.peers.delete(key);
+					}
+				}
+				this.emitState();
+			},
+			onPose: (peerId, data) => this.handleIncomingPacket(peerId, data),
+			onEvent: (peerId, data) => this.handleIncomingPacket(peerId, data)
+		});
+	}
+
+	private handleIncomingPacket(transportPeerId: string, packet: Record<string, unknown>): void {
+		const kind = packet.k;
+		const senderId = typeof packet.id === 'string' && packet.id ? packet.id : transportPeerId;
+		if (senderId === this.localId) return;
+
+		if (kind === 'ping') {
+			const ts = Number(packet.ts || 0);
+			this.sendPacket({ k: 'pong', id: this.localId, to: senderId, ts }, false);
+			return;
+		}
+		if (kind === 'pong') {
+			if (packet.to === this.localId) {
+				const rtt = Math.max(1, Math.min(999, Math.round(Date.now() - Number(packet.ts || 0))));
+				const existing = this.peers.get(senderId) || this.peers.get(transportPeerId);
+				if (existing) {
+					existing.pingMs = rtt;
+					this.emitState();
+				}
+			}
+			return;
+		}
+
+		// Clean placeholder transport key if app-level localId differs
+		if (senderId !== transportPeerId && this.peers.has(transportPeerId)) {
+			this.peers.delete(transportPeerId);
+		}
+
+		const now = Date.now();
+
+		if (kind === 'hello' || kind === 'pose') {
+			const existing = this.peers.get(senderId) || this.makeDefaultPeer(senderId);
+			existing.id = senderId;
+			if (typeof packet.n === 'string' && packet.n) existing.name = packet.n.slice(0, 14);
+			if (typeof packet.cl === 'string' && packet.cl) existing.color = packet.cl;
+			if (typeof packet.sc === 'string') existing.scene = packet.sc as ViewMode;
+			if (typeof packet.sr === 'number') existing.score = packet.sr;
+			if (kind === 'pose') {
+				existing.x = Number(packet.x ?? existing.x);
+				existing.y = Number(packet.y ?? existing.y);
+				existing.z = Number(packet.z ?? existing.z);
+				existing.yaw = Number(packet.yw ?? existing.yaw);
+				existing.pitch = Number(packet.pt ?? existing.pitch);
+				existing.crouching = Boolean(packet.cr);
+				existing.sprinting = Boolean(packet.sp);
+				existing.hasDisc = packet.hd !== 0 && packet.hd !== false;
+				existing.parryActive = Boolean(packet.pa);
+				existing.desynced = Boolean(packet.dz);
+			}
+			existing.lastSeen = now;
+			const isNew = !this.peers.has(senderId);
+			this.peers.set(senderId, existing);
+			if (isNew || kind === 'hello') this.emitState();
+			return;
+		}
+
+		if (kind === 'throw') {
+			const ev: DiscThrowEvent = {
+				discId: String(packet.did || `${senderId}-${now}`),
+				ownerId: senderId,
+				ownerColor: String(packet.cl || '#ff9e00'),
+				px: Number(packet.px || 0),
+				py: Number(packet.py || 1.5),
+				pz: Number(packet.pz || 0),
+				vx: Number(packet.vx || 0),
+				vy: Number(packet.vy || 0),
+				vz: Number(packet.vz || 0),
+				sx: Number(packet.sx || 0),
+				sy: Number(packet.sy || 0),
+				sz: Number(packet.sz || 0),
+				style: (packet.st as SwingStyle) || 'straight'
+			};
+			for (const cb of this.throwListeners) cb(ev);
+			return;
+		}
+
+		if (kind === 'parry') {
+			const ev: ParryEvent = {
+				ownerId: senderId,
+				ownerColor: String(packet.cl || '#00f0ff'),
+				px: Number(packet.px || 0),
+				py: Number(packet.py || 1.5),
+				pz: Number(packet.pz || 0)
+			};
+			for (const cb of this.parryListeners) cb(ev);
+			return;
+		}
+
+		if (kind === 'hit') {
+			const ev: HitEvent = {
+				targetId: String(packet.tid || senderId),
+				targetName: String(packet.tn || 'Node'),
+				attackerId: String(packet.aid || ''),
+				attackerName: String(packet.an || 'Node')
+			};
+			for (const cb of this.hitListeners) cb(ev);
+			return;
+		}
+
+		if (kind === 'clash') {
+			const ev: ClashEvent = {
+				x: Number(packet.x || 0),
+				y: Number(packet.y || 1.5),
+				z: Number(packet.z || 0)
+			};
+			for (const cb of this.clashListeners) cb(ev);
+		}
+	}
+
+	private syncQrPeersAndEmit() {
+		const openIds = this.qr.getConnectedPeerIds();
+		if (openIds.length > 0) {
+			this.status = 'connected';
+			this.broadcastHello();
+		} else if (this.mode === 'qr-host' || this.mode === 'qr-guest') {
+			this.status = 'connecting';
+		}
+		this.emitState();
+	}
+
+	private makeDefaultPeer(id: string): RemotePeerState {
+		return {
+			id,
+			name: `NODE-${id.slice(0, 4).toUpperCase()}`,
+			color: '#ff9e00',
+			scene: '3d',
+			x: 0,
+			y: 1.75,
+			z: 8,
+			yaw: 0,
+			pitch: 0,
+			crouching: false,
+			sprinting: false,
+			hasDisc: true,
+			parryActive: false,
+			desynced: false,
+			score: 0,
+			pingMs: 0,
+			lastSeen: Date.now()
+		};
+	}
+
+	private startPingLoop() {
+		if (this.pingTimer) clearInterval(this.pingTimer);
+		this.pingTimer = setInterval(() => {
+			const now = Date.now();
+			let changed = false;
+			for (const [id, peer] of this.peers.entries()) {
+				if (now - peer.lastSeen > 12000) {
+					this.peers.delete(id);
+					changed = true;
+				}
+			}
+			if (this.peers.size > 0) {
+				this.sendPacket({ k: 'ping', id: this.localId, ts: now }, false);
+			}
+			if (changed) this.emitState();
+		}, 2000);
+	}
+
+	private teardownTransports() {
+		if (this.pingTimer) {
+			clearInterval(this.pingTimer);
+			this.pingTimer = null;
+		}
+		this.trystero.leave();
+		this.qr.dispose();
+		this.peers.clear();
+	}
+
+	private emitState() {
+		const snap = this.getSnapshot();
+		for (const cb of this.stateListeners) cb(snap);
+	}
+}
+
+export const networkManager = new NetworkManager();
