@@ -42,7 +42,13 @@ interface DiscVisual {
 	group: THREE.Group;
 	ringMat: THREE.MeshBasicMaterial;
 	coreMat: THREE.MeshBasicMaterial;
+	trailLine: THREE.Line;
+	trailGeo: THREE.BufferGeometry;
+	trailMat: THREE.LineBasicMaterial;
+	trailPositions: Float32Array;
 }
+
+const TRAIL_POINTS = 18;
 
 interface CvCrystalTarget {
 	item: CvItem;
@@ -129,6 +135,7 @@ export class DiscArena3D {
 	private discs = new Map<string, DiscVisual>();
 	private discGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.055, 6);
 	private discCoreGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.065, 6);
+	private bladeGeo = new THREE.BoxGeometry(0.66, 0.025, 0.08);
 	private discCounter = 0;
 
 	// Local player combat state
@@ -273,7 +280,10 @@ export class DiscArena3D {
 		this.buildSparkPool();
 		this.bindEvents();
 
-		this.unsubThrow = networkManager.onThrow((ev) => this.spawnDiscFromEvent(ev));
+		this.unsubThrow = networkManager.onThrow((ev) => {
+			if (ev.scene === '3d') return;
+			this.spawnDiscFromEvent(ev);
+		});
 		this.unsubParry = networkManager.onParry((ev) => {
 			soundEngine.playParryDeflect();
 			this.emitSparks(new THREE.Vector3(ev.px, ev.py, ev.pz), ev.ownerColor, 10);
@@ -350,6 +360,10 @@ export class DiscArena3D {
 		this.controls.setSprintToggle(active);
 	}
 
+	addLookDelta(dx: number, dy: number) {
+		this.controls.addLookDelta(dx, dy);
+	}
+
 	requestPointerLock() {
 		this.controls.requestPointerLock();
 	}
@@ -364,9 +378,7 @@ export class DiscArena3D {
 		this.botState.desynced = false;
 		this.botDesyncTimer = 0;
 		for (const d of this.discs.values()) {
-			this.scene.remove(d.group);
-			d.ringMat.dispose();
-			d.coreMat.dispose();
+			this.removeDiscVisual(d);
 		}
 		this.discs.clear();
 		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
@@ -445,6 +457,7 @@ export class DiscArena3D {
 			discId: `${localId}-${this.discCounter}`,
 			ownerId: localId,
 			ownerColor: color,
+			scene: 'arcade',
 			px: spawnPos.x,
 			py: spawnPos.y,
 			pz: spawnPos.z,
@@ -641,17 +654,38 @@ export class DiscArena3D {
 		const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 		const ring = new THREE.Mesh(this.discGeo, ringMat);
 		const core = new THREE.Mesh(this.discCoreGeo, coreMat);
-		group.add(ring, core);
+		const blade1 = new THREE.Mesh(this.bladeGeo, coreMat);
+		const blade2 = new THREE.Mesh(this.bladeGeo, coreMat);
+		blade2.rotation.y = Math.PI / 2;
+		group.add(ring, core, blade1, blade2);
 
 		if (ev.style === 'vertical') {
 			group.rotation.z = Math.PI / 2;
 		} else if (ev.style === 'forehand') {
-			group.rotation.z = -0.32;
+			group.rotation.z = -0.34;
 		} else if (ev.style === 'backhand') {
-			group.rotation.z = 0.32;
+			group.rotation.z = 0.34;
 		}
 
 		this.scene.add(group);
+
+		// Dynamic neon ribbon trail (18-point ring buffer, zero per-frame allocations)
+		const trailPositions = new Float32Array(TRAIL_POINTS * 3);
+		for (let i = 0; i < TRAIL_POINTS; i++) {
+			trailPositions[i * 3] = ev.px;
+			trailPositions[i * 3 + 1] = ev.py;
+			trailPositions[i * 3 + 2] = ev.pz;
+		}
+		const trailGeo = new THREE.BufferGeometry();
+		trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+		const trailMat = new THREE.LineBasicMaterial({
+			color: ev.ownerColor,
+			transparent: true,
+			opacity: 0.78
+		});
+		const trailLine = new THREE.Line(trailGeo, trailMat);
+		trailLine.frustumCulled = false;
+		this.scene.add(trailLine);
 
 		const peer = networkManager.getPeersForScene('arcade').find((p) => p.id === ev.ownerId);
 		const ownerName =
@@ -681,8 +715,21 @@ export class DiscArena3D {
 			},
 			group,
 			ringMat,
-			coreMat
+			coreMat,
+			trailLine,
+			trailGeo,
+			trailMat,
+			trailPositions
 		});
+	}
+
+	private removeDiscVisual(d: DiscVisual) {
+		this.scene.remove(d.group);
+		this.scene.remove(d.trailLine);
+		d.ringMat.dispose();
+		d.coreMat.dispose();
+		d.trailGeo.dispose();
+		d.trailMat.dispose();
 	}
 
 	private hasActiveOwnedDisc(ownerId: string): boolean {
@@ -854,15 +901,26 @@ export class DiscArena3D {
 			}
 
 			if (!vis.state.active) {
-				this.scene.remove(vis.group);
-				vis.ringMat.dispose();
-				vis.coreMat.dispose();
+				this.removeDiscVisual(vis);
 				this.discs.delete(id);
 				continue;
 			}
 
 			vis.group.position.copy(vis.state.pos);
-			vis.group.rotation.y += dt * 18;
+			const spinSign = vis.state.style === 'backhand' ? -1 : 1;
+			vis.group.rotation.y += dt * 24 * spinSign;
+
+			// Shift neon ribbon trail buffer
+			for (let k = TRAIL_POINTS - 1; k > 0; k--) {
+				vis.trailPositions[k * 3] = vis.trailPositions[(k - 1) * 3];
+				vis.trailPositions[k * 3 + 1] = vis.trailPositions[(k - 1) * 3 + 1];
+				vis.trailPositions[k * 3 + 2] = vis.trailPositions[(k - 1) * 3 + 2];
+			}
+			vis.trailPositions[0] = vis.state.pos.x;
+			vis.trailPositions[1] = vis.state.pos.y;
+			vis.trailPositions[2] = vis.state.pos.z;
+			(vis.trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
 			activeList.push(vis.state);
 		}
 
@@ -1075,13 +1133,12 @@ export class DiscArena3D {
 
 	private onMouseDown = (e: MouseEvent) => {
 		if (this.isFrozen() || this.options.isTouch) return;
-		const el = e.target as HTMLElement | null;
-		if (el?.closest('button, a, input, nav, aside, .modal-backdrop')) return;
-		soundEngine.unlock();
-
 		if (!this.controls.isPointerLocked()) {
+			const el = e.target as HTMLElement | null;
+			if (el?.closest('button, a, input, nav, aside, .modal-backdrop')) return;
 			this.controls.requestPointerLock();
 		}
+		soundEngine.unlock();
 
 		if (e.button === 0) {
 			this.startCharge();
@@ -1123,9 +1180,8 @@ export class DiscArena3D {
 	};
 
 	private bindEvents() {
-		const el = this.renderer.domElement;
-		el.addEventListener('mousedown', this.onMouseDown);
-		el.addEventListener('contextmenu', this.onContextMenu);
+		this.container.addEventListener('mousedown', this.onMouseDown);
+		this.container.addEventListener('contextmenu', this.onContextMenu);
 		window.addEventListener('mouseup', this.onMouseUp);
 		window.addEventListener('keydown', this.onKeyDown);
 		document.addEventListener('visibilitychange', this.onVisibilityChange);
@@ -1305,9 +1361,8 @@ export class DiscArena3D {
 		this.unsubHit();
 		this.unsubClash();
 
-		const el = this.renderer.domElement;
-		el.removeEventListener('mousedown', this.onMouseDown);
-		el.removeEventListener('contextmenu', this.onContextMenu);
+		this.container.removeEventListener('mousedown', this.onMouseDown);
+		this.container.removeEventListener('contextmenu', this.onContextMenu);
 		window.removeEventListener('mouseup', this.onMouseUp);
 		window.removeEventListener('keydown', this.onKeyDown);
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -1317,13 +1372,12 @@ export class DiscArena3D {
 		this.remoteAvatars.dispose();
 
 		for (const d of this.discs.values()) {
-			this.scene.remove(d.group);
-			d.ringMat.dispose();
-			d.coreMat.dispose();
+			this.removeDiscVisual(d);
 		}
 		this.discs.clear();
 		this.discGeo.dispose();
 		this.discCoreGeo.dispose();
+		this.bladeGeo.dispose();
 		for (const d of this.disposables) d.dispose();
 
 		this.disposeContextListeners?.();

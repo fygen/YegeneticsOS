@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ArrowUp, ArrowDown, Maximize2, Zap, Smartphone } from 'lucide-svelte';
+	import { ArrowUp, ArrowDown, Maximize2, Zap, Smartphone, Disc, Compass } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 
@@ -12,6 +12,12 @@
 		onCrouchToggle: (active: boolean) => void;
 		onInteract: () => void;
 		onLandscape: () => void;
+		onPracticeStart?: () => void;
+		onPracticeSwipe?: (dx: number, dy: number) => void;
+		onPracticeRelease?: () => void;
+		onToggleGyro?: () => void;
+		gyroActive?: boolean;
+		gyroSupported?: boolean;
 		hasNearest: boolean;
 	}
 
@@ -24,6 +30,12 @@
 		onCrouchToggle,
 		onInteract,
 		onLandscape,
+		onPracticeStart,
+		onPracticeSwipe,
+		onPracticeRelease,
+		onToggleGyro,
+		gyroActive = false,
+		gyroSupported = false,
 		hasNearest
 	}: Props = $props();
 
@@ -42,6 +54,48 @@
 	let lookMoved = 0;
 
 	let lastTouchActionTime = 0;
+	let throwTouchId = $state<number | null>(null);
+	let throwLastX = 0;
+	let throwLastY = 0;
+
+	function onThrowStart(e: TouchEvent) {
+		e.stopPropagation();
+		e.preventDefault();
+		const touch = e.changedTouches[0];
+		if (!touch) return;
+		throwTouchId = touch.identifier;
+		throwLastX = touch.clientX;
+		throwLastY = touch.clientY;
+		onPracticeStart?.();
+	}
+
+	function onThrowMove(e: TouchEvent) {
+		if (throwTouchId === null) return;
+		e.stopPropagation();
+		e.preventDefault();
+		for (const touch of Array.from(e.changedTouches)) {
+			if (touch.identifier === throwTouchId) {
+				const dx = touch.clientX - throwLastX;
+				const dy = touch.clientY - throwLastY;
+				throwLastX = touch.clientX;
+				throwLastY = touch.clientY;
+				onPracticeSwipe?.(dx * 1.4, dy * 1.4);
+				break;
+			}
+		}
+	}
+
+	function onThrowEnd(e: TouchEvent) {
+		if (throwTouchId === null) return;
+		e.stopPropagation();
+		for (const touch of Array.from(e.changedTouches)) {
+			if (touch.identifier === throwTouchId) {
+				throwTouchId = null;
+				onPracticeRelease?.();
+				break;
+			}
+		}
+	}
 
 	function handleMultiTouchAction(e: TouchEvent, action: () => void) {
 		e.stopPropagation();
@@ -190,6 +244,19 @@
 
 <!-- Right multi-touch action pad (ontouchstart guarantees instant trigger while running with left thumb!) -->
 <div class="action-cluster">
+	{#if gyroSupported && onToggleGyro}
+		<button
+			type="button"
+			class="touch-act land"
+			class:gyro-active={gyroActive}
+			ontouchstart={(e) => handleMultiTouchAction(e, onToggleGyro)}
+			onclick={() => handleClickFallback(onToggleGyro)}
+		>
+			<Compass size={15} />
+			<span>{gyroActive ? t('hud.gyroOn', appState.lang) : t('hud.gyroOff', appState.lang)}</span>
+		</button>
+	{/if}
+
 	<button
 		type="button"
 		class="touch-act land"
@@ -199,6 +266,21 @@
 		<Smartphone size={15} />
 		<span>{t('hud.landscape', appState.lang)}</span>
 	</button>
+
+	{#if onPracticeStart}
+		<button
+			type="button"
+			class="touch-act throw-pad"
+			class:charging={throwTouchId !== null}
+			ontouchstart={onThrowStart}
+			ontouchmove={onThrowMove}
+			ontouchend={onThrowEnd}
+			ontouchcancel={onThrowEnd}
+		>
+			<Disc size={16} />
+			<span>{t('hud.practiceThrow', appState.lang)}</span>
+		</button>
+	{/if}
 
 	{#if hasNearest}
 		<button
@@ -342,6 +424,23 @@
 		color: #e4baff;
 		height: 36px;
 		font-size: 0.66rem;
+	}
+
+	.touch-act.gyro-active {
+		border-color: var(--neon-green);
+		background: rgba(0, 255, 157, 0.22);
+		color: #b5ffe1;
+	}
+
+	.touch-act.throw-pad {
+		border-color: var(--neon-amber);
+		background: rgba(255, 158, 0, 0.16);
+		color: #ffd38a;
+	}
+
+	.touch-act.throw-pad.charging {
+		background: rgba(255, 158, 0, 0.36);
+		box-shadow: 0 0 18px rgba(255, 158, 0, 0.6);
 	}
 
 	@media (orientation: landscape) and (max-height: 540px) {

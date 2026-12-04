@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Pause, Play, RotateCcw, Trophy, ArrowLeft, Sparkles, Radio, Shield, Disc, ArrowUp, ArrowDown } from 'lucide-svelte';
+	import { Pause, Play, RotateCcw, Trophy, ArrowLeft, Sparkles, Radio, Shield, Disc, ArrowUp, ArrowDown, Compass } from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
+	import { GyroManager } from '$lib/three/GyroManager';
 	import { ArcadeHost } from '$lib/arcade/ArcadeHost';
 	import { NeonRicochetGame } from '$lib/arcade/games/NeonRicochetGame';
 	import { DiscArena3D } from '$lib/arcade/DiscArena3D';
@@ -59,6 +60,16 @@
 	let throwTouchId: number | null = null;
 	let throwStartX = 0;
 	let throwStartY = 0;
+
+	// Mobile multi-touch damped look + Gyro
+	let lookTouchId: number | null = null;
+	let lastLookX = 0;
+	let lastLookY = 0;
+	let lookMoved = 0;
+	let lookStartTime = 0;
+	const gyro = new GyroManager();
+	let gyroActive = $state(false);
+	let gyroSupported = $state(gyro.isSupported());
 
 	const unlockedItems = $derived(
 		appState.arcadeUnlockedIds
@@ -172,13 +183,33 @@
 		}
 
 		return () => {
+			gyro.disable();
+			gyroActive = false;
 			teardownEngines();
 		};
 	});
 
 	onDestroy(() => {
+		gyro.disable();
 		teardownEngines();
 	});
+
+	async function toggleGyro() {
+		if (gyroActive) {
+			gyro.disable();
+			gyroActive = false;
+			return;
+		}
+		const res = await gyro.enable((dx, dy) => arena3d?.addLookDelta(dx, dy));
+		if (res.ok) {
+			gyroActive = true;
+			if (!window.isSecureContext) {
+				appState.showToast(t('hud.gyroHint', appState.lang), 3400);
+			}
+		} else {
+			appState.showToast(t('hud.gyroHint', appState.lang), 3400);
+		}
+	}
 
 	$effect(() => {
 		const modalOpen = Boolean(
@@ -319,21 +350,73 @@
 		}
 	}
 
-	// Direct touch on incoming hostile disc in viewport triggers immediate Parry
+	// Multi-touch damped camera look + quick tap-on-incoming-disc Parry for mobile 3D Arena
 	function onViewportTouchStart(e: TouchEvent) {
-		if (appState.arcadeGame !== 'arena3d' || !hud3d.incomingParryPrompt?.active) return;
+		if (
+			appState.arcadeGame !== 'arena3d' ||
+			appState.readerItemId ||
+			appState.netDrawerOpen ||
+			appState.helpOpen ||
+			appState.terminalOpen
+		) {
+			return;
+		}
+		if (lookTouchId !== null) return;
 		const touch = e.changedTouches[0];
 		if (!touch) return;
-		const targetX = (hud3d.incomingParryPrompt.screenX / 100) * window.innerWidth;
-		const targetY = (hud3d.incomingParryPrompt.screenY / 100) * window.innerHeight;
-		if (Math.hypot(touch.clientX - targetX, touch.clientY - targetY) < 92) {
-			e.stopPropagation();
-			arena3d?.triggerParry();
+		lookTouchId = touch.identifier;
+		lastLookX = touch.clientX;
+		lastLookY = touch.clientY;
+		lookMoved = 0;
+		lookStartTime = performance.now();
+	}
+
+	function onViewportTouchMove(e: TouchEvent) {
+		if (appState.arcadeGame !== 'arena3d' || lookTouchId === null) return;
+		for (let i = 0; i < e.changedTouches.length; i++) {
+			const tc = e.changedTouches[i];
+			if (tc.identifier === lookTouchId) {
+				const dx = tc.clientX - lastLookX;
+				const dy = tc.clientY - lastLookY;
+				lookMoved += Math.hypot(dx, dy);
+				lastLookX = tc.clientX;
+				lastLookY = tc.clientY;
+				arena3d?.addLookDelta(dx * 1.45, dy * 1.35);
+				break;
+			}
+		}
+	}
+
+	function onViewportTouchEnd(e: TouchEvent) {
+		if (lookTouchId === null) return;
+		for (let i = 0; i < e.changedTouches.length; i++) {
+			const tc = e.changedTouches[i];
+			if (tc.identifier === lookTouchId) {
+				lookTouchId = null;
+				const dur = performance.now() - lookStartTime;
+				if (lookMoved < 16 && dur < 260 && hud3d.incomingParryPrompt?.active) {
+					const targetX = (hud3d.incomingParryPrompt.screenX / 100) * window.innerWidth;
+					const targetY = (hud3d.incomingParryPrompt.screenY / 100) * window.innerHeight;
+					if (Math.hypot(tc.clientX - targetX, tc.clientY - targetY) < 96) {
+						arena3d?.triggerParry();
+					}
+				}
+				break;
+			}
 		}
 	}
 </script>
 
-<div class="arcade-root" role="application" tabindex="-1" aria-label="3D Disc Arena" ontouchstart={onViewportTouchStart}>
+<div
+	class="arcade-root"
+	role="application"
+	tabindex="-1"
+	aria-label="3D Disc Arena"
+	ontouchstart={onViewportTouchStart}
+	ontouchmove={onViewportTouchMove}
+	ontouchend={onViewportTouchEnd}
+	ontouchcancel={onViewportTouchEnd}
+>
 	<div bind:this={viewportEl} class="arcade-viewport"></div>
 
 	<!-- Top Scoreboard + Mode Switch HUD -->
@@ -482,6 +565,22 @@
 			</div>
 
 			<div class="arena-mob-btns" role="toolbar" tabindex="-1" aria-label="Mobile Arena Controls" ontouchstart={stopTouch}>
+				{#if gyroSupported}
+					<button
+						type="button"
+						class="mob-small mob-gyro"
+						class:active={gyroActive}
+						ontouchstart={(e) => {
+							e.stopPropagation();
+							e.preventDefault();
+							void toggleGyro();
+						}}
+						aria-label={gyroActive ? t('hud.gyroOn', appState.lang) : t('hud.gyroOff', appState.lang)}
+					>
+						<Compass size={16} />
+					</button>
+				{/if}
+
 				<button
 					type="button"
 					class="mob-circle parry-btn"
@@ -1020,6 +1119,12 @@
 		align-items: center;
 		justify-content: center;
 		touch-action: none;
+	}
+
+	.mob-gyro.active {
+		border-color: var(--neon-green);
+		background: rgba(0, 255, 157, 0.22);
+		color: #b5ffe1;
 	}
 
 	.serve-banner {

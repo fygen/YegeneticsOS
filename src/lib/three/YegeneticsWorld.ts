@@ -1,7 +1,27 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import {
+	computeLaunchVectors,
+	predictDiscPath,
+	stepDiscPhysics,
+	type ArenaBounds,
+	type ArenaBox,
+	type DiscState
+} from '$lib/arcade/DiscPhysics';
 import { networkManager } from '$lib/net/NetworkManager';
-import type { AimTarget, CvItem, GravityMode, LangCode, PdfEntry, PerfTelemetry, ProfileData, QualityLevel } from '$lib/types';
+import type {
+	AimTarget,
+	CvItem,
+	DiscThrowEvent,
+	GravityMode,
+	LangCode,
+	LobbyDiscHudState,
+	PdfEntry,
+	PerfTelemetry,
+	ProfileData,
+	QualityLevel,
+	SwingStyle
+} from '$lib/types';
 import { ControlsManager, type BoxObstacle } from './ControlsManager';
 import { createAboutFaceTextures, createItemFaceTextures, type FaceTextureSet } from './FaceTextureFactory';
 import { RemoteAvatarManager } from './RemoteAvatarManager';
@@ -31,10 +51,24 @@ export interface WorldCallbacks {
 	onCrouchChange: (crouching: boolean) => void;
 	onToggleTerminal: () => void;
 	onEnterArcade?: () => void;
+	onLobbyDiscHud?: (hud: LobbyDiscHudState) => void;
 	onTelemetry?: (stats: PerfTelemetry) => void;
 	onWebGLError?: (err: unknown) => void;
 	isModalOpen: () => boolean;
 }
+
+interface LobbyDiscVisual {
+	state: DiscState;
+	group: THREE.Group;
+	ringMat: THREE.MeshBasicMaterial;
+	coreMat: THREE.MeshBasicMaterial;
+	trailLine: THREE.Line;
+	trailGeo: THREE.BufferGeometry;
+	trailMat: THREE.LineBasicMaterial;
+	trailPositions: Float32Array;
+}
+
+const LOBBY_TRAIL_POINTS = 18;
 
 const PRISM_W = 3.2;
 const PRISM_H = 4.25;
@@ -100,6 +134,38 @@ export class YegeneticsWorld {
 	private storedPdfs: PdfEntry[] = [];
 	private storedLang: LangCode = 'en';
 
+	// Safe Lobby Practice Disc state
+	private lobbyPhysicsBoxes: ArenaBox[] = [];
+	private lobbyBounds: ArenaBounds = { minX: -16, maxX: 16, minY: 0, maxY: 14, minZ: -220, maxZ: 14 };
+	private lobbyDiscs = new Map<string, LobbyDiscVisual>();
+	private lobbyDiscGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.05, 6);
+	private lobbyCoreGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.06, 6);
+	private lobbyBladeGeo = new THREE.BoxGeometry(0.58, 0.022, 0.075);
+	private lobbyDiscCounter = 0;
+	private lobbyHandDisc: THREE.Group;
+	private lobbyHandMat: THREE.MeshBasicMaterial;
+	private lobbyPreviewLine: THREE.Line;
+	private lobbyPreviewPositions = new Float32Array(26 * 3);
+	private lobbyPreviewGeo = new THREE.BufferGeometry();
+	private lobbyPreviewMat: THREE.LineBasicMaterial;
+	private lobbySparks: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; vel: THREE.Vector3; life: number; maxLife: number }> = [];
+	private nextLobbySpark = 0;
+
+	private lobbyCharging = false;
+	private lobbyChargeTime = 0;
+	private lobbyChargeStyle: SwingStyle = 'straight';
+	private lobbySwipeX = 0;
+	private lobbySwipeY = 0;
+	private fpsHoldTimer: ReturnType<typeof setTimeout> | null = null;
+	private rmbCharging = false;
+	private lastRmbX = 0;
+	private lastRmbY = 0;
+	private unsubLobbyThrow: () => void;
+
+	private readonly _fwd = new THREE.Vector3();
+	private readonly _right = new THREE.Vector3();
+	private readonly _up = new THREE.Vector3();
+
 	private cameraAnim: {
 		startTime: number;
 		duration: number;
@@ -126,6 +192,7 @@ export class YegeneticsWorld {
 		this.scene.add(this.worldGroup);
 
 		this.camera = new THREE.PerspectiveCamera(65, width / height, 0.1, 210);
+		this.scene.add(this.camera);
 
 		try {
 			const created = createSafeWebGLRenderer({
@@ -183,7 +250,11 @@ export class YegeneticsWorld {
 					this.callbacks.onAimChange(null);
 				}
 			},
-			onFpsClick: () => this.triggerCrosshairClick(),
+			onPointerDelta: (dx, dy) => {
+				if (this.lobbyCharging) {
+					this.accumulateLobbySwipe(dx, dy);
+				}
+			},
 			onScreenTap: (cx, cy) => this.pickAtClientPoint(cx, cy),
 			onSprintChange: (s) => this.callbacks.onSprintChange(s),
 			onCrouchChange: (c) => this.callbacks.onCrouchChange(c),
@@ -197,6 +268,53 @@ export class YegeneticsWorld {
 
 		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
+
+		// Safe-lobby practice hand disc (shown only while charging)
+		this.lobbyHandMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff, wireframe: true });
+		const handRing = new THREE.Mesh(this.lobbyDiscGeo, this.lobbyHandMat);
+		const handCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const handCore = new THREE.Mesh(this.lobbyCoreGeo, handCoreMat);
+		this.lobbyHandDisc = new THREE.Group();
+		this.lobbyHandDisc.add(handRing, handCore);
+		this.lobbyHandDisc.position.set(0.42, -0.34, -0.68);
+		this.lobbyHandDisc.visible = false;
+		this.camera.add(this.lobbyHandDisc);
+		this.disposables.push(this.lobbyHandMat, handCoreMat);
+
+		this.lobbyPreviewGeo.setAttribute('position', new THREE.BufferAttribute(this.lobbyPreviewPositions, 3));
+		this.lobbyPreviewMat = new THREE.LineBasicMaterial({
+			color: 0x00f0ff,
+			transparent: true,
+			opacity: 0.72
+		});
+		this.lobbyPreviewLine = new THREE.Line(this.lobbyPreviewGeo, this.lobbyPreviewMat);
+		this.lobbyPreviewLine.visible = false;
+		this.lobbyPreviewLine.frustumCulled = false;
+		this.scene.add(this.lobbyPreviewLine);
+		this.disposables.push(this.lobbyPreviewGeo, this.lobbyPreviewMat);
+
+		const sparkGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+		this.disposables.push(sparkGeo);
+		for (let i = 0; i < 18; i++) {
+			const mat = new THREE.MeshBasicMaterial({ color: '#00f0ff' });
+			const mesh = new THREE.Mesh(sparkGeo, mat);
+			mesh.visible = false;
+			this.scene.add(mesh);
+			this.disposables.push(mat);
+			this.lobbySparks.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.3 });
+		}
+
+		this.unsubLobbyThrow = networkManager.onThrow((ev) => {
+			if (ev.scene === '3d') {
+				this.spawnLobbyDisc(ev);
+			}
+		});
+
+		this.container.addEventListener('mousedown', this.onLobbyMouseDown);
+		this.container.addEventListener('contextmenu', this.onLobbyContextMenu);
+		window.addEventListener('mousemove', this.onLobbyMouseMove);
+		window.addEventListener('mouseup', this.onLobbyMouseUp);
+
 		this.setupLightsAndShaderFloor();
 
 		this.resizeObserver = new ResizeObserver(() => this.handleResize());
@@ -435,9 +553,19 @@ export class YegeneticsWorld {
 		this.worldGroup.add(coreInstanced, ringInstanced, mergedEdges);
 		this.worldDisposables.push(coreGeo, coreMat, ringGeo, ringMat, edgeBase, mergedEdgeGeo, mergedEdgeMat);
 
+		const minZBound = -(items.length + 2) * zSpacing;
+		this.lobbyPhysicsBoxes = obstacles.map((o) => ({
+			minX: o.minX,
+			maxX: o.maxX,
+			minY: 0,
+			maxY: o.topY,
+			minZ: o.minZ,
+			maxZ: o.maxZ
+		}));
+		this.lobbyBounds = { minX: -16, maxX: 16, minY: 0, maxY: 14, minZ: minZBound, maxZ: 14 };
 		this.createGroundPathRibbon(pathPoints);
 		this.createArcadeGate(lang);
-		this.controls.setObstacles(obstacles, -(items.length + 2) * zSpacing);
+		this.controls.setObstacles(obstacles, minZBound);
 	}
 
 	private createArcadeGate(lang: LangCode) {
@@ -466,7 +594,7 @@ export class YegeneticsWorld {
 		});
 		const portalPlane = new THREE.Mesh(portalGeo, portalMat);
 		portalPlane.position.set(0, 1.75, 0);
-		const gateLabel = lang === 'tr' ? 'ARCADE KAPISI // NEON RICOCHET' : 'ARCADE GATE // NEON RICOCHET';
+		const gateLabel = lang === 'tr' ? 'ARCADE KAPISI // 3D DİSK ARENASI' : 'ARCADE GATE // 3D DISC ARENA';
 		portalPlane.userData = { itemId: '__arcade__', title: gateLabel, face: 'front', hasVideo: false };
 		this.interactableMeshes.push(portalPlane);
 
@@ -861,9 +989,18 @@ export class YegeneticsWorld {
 
 			this.updateProximityPoolAndLights();
 
-			// Sync Safe-Lobby Neon Cyber Avatars over WebRTC / Offline QR
-			networkManager.publishPose('3d', this.controls.getPoseSnapshot());
+			// Sync Safe-Lobby Neon Cyber Avatars & Practice Discs over WebRTC / Offline QR
+			const pose = this.controls.getPoseSnapshot();
+			networkManager.publishPose('3d', {
+				...pose,
+				hasDisc: !this.hasActiveLobbyDisc(networkManager.getLocalId())
+			});
 			this.remoteAvatars.update(dt, networkManager.getPeersForScene('3d'));
+			if (!this.callbacks.isModalOpen()) {
+				if (this.lobbyCharging) this.lobbyChargeTime += dt;
+				this.updateLobbyDiscs(dt);
+				this.updateLobbyPreviewAndSparks(dt);
+			}
 
 			if (this.controls.isPointerLocked() && this.frameCounter % 4 === 0 && !this.callbacks.isModalOpen()) {
 				const aim = this.raycastCenter();
@@ -975,12 +1112,361 @@ export class YegeneticsWorld {
 		}
 	}
 
+	startPracticeCharge() {
+		if (this.callbacks.isModalOpen() || this.hasActiveLobbyDisc(networkManager.getLocalId())) return;
+		soundEngine.unlock();
+		this.lobbyCharging = true;
+		this.lobbyChargeTime = 0;
+		this.lobbyChargeStyle = 'straight';
+		this.lobbySwipeX = 0;
+		this.lobbySwipeY = 0;
+		soundEngine.playDiscCharge();
+		this.emitLobbyHud();
+	}
+
+	updatePracticeSwipe(dx: number, dy: number) {
+		if (this.lobbyCharging) {
+			this.accumulateLobbySwipe(dx, dy);
+		}
+	}
+
+	releasePracticeCharge() {
+		if (!this.lobbyCharging) return;
+		this.lobbyCharging = false;
+		this.lobbyPreviewLine.visible = false;
+		if (this.hasActiveLobbyDisc(networkManager.getLocalId())) {
+			this.emitLobbyHud();
+			return;
+		}
+
+		const chargePct = Math.min(1, this.lobbyChargeTime / 0.55);
+		this.camera.updateMatrixWorld();
+		this.camera.getWorldDirection(this._fwd);
+		this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+		this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+
+		const { vel, spin } = computeLaunchVectors(this._fwd, this._right, this._up, this.lobbyChargeStyle, chargePct);
+		const spawnPos = this.camera.position.clone().addScaledVector(this._fwd, 0.95).addScaledVector(this._right, 0.18);
+
+		this.lobbyDiscCounter += 1;
+		const localId = networkManager.getLocalId();
+		const color = networkManager.getColor() || '#00f0ff';
+		const ev: DiscThrowEvent = {
+			discId: `lobby-${localId}-${this.lobbyDiscCounter}`,
+			ownerId: localId,
+			ownerColor: color,
+			scene: '3d',
+			px: spawnPos.x,
+			py: spawnPos.y,
+			pz: spawnPos.z,
+			vx: vel.x,
+			vy: vel.y,
+			vz: vel.z,
+			sx: spin.x,
+			sy: spin.y,
+			sz: spin.z,
+			style: this.lobbyChargeStyle
+		};
+
+		this.spawnLobbyDisc(ev);
+		networkManager.broadcastThrow(ev);
+		soundEngine.playDiscThrow(this.lobbyChargeStyle !== 'straight');
+		this.emitLobbyHud();
+	}
+
+	private accumulateLobbySwipe(dx: number, dy: number) {
+		this.lobbySwipeX = this.lobbySwipeX * 0.72 + dx;
+		this.lobbySwipeY = this.lobbySwipeY * 0.72 + dy;
+		const mag = Math.hypot(this.lobbySwipeX, this.lobbySwipeY);
+		if (mag < 11) return;
+		if (Math.abs(this.lobbySwipeX) >= Math.abs(this.lobbySwipeY)) {
+			this.lobbyChargeStyle = this.lobbySwipeX > 0 ? 'forehand' : 'backhand';
+		} else {
+			this.lobbyChargeStyle = 'vertical';
+		}
+		this.emitLobbyHud();
+	}
+
+	private emitLobbyHud() {
+		this.callbacks.onLobbyDiscHud?.({
+			charging: this.lobbyCharging,
+			chargeStyle: this.lobbyChargeStyle,
+			chargePct: Math.min(1, this.lobbyChargeTime / 0.55),
+			discReady: !this.hasActiveLobbyDisc(networkManager.getLocalId())
+		});
+	}
+
+	private hasActiveLobbyDisc(ownerId: string): boolean {
+		for (const d of this.lobbyDiscs.values()) {
+			if (d.state.ownerId === ownerId && d.state.active) return true;
+		}
+		return false;
+	}
+
+	private onLobbyContextMenu = (e: MouseEvent) => {
+		e.preventDefault();
+	};
+
+	private onLobbyMouseDown = (e: MouseEvent) => {
+		if (this.isTouch || this.callbacks.isModalOpen()) return;
+		if (this.controls.isPointerLocked() && e.button === 0) {
+			if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);
+			this.fpsHoldTimer = setTimeout(() => {
+				this.fpsHoldTimer = null;
+				this.startPracticeCharge();
+			}, 180);
+		} else if (!this.controls.isPointerLocked() && e.button === 2) {
+			const el = e.target as HTMLElement | null;
+			if (el?.closest('button, a, input, nav, aside, .modal-backdrop')) return;
+			e.preventDefault();
+			this.rmbCharging = true;
+			this.lastRmbX = e.clientX;
+			this.lastRmbY = e.clientY;
+			this.startPracticeCharge();
+		}
+	};
+
+	private onLobbyMouseMove = (e: MouseEvent) => {
+		if (!this.rmbCharging || !this.lobbyCharging) return;
+		const dx = e.clientX - this.lastRmbX;
+		const dy = e.clientY - this.lastRmbY;
+		this.lastRmbX = e.clientX;
+		this.lastRmbY = e.clientY;
+		this.accumulateLobbySwipe(dx, dy);
+	};
+
+	private onLobbyMouseUp = (e: MouseEvent) => {
+		if (e.button === 0 && this.controls.isPointerLocked()) {
+			if (this.fpsHoldTimer) {
+				clearTimeout(this.fpsHoldTimer);
+				this.fpsHoldTimer = null;
+				if (!this.lobbyCharging) {
+					this.triggerCrosshairClick();
+					return;
+				}
+			}
+			if (this.lobbyCharging) {
+				this.releasePracticeCharge();
+			}
+		} else if (e.button === 2 && this.rmbCharging) {
+			this.rmbCharging = false;
+			if (this.lobbyCharging) {
+				this.releasePracticeCharge();
+			}
+		}
+	};
+
+	private spawnLobbyDisc(ev: DiscThrowEvent) {
+		if (this.lobbyDiscs.has(ev.discId)) return;
+		const group = new THREE.Group();
+		group.position.set(ev.px, ev.py, ev.pz);
+
+		const ringMat = new THREE.MeshBasicMaterial({ color: ev.ownerColor, wireframe: true });
+		const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const ring = new THREE.Mesh(this.lobbyDiscGeo, ringMat);
+		const core = new THREE.Mesh(this.lobbyCoreGeo, coreMat);
+		const b1 = new THREE.Mesh(this.lobbyBladeGeo, coreMat);
+		const b2 = new THREE.Mesh(this.lobbyBladeGeo, coreMat);
+		b2.rotation.y = Math.PI / 2;
+		group.add(ring, core, b1, b2);
+
+		if (ev.style === 'vertical') group.rotation.z = Math.PI / 2;
+		else if (ev.style === 'forehand') group.rotation.z = -0.34;
+		else if (ev.style === 'backhand') group.rotation.z = 0.34;
+		this.scene.add(group);
+
+		const trailPositions = new Float32Array(LOBBY_TRAIL_POINTS * 3);
+		for (let i = 0; i < LOBBY_TRAIL_POINTS; i++) {
+			trailPositions[i * 3] = ev.px;
+			trailPositions[i * 3 + 1] = ev.py;
+			trailPositions[i * 3 + 2] = ev.pz;
+		}
+		const trailGeo = new THREE.BufferGeometry();
+		trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+		const trailMat = new THREE.LineBasicMaterial({ color: ev.ownerColor, transparent: true, opacity: 0.78 });
+		const trailLine = new THREE.Line(trailGeo, trailMat);
+		trailLine.frustumCulled = false;
+		this.scene.add(trailLine);
+
+		this.lobbyDiscs.set(ev.discId, {
+			state: {
+				id: ev.discId,
+				ownerId: ev.ownerId,
+				ownerName: 'Practice',
+				color: ev.ownerColor,
+				pos: new THREE.Vector3(ev.px, ev.py, ev.pz),
+				vel: new THREE.Vector3(ev.vx, ev.vy, ev.vz),
+				spin: new THREE.Vector3(ev.sx, ev.sy, ev.sz),
+				style: ev.style,
+				bouncesLeft: 4,
+				maxBounces: 4,
+				age: 0,
+				maxAge: 2.3,
+				returning: false,
+				active: true,
+				radius: 0.36
+			},
+			group,
+			ringMat,
+			coreMat,
+			trailLine,
+			trailGeo,
+			trailMat,
+			trailPositions
+		});
+	}
+
+	private removeLobbyDisc(d: LobbyDiscVisual) {
+		this.scene.remove(d.group);
+		this.scene.remove(d.trailLine);
+		d.ringMat.dispose();
+		d.coreMat.dispose();
+		d.trailGeo.dispose();
+		d.trailMat.dispose();
+	}
+
+	private findLobbyOwnerPos(ownerId: string): THREE.Vector3 {
+		if (ownerId === networkManager.getLocalId()) return this.camera.position;
+		const p = networkManager.getPeersForScene('3d').find((x) => x.id === ownerId);
+		if (p) return new THREE.Vector3(p.x, p.y + 1.35, p.z);
+		return new THREE.Vector3(0, 1.5, 6);
+	}
+
+	private emitLobbySparks(pt: THREE.Vector3, colorHex: string, count = 6) {
+		for (let i = 0; i < count; i++) {
+			const sp = this.lobbySparks[this.nextLobbySpark];
+			this.nextLobbySpark = (this.nextLobbySpark + 1) % this.lobbySparks.length;
+			sp.mesh.position.copy(pt);
+			sp.mat.color.set(colorHex);
+			sp.vel.set((Math.random() - 0.5) * 12, (Math.random() - 0.2) * 10, (Math.random() - 0.5) * 12);
+			sp.life = 0.28 + Math.random() * 0.12;
+			sp.maxLife = sp.life;
+			sp.mesh.visible = true;
+		}
+	}
+
+	private updateLobbyDiscs(dt: number) {
+		const localId = networkManager.getLocalId();
+		const capsules = this.remoteAvatars.getAvatarHitCapsules();
+		const pose = this.controls.getPoseSnapshot();
+
+		for (const [id, vis] of this.lobbyDiscs.entries()) {
+			const ownerPos = this.findLobbyOwnerPos(vis.state.ownerId);
+			const res = stepDiscPhysics(vis.state, dt, this.lobbyPhysicsBoxes, this.lobbyBounds, ownerPos);
+
+			for (const b of res.bounces) {
+				this.emitLobbySparks(b.point, vis.state.color, 5);
+				soundEngine.playRicochet(1.0);
+			}
+
+			// Friendly zero-damage bounce off peers or local player -> boomerang back to thrower!
+			if (!vis.state.returning && vis.state.active) {
+				for (const cap of capsules) {
+					if (cap.id === vis.state.ownerId) continue;
+					const horiz = Math.hypot(vis.state.pos.x - cap.centerX, vis.state.pos.z - cap.centerZ);
+					if (horiz < 0.78 && Math.abs(vis.state.pos.y - cap.centerY) < cap.halfHeight + 0.25) {
+						vis.state.returning = true;
+						this.emitLobbySparks(vis.state.pos, vis.state.color, 10);
+						soundEngine.playParryDeflect();
+						break;
+					}
+				}
+				if (!vis.state.returning && vis.state.ownerId !== localId) {
+					const horiz = Math.hypot(vis.state.pos.x - this.camera.position.x, vis.state.pos.z - this.camera.position.z);
+					if (horiz < 0.75 && vis.state.pos.y >= pose.feetY && vis.state.pos.y <= this.camera.position.y + 0.2) {
+						vis.state.returning = true;
+						this.emitLobbySparks(vis.state.pos, vis.state.color, 10);
+						soundEngine.playParryDeflect();
+					}
+				}
+			}
+
+			if (!vis.state.active) {
+				this.removeLobbyDisc(vis);
+				this.lobbyDiscs.delete(id);
+				this.emitLobbyHud();
+				continue;
+			}
+
+			vis.group.position.copy(vis.state.pos);
+			const spinSign = vis.state.style === 'backhand' ? -1 : 1;
+			vis.group.rotation.y += dt * 24 * spinSign;
+
+			for (let k = LOBBY_TRAIL_POINTS - 1; k > 0; k--) {
+				vis.trailPositions[k * 3] = vis.trailPositions[(k - 1) * 3];
+				vis.trailPositions[k * 3 + 1] = vis.trailPositions[(k - 1) * 3 + 1];
+				vis.trailPositions[k * 3 + 2] = vis.trailPositions[(k - 1) * 3 + 2];
+			}
+			vis.trailPositions[0] = vis.state.pos.x;
+			vis.trailPositions[1] = vis.state.pos.y;
+			vis.trailPositions[2] = vis.state.pos.z;
+			(vis.trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+		}
+	}
+
+	private updateLobbyPreviewAndSparks(dt: number) {
+		this.lobbyHandDisc.visible = this.lobbyCharging;
+		if (this.lobbyCharging) {
+			this.lobbyHandDisc.children[0].rotation.y += dt * 14;
+			this.camera.updateMatrixWorld();
+			this.camera.getWorldDirection(this._fwd);
+			this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+			this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+			const startPos = this.camera.position.clone().addScaledVector(this._fwd, 0.95).addScaledVector(this._right, 0.18);
+			const pts = predictDiscPath(
+				startPos,
+				this._fwd,
+				this._right,
+				this._up,
+				this.lobbyChargeStyle,
+				Math.min(1, this.lobbyChargeTime / 0.55),
+				this.lobbyPhysicsBoxes,
+				this.lobbyBounds
+			);
+			const count = Math.min(26, pts.length);
+			for (let i = 0; i < count; i++) {
+				this.lobbyPreviewPositions[i * 3] = pts[i].x;
+				this.lobbyPreviewPositions[i * 3 + 1] = pts[i].y;
+				this.lobbyPreviewPositions[i * 3 + 2] = pts[i].z;
+			}
+			this.lobbyPreviewGeo.setDrawRange(0, count);
+			(this.lobbyPreviewGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+			this.lobbyPreviewLine.visible = true;
+		} else {
+			this.lobbyPreviewLine.visible = false;
+		}
+
+		for (let i = 0; i < this.lobbySparks.length; i++) {
+			const sp = this.lobbySparks[i];
+			if (sp.life <= 0) continue;
+			sp.life -= dt;
+			if (sp.life <= 0) {
+				sp.mesh.visible = false;
+				continue;
+			}
+			sp.vel.y -= 12 * dt;
+			sp.mesh.position.addScaledVector(sp.vel, dt);
+			sp.mesh.scale.setScalar(Math.max(0.15, sp.life / sp.maxLife));
+		}
+	}
+
 	dispose() {
 		cancelAnimationFrame(this.rafId);
+		if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);
+		this.unsubLobbyThrow();
+		this.container.removeEventListener('mousedown', this.onLobbyMouseDown);
+		this.container.removeEventListener('contextmenu', this.onLobbyContextMenu);
+		window.removeEventListener('mousemove', this.onLobbyMouseMove);
+		window.removeEventListener('mouseup', this.onLobbyMouseUp);
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
 		this.remoteAvatars.dispose();
+		for (const d of this.lobbyDiscs.values()) this.removeLobbyDisc(d);
+		this.lobbyDiscs.clear();
+		this.lobbyDiscGeo.dispose();
+		this.lobbyCoreGeo.dispose();
+		this.lobbyBladeGeo.dispose();
 		this.clearWorld();
 		this.sharedFaceGeo.dispose();
 		this.placeholderFaceMat.dispose();

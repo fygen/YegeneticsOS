@@ -10,6 +10,7 @@ import {
 	type DiscState
 } from '../src/lib/arcade/DiscPhysics.ts';
 import { decodeCompactSdp, encodeCompactSdp } from '../src/lib/net/sdpCodec.ts';
+import { gyroDeltaFromAngles } from '../src/lib/three/GyroManager.ts';
 
 const BOUNDS: ArenaBounds = {
 	minX: -14,
@@ -160,4 +161,32 @@ test('resolveDiscClashes detects head-on opposing discs and reflects both', () =
 	assert.equal(clashes.length, 1);
 	assert.ok(d1.vel.z > 0, 'Disc A should bounce back toward +Z');
 	assert.ok(d2.vel.z < 0, 'Disc B should bounce back toward -Z');
+});
+
+test('gyroDeltaFromAngles handles 360-deg wrap-around, portrait/landscape axes, deadzone and spike rejection', () => {
+	// 359 -> 1 deg alpha delta is +2 deg (not -358 deg)
+	const wrap = gyroDeltaFromAngles(
+		{ alpha: 359, beta: 45, gamma: 0 },
+		{ alpha: 1, beta: 45, gamma: 0 },
+		0
+	);
+	assert.equal(wrap.dx, -15);
+	assert.equal(wrap.dy, 0);
+
+	// Landscape 90 uses gamma for pitch
+	const land = gyroDeltaFromAngles(
+		{ alpha: 10, beta: 0, gamma: 10 },
+		{ alpha: 10, beta: 0, gamma: 14 },
+		90
+	);
+	assert.equal(land.dy, 26);
+
+	// Deadzone (<0.08 deg) -> 0, Spike (>28 deg) -> 0
+	const noise = gyroDeltaFromAngles(
+		{ alpha: 10, beta: 10, gamma: 0 },
+		{ alpha: 10.02, beta: 45, gamma: 0 },
+		0
+	);
+	assert.equal(noise.dx, 0);
+	assert.equal(noise.dy, 0);
 });

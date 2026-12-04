@@ -35,6 +35,7 @@ export interface DiscThrowEvent {
 	discId: string;
 	ownerId: string;
 	ownerColor: string;
+	scene?: '3d' | 'arcade';
 	px: number;
 	py: number;
 	pz: number;
@@ -45,6 +46,13 @@ export interface DiscThrowEvent {
 	sy: number;
 	sz: number;
 	style: SwingStyle;
+}
+
+export interface LobbyDiscHudState {
+	charging: boolean;
+	chargeStyle: SwingStyle;
+	chargePct: number;
+	discReady: boolean;
 }
 
 export interface Arena3DHudState {

@@ -1,9 +1,11 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 	import { Crosshair, Maximize2, Zap, ArrowDown } from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
+	import { GyroManager } from '$lib/three/GyroManager';
 	import { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
+	import type { LobbyDiscHudState } from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
 	interface Props {
@@ -16,6 +18,15 @@
 
 	let viewportEl: HTMLDivElement | undefined = $state();
 	let world: YegeneticsWorld | null = null;
+	const gyro = new GyroManager();
+	let gyroActive = $state(false);
+	let gyroSupported = $state(gyro.isSupported());
+	let lobbyDiscHud = $state<LobbyDiscHudState>({
+		charging: false,
+		chargeStyle: 'straight',
+		chargePct: 0,
+		discReady: true
+	});
 
 	const nearestItem = $derived(appState.getItemById(appState.nearestItemId));
 	const nearestLabel = $derived(
@@ -57,6 +68,9 @@
 					onEnterArcade: () => {
 						onEnterArcade?.();
 					},
+					onLobbyDiscHud: (next) => {
+						lobbyDiscHud = next;
+					},
 					onTelemetry: (stats) => {
 						appState.telemetry = stats;
 					},
@@ -96,6 +110,8 @@
 		onReady?.(instance);
 
 		return () => {
+			gyro.disable();
+			gyroActive = false;
 			appState.setFpsRestoreHandler(null);
 			instance.dispose();
 			world = null;
@@ -106,6 +122,27 @@
 			appState.crouching = false;
 		};
 	});
+
+	onDestroy(() => {
+		gyro.disable();
+	});
+
+	async function toggleGyro() {
+		if (gyroActive) {
+			gyro.disable();
+			gyroActive = false;
+			return;
+		}
+		const res = await gyro.enable((dx, dy) => world?.getControls().addLookDelta(dx, dy));
+		if (res.ok) {
+			gyroActive = true;
+			if (!window.isSecureContext) {
+				appState.showToast(t('hud.gyroHint', appState.lang), 3400);
+			}
+		} else {
+			appState.showToast(t('hud.gyroHint', appState.lang), 3400);
+		}
+	}
 
 	// Rebuild 3D wall textures cleanly when language changes
 	$effect(() => {
@@ -159,11 +196,19 @@
 <div class="scene-root">
 	<div bind:this={viewportEl} class="viewport"></div>
 
-	<!-- FPS Crosshair Center Reticle & Aim Prompt -->
-	{#if appState.fpsLock && !appState.readerItemId && !appState.terminalOpen}
+	<!-- FPS Crosshair Center Reticle & Aim / M&B Practice Prompt -->
+	{#if (appState.fpsLock || lobbyDiscHud.charging) && !appState.readerItemId && !appState.terminalOpen}
 		<div class="crosshair-wrap" aria-hidden="true">
+			{#if lobbyDiscHud.charging}
+				<div class="lobby-mb-arcs">
+					<span class="arc top" class:lit={lobbyDiscHud.chargeStyle === 'vertical'}></span>
+					<span class="arc left" class:lit={lobbyDiscHud.chargeStyle === 'backhand'}></span>
+					<span class="arc right" class:lit={lobbyDiscHud.chargeStyle === 'forehand'}></span>
+					<span class="arc bottom" class:lit={lobbyDiscHud.chargeStyle === 'straight'}></span>
+				</div>
+			{/if}
 			<div class="crosshair-dot" class:locked={Boolean(appState.aimTarget)} class:video={Boolean(appState.aimTarget?.isVideo)}></div>
-			{#if appState.aimTarget}
+			{#if appState.aimTarget && !lobbyDiscHud.charging}
 				<div class="aim-label" class:video={appState.aimTarget.isVideo}>
 					{appState.aimTarget.isVideo ? t('hud.aimVideo', appState.lang) : t('hud.aimOpen', appState.lang)}:
 					<strong>{appState.aimTarget.title}</strong>
@@ -256,6 +301,12 @@
 				}
 			}}
 			onLandscape={handleLandscapeToggle}
+			onPracticeStart={() => world?.startPracticeCharge()}
+			onPracticeSwipe={(dx, dy) => world?.updatePracticeSwipe(dx, dy)}
+			onPracticeRelease={() => world?.releasePracticeCharge()}
+			onToggleGyro={toggleGyro}
+			{gyroActive}
+			{gyroSupported}
 			hasNearest={Boolean(appState.nearestItemId)}
 		/>
 	{/if}
@@ -490,5 +541,55 @@
 		font-family: var(--font-mono);
 		font-size: 0.72rem;
 		cursor: pointer;
+	}
+
+	.lobby-mb-arcs {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		width: 52px;
+		height: 52px;
+		pointer-events: none;
+	}
+
+	.lobby-mb-arcs .arc {
+		position: absolute;
+		border: 2px solid rgba(0, 240, 255, 0.25);
+		border-radius: 999px;
+	}
+
+	.lobby-mb-arcs .arc.top {
+		left: 14px;
+		right: 14px;
+		top: 0;
+		height: 7px;
+	}
+
+	.lobby-mb-arcs .arc.bottom {
+		left: 14px;
+		right: 14px;
+		bottom: 0;
+		height: 7px;
+	}
+
+	.lobby-mb-arcs .arc.left {
+		top: 14px;
+		bottom: 14px;
+		left: 0;
+		width: 7px;
+	}
+
+	.lobby-mb-arcs .arc.right {
+		top: 14px;
+		bottom: 14px;
+		right: 0;
+		width: 7px;
+	}
+
+	.lobby-mb-arcs .arc.lit {
+		border-color: var(--neon-amber);
+		background: rgba(255, 158, 0, 0.45);
+		box-shadow: 0 0 10px var(--neon-amber);
 	}
 </style>
