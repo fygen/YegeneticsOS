@@ -1,4 +1,4 @@
-name: Deploy TRON 3D/2D CV & RenderCV PDFs to GitHub Pages
+name: Deploy Yegenetics 3D/2D CV & RenderCV PDFs to GitHub Pages
 
 on:
   push:

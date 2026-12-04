@@ -30,19 +30,19 @@ function buildYouTubeFacadeHtml(videoId: string, title: string): string {
 	const safeTitle = escapeAttr(title || 'YouTube Video');
 	const thumbUrl = `https://i.ytimg.com/vi/${safeId}/hqdefault.jpg`;
 	return `
-<div class="tron-yt-embed face-interactive" data-yt-id="${safeId}" data-yt-title="${safeTitle}" data-yt-state="facade">
-	<div class="tron-yt-stage" data-yt-action="toggle" role="button" tabindex="0" aria-label="${safeTitle}">
-		<img class="tron-yt-thumb" src="${thumbUrl}" alt="${safeTitle}" loading="lazy" />
-		<div class="tron-yt-play-overlay">
-			<div class="tron-yt-play-badge">▶</div>
+<div class="yg-yt-embed" data-yt-id="${safeId}" data-yt-title="${safeTitle}" data-yt-state="facade">
+	<div class="yg-yt-stage" data-yt-action="toggle" role="button" tabindex="0" aria-label="${safeTitle}">
+		<img class="yg-yt-thumb" src="${thumbUrl}" alt="${safeTitle}" loading="lazy" />
+		<div class="yg-yt-play-overlay">
+			<div class="yg-yt-play-badge">▶</div>
 			<span>${safeTitle}</span>
 		</div>
 	</div>
-	<div class="tron-yt-bar">
-		<span class="tron-yt-label">▶ ${safeTitle}</span>
-		<div class="tron-yt-actions">
-			<button type="button" class="tron-yt-btn" data-yt-action="toggle">▶ / ❚❚</button>
-			<button type="button" class="tron-yt-btn" data-yt-action="fullscreen">⛶</button>
+	<div class="yg-yt-bar">
+		<span class="yg-yt-label">▶ ${safeTitle}</span>
+		<div class="yg-yt-actions">
+			<button type="button" class="yg-yt-btn" data-yt-action="toggle">▶ / ❚❚</button>
+			<button type="button" class="yg-yt-btn" data-yt-action="fullscreen">⛶</button>
 		</div>
 	</div>
 </div>`;
@@ -96,21 +96,20 @@ export function renderMarkdown(md: string): string {
 }
 
 /**
- * Delegated click/tap handler for inline `.tron-yt-embed` facades inside rendered Markdown
- * (used inside 3D CSS3D walls as well as FullscreenReader and 2D bodies).
+ * Delegated click/tap handler for inline `.yg-yt-embed` facades inside rendered Markdown.
  */
 export function handleEmbeddedYouTubeAction(event: Event): boolean {
 	const target = event.target as HTMLElement | null;
 	if (!target) return false;
 	const actionEl = target.closest('[data-yt-action]') as HTMLElement | null;
 	if (!actionEl) return false;
-	const embed = actionEl.closest('.tron-yt-embed') as HTMLElement | null;
+	const embed = actionEl.closest('.yg-yt-embed') as HTMLElement | null;
 	if (!embed) return false;
 
 	event.stopPropagation();
 	const action = actionEl.dataset.ytAction;
 	const videoId = embed.dataset.ytId || '';
-	const stage = embed.querySelector('.tron-yt-stage') as HTMLElement | null;
+	const stage = embed.querySelector('.yg-yt-stage') as HTMLElement | null;
 	if (!videoId || !stage) return false;
 
 	if (action === 'fullscreen') {
@@ -122,10 +121,10 @@ export function handleEmbeddedYouTubeAction(event: Event): boolean {
 			document.exitFullscreen?.();
 		} else if (req) {
 			Promise.resolve(req.call(embed)).catch(() => {
-				embed.classList.toggle('tron-yt-expanded');
+				embed.classList.toggle('yg-yt-expanded');
 			});
 		} else {
-			embed.classList.toggle('tron-yt-expanded');
+			embed.classList.toggle('yg-yt-expanded');
 		}
 		return true;
 	}

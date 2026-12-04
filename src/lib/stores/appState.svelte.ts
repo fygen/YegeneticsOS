@@ -1,18 +1,37 @@
 import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
+import { soundEngine } from '$lib/audio/SoundEngine';
 import type {
+	AimTarget,
 	CvItem,
 	GeneratedContent,
+	GravityMode,
 	ItemCategory,
 	LangCode,
 	LocaleBundle,
 	PdfEntry,
+	PerfTelemetry,
+	QualityLevel,
+	ThemePreset,
 	TransitionDirection,
 	ViewMode
 } from '$lib/types';
 
 const contentData = contentRaw as GeneratedContent;
 const pdfsData = pdfsRaw as PdfEntry[];
+
+export const THEME_HEX: Record<ThemePreset, string> = {
+	cyan: '#00f0ff',
+	amber: '#ff9e00',
+	violet: '#b44cff',
+	red: '#ff3355',
+	emerald: '#00ff9d'
+};
+
+export interface BeforeInstallPromptEvent extends Event {
+	prompt: () => Promise<void>;
+	userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 export function detectWebGLSupport(): boolean {
 	if (typeof window === 'undefined') return false;
@@ -35,24 +54,79 @@ function detectInitialLang(): LangCode {
 	return nav.startsWith('tr') ? 'tr' : 'en';
 }
 
+function detectInitialQuality(): QualityLevel {
+	if (typeof window === 'undefined') return 'auto';
+	const stored = window.localStorage.getItem('yg_quality');
+	if (stored === 'auto' || stored === 'low' || stored === 'medium' || stored === 'high') {
+		return stored;
+	}
+	return 'auto';
+}
+
+function detectDebugMode(): boolean {
+	if (typeof window === 'undefined') return false;
+	return new URLSearchParams(window.location.search).get('debug') === '1';
+}
+
 class AppState {
 	mode = $state<ViewMode>('portal');
 	transition = $state<TransitionDirection>('idle');
 	lang = $state<LangCode>(detectInitialLang());
+	quality = $state<QualityLevel>(detectInitialQuality());
+	themePreset = $state<ThemePreset>('cyan');
+	gravityMode = $state<GravityMode>('normal');
 	categoryFilter = $state<'all' | ItemCategory>('all');
 	searchQuery = $state<string>('');
 	webglSupported = $state<boolean>(detectWebGLSupport());
 	readerItemId = $state<string | null>(null);
+	readerAutoVideo = $state<boolean>(false);
+	resumeFpsOnClose = $state<boolean>(false);
 	helpOpen = $state<boolean>(false);
+	terminalOpen = $state<boolean>(false);
 	fpsLock = $state<boolean>(false);
+	sprinting = $state<boolean>(false);
+	crouching = $state<boolean>(false);
 	nearestItemId = $state<string | null>(null);
+	aimTarget = $state<AimTarget | null>(null);
 	isTouchDevice = $state<boolean>(false);
 	pdfMenuOpen = $state<boolean>(false);
+	toastMessage = $state<string | null>(null);
+	debugEnabled = $state<boolean>(detectDebugMode());
+	debugLogs = $state<string[]>([]);
+	telemetry = $state<PerfTelemetry>({
+		fps: 0,
+		frameMs: 0,
+		dpr: 1,
+		drawCalls: 0,
+		textures: 0,
+		rendererInfo: ''
+	});
+
+	// Audio state
+	sfxEnabled = $state<boolean>(soundEngine.isSfxEnabled());
+	musicEnabled = $state<boolean>(soundEngine.isMusicEnabled());
+
+	// PWA state
+	canInstallPwa = $state<boolean>(false);
+	isStandalone = $state<boolean>(false);
+	isIosBrowser = $state<boolean>(false);
+	iosInstallGuideOpen = $state<boolean>(false);
+	swUpdateAvailable = $state<boolean>(false);
+
+	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+	private fpsRestoreCallback: (() => void) | null = null;
+	private deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+	private swUpdateCallback: (() => void) | null = null;
 
 	constructor() {
 		if (typeof window !== 'undefined') {
 			this.isTouchDevice =
 				'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches;
+			const ua = window.navigator.userAgent || '';
+			this.isIosBrowser = /iPhone|iPad|iPod/i.test(ua);
+			this.isStandalone =
+				window.matchMedia('(display-mode: standalone)').matches ||
+				Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
 		}
 	}
 
@@ -102,21 +176,120 @@ class AppState {
 	}
 
 	toggleLang() {
+		soundEngine.playUiClick();
 		this.setLang(this.lang === 'tr' ? 'en' : 'tr');
 	}
 
+	setQuality(next: QualityLevel) {
+		this.quality = next;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_quality', next);
+			document.documentElement.classList.toggle('perf-low', next === 'low');
+		}
+	}
+
+	cycleQuality() {
+		soundEngine.playUiClick();
+		const order: QualityLevel[] = ['auto', 'low', 'medium', 'high'];
+		const idx = order.indexOf(this.quality);
+		this.setQuality(order[(idx + 1) % order.length]);
+	}
+
+	setTheme(preset: ThemePreset) {
+		this.themePreset = preset;
+		if (typeof document !== 'undefined') {
+			document.documentElement.style.setProperty('--neon-cyan', THEME_HEX[preset]);
+		}
+	}
+
+	setGravity(mode: GravityMode) {
+		this.gravityMode = mode;
+	}
+
+	toggleSfx() {
+		const next = !this.sfxEnabled;
+		this.sfxEnabled = next;
+		soundEngine.setSfxEnabled(next);
+		if (next) soundEngine.playUiClick();
+	}
+
+	toggleMusic() {
+		const next = !this.musicEnabled;
+		this.musicEnabled = next;
+		soundEngine.setMusicEnabled(next);
+	}
+
+	setInstallPrompt(ev: BeforeInstallPromptEvent | null) {
+		this.deferredInstallPrompt = ev;
+		this.canInstallPwa = Boolean(ev);
+	}
+
+	async triggerInstall() {
+		soundEngine.playUiClick();
+		if (this.deferredInstallPrompt) {
+			await this.deferredInstallPrompt.prompt();
+			const res = await this.deferredInstallPrompt.userChoice;
+			if (res.outcome === 'accepted') {
+				this.deferredInstallPrompt = null;
+				this.canInstallPwa = false;
+			}
+			return;
+		}
+		if (this.isIosBrowser && !this.isStandalone) {
+			this.iosInstallGuideOpen = true;
+		}
+	}
+
+	setSwUpdateHandler(cb: () => void) {
+		this.swUpdateCallback = cb;
+		this.swUpdateAvailable = true;
+	}
+
+	applySwUpdate() {
+		this.swUpdateCallback?.();
+	}
+
+	setFpsRestoreHandler(cb: (() => void) | null) {
+		this.fpsRestoreCallback = cb;
+	}
+
 	getItemById(id: string | null): CvItem | null {
-		if (!id) return null;
+		if (!id || id === '__about__') return null;
 		return this.allItems.find((i) => i.id === id) ?? null;
 	}
 
-	openReader(id: string) {
+	openReader(id: string, options?: { autoVideo?: boolean; fromFps?: boolean }) {
+		soundEngine.playModalOpen();
 		this.readerItemId = id;
+		this.readerAutoVideo = Boolean(options?.autoVideo);
+		if (options?.fromFps !== undefined) {
+			this.resumeFpsOnClose = options.fromFps;
+		}
 		this.pdfMenuOpen = false;
 	}
 
-	closeReader() {
+	closeReader(restoreFps = false) {
+		soundEngine.playUiClick();
+		const shouldRestore = restoreFps && this.resumeFpsOnClose;
 		this.readerItemId = null;
+		this.readerAutoVideo = false;
+		this.resumeFpsOnClose = false;
+		if (shouldRestore && this.fpsRestoreCallback) {
+			this.fpsRestoreCallback();
+		}
+	}
+
+	showToast(msg: string, ms = 2600) {
+		this.toastMessage = msg;
+		if (this.toastTimer) clearTimeout(this.toastTimer);
+		this.toastTimer = setTimeout(() => {
+			this.toastMessage = null;
+		}, ms);
+	}
+
+	pushDebugLog(msg: string) {
+		const ts = new Date().toISOString().slice(11, 19);
+		this.debugLogs = [`[${ts}] ${msg}`, ...this.debugLogs].slice(0, 60);
 	}
 }
 

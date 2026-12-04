@@ -173,7 +173,7 @@
 							{#if expandedCards[item.id]}
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
-								<div class="card-details tron-md" onclick={handleEmbeddedYouTubeAction}>
+								<div class="card-details yg-md" onclick={handleEmbeddedYouTubeAction}>
 									{@html renderMarkdown(item.markdown)}
 								</div>
 							{/if}

@@ -39,16 +39,28 @@
 							<span>{t('help.desktopWalk', appState.lang)}</span>
 						</li>
 						<li>
-							<span class="keys"><kbd>SPACE</kbd></span>
-							<span>{t('help.desktopJump', appState.lang)}</span>
+							<span class="keys"><kbd>SHIFT</kbd> / <kbd>W×2</kbd></span>
+							<span>{t('help.desktopSprint', appState.lang)}</span>
+						</li>
+						<li>
+							<span class="keys"><kbd>C</kbd> / <kbd>CTRL</kbd></span>
+							<span>{t('help.desktopCrouch', appState.lang)}</span>
+						</li>
+						<li>
+							<span class="keys"><kbd>SPACE</kbd> × 2</span>
+							<span>{t('help.desktopDoubleJump', appState.lang)}</span>
 						</li>
 						<li>
 							<span class="keys"><kbd>E</kbd></span>
 							<span>{t('help.desktopInteract', appState.lang)}</span>
 						</li>
+						<li>
+							<span class="keys"><kbd>`</kbd></span>
+							<span>{t('help.desktopTerminal', appState.lang)}</span>
+						</li>
 					</ul>
+					<p class="help-note">{t('help.desktopCrosshair', appState.lang)}</p>
 					<p class="help-note">{t('help.desktopLook', appState.lang)}</p>
-					<p class="help-note">{t('help.desktopWall', appState.lang)}</p>
 				</section>
 
 				<section class="help-panel amber">
@@ -76,7 +88,7 @@
 		position: fixed;
 		inset: 0;
 		z-index: 900;
-		background: rgba(0, 0, 0, 0.82);
+		background: rgba(0, 0, 0, 0.84);
 		backdrop-filter: blur(8px);
 		display: flex;
 		align-items: center;
@@ -85,8 +97,8 @@
 	}
 
 	.help-card {
-		width: min(820px, 100%);
-		max-height: 90vh;
+		width: min(860px, 100%);
+		max-height: 90dvh;
 		overflow-y: auto;
 		background: rgba(3, 10, 18, 0.96);
 		border: 1.5px solid var(--neon-cyan);
@@ -163,7 +175,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		font-size: 0.86rem;
+		font-size: 0.85rem;
 		line-height: 1.45;
 	}
 
@@ -182,7 +194,7 @@
 
 	kbd {
 		font-family: var(--font-mono);
-		font-size: 0.76rem;
+		font-size: 0.74rem;
 		padding: 2px 7px;
 		border-radius: 4px;
 		background: rgba(0, 240, 255, 0.14);
@@ -192,7 +204,7 @@
 
 	.help-note {
 		margin: 8px 0 0;
-		font-size: 0.84rem;
+		font-size: 0.83rem;
 		color: var(--text-muted);
 		line-height: 1.5;
 	}
@@ -211,10 +223,5 @@
 		padding: 9px 20px;
 		font-family: var(--font-mono);
 		cursor: pointer;
-	}
-
-	.confirm-btn:hover {
-		background: rgba(0, 240, 255, 0.34);
-		box-shadow: 0 0 16px rgba(0, 240, 255, 0.45);
 	}
 </style>

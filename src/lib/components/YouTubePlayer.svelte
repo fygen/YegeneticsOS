@@ -6,15 +6,23 @@
 	interface Props {
 		videoId: string;
 		title?: string;
+		autoStart?: boolean;
 	}
 
-	let { videoId, title = 'YouTube Demo' }: Props = $props();
+	let { videoId, title = 'YouTube Demo', autoStart = false }: Props = $props();
 
 	let loaded = $state(false);
 	let playing = $state(false);
 	let expanded = $state(false);
 	let containerEl: HTMLDivElement | undefined = $state();
 	let iframeEl: HTMLIFrameElement | undefined = $state();
+
+	$effect(() => {
+		if (autoStart && !loaded) {
+			loaded = true;
+			playing = true;
+		}
+	});
 
 	function togglePlay() {
 		if (!loaded) {

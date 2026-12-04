@@ -1,38 +1,57 @@
 {
-  "brand": "YEGENETICS // CV-2027",
+  "brand": "YEGENETICS OS // CV-2027",
   "nav": {
     "to2d": "2D Devre",
     "to3d": "3D Alan",
     "portal": "Portal",
     "atsPdf": "ATS CV PDF",
     "help": "? Yardım",
+    "terminal": "Terminal",
+    "sfxOn": "Ses: AÇIK",
+    "sfxOff": "Ses: KAPALI",
+    "musicOn": "Müzik: AÇIK",
+    "musicOff": "Müzik: KAPALI",
     "fpsOn": "FPS Kilidi: AÇIK",
     "fpsOff": "FPS Kilidi: KAPALI"
   },
+  "quality": {
+    "label": "Kalite",
+    "auto": "Oto",
+    "low": "Düşük",
+    "medium": "Orta",
+    "high": "Yüksek"
+  },
   "portal": {
-    "subtitle": "İNTERAKTİF TRON PORTFOLYO & ATS CV DERLEYİCİ",
+    "subtitle": "YEGENETICS OS // İNTERAKTİF 3D PORTFOLYO & ATS CV DERLEYİCİ",
     "chooseMode": "Görüntüleme Modunu Seçin",
-    "enter3dTitle": "3D TRON ALANI",
-    "enter3dDesc": "Simsiyah neon tarih rotasında yürüyün. 4 yüzlü canlı HTML bloklarını, YouTube videolarını ve yerdeki neon tarih çizgilerini keşfedin.",
-    "enter3dBadge": "WEBGL + CSS3D // MASAÜSTÜ & DOKUNMATİK",
-    "enter2dTitle": "2D TRON DEVRE AKIŞI",
-    "enter2dDesc": "En yeniden eskiye sıralı, anlaşılır ve sade TRON devre zaman tüneli. Hızlı inceleme veya 3D desteklemeyen telefonlar için idealdir.",
+    "enter3dTitle": "YEGENETICS 3D",
+    "enter3dDesc": "Simsiyah neon tarih rotasında yürüyün, koşun, eğilip kayın ve çift zıplamayla blokların çatısına tırmanın!",
+    "enter3dBadge": "SAF WEBGL // MASAÜSTÜ & MOBİL",
+    "enter2dTitle": "2D NEON DEVRE AKIŞI",
+    "enter2dDesc": "En yeniden eskiye sıralı, anlaşılır ve sade devre zaman tüneli. Hızlı inceleme veya 3D hızlandırması olmayan cihazlar için idealdir.",
     "enter2dBadge": "HIZLI // SADE // MOBİL UYUMLU",
     "webglMissing": "Bu cihazda WebGL desteği bulunamadı — 2D Devre modu önerilir.",
     "recommended": "ÖNERİLEN"
   },
   "hud": {
     "pressE": "Tam ekran açmak için [E] tuşuna basın veya dokunun",
+    "aimOpen": "Tıkla / [E] Aç",
+    "aimVideo": "Tıkla / [E] Videoyu Oynat",
     "aboutMonolith": "HAKKIMDA / PROFİL",
     "jumpTo": "Tarih Atlama",
     "jump": "ZIPLA",
+    "crouch": "EĞİL",
+    "sprint": "KOŞ",
     "interact": "AÇ",
-    "dragLook": "Sürükleyerek bak · Duvarlara doğrudan tıkla",
-    "fpsHint": "İmleç kilitli · Çıkmak için ESC'ye basın",
+    "landscape": "Yatay",
+    "rotateHint": "En geniş oyun görünümü için telefonunuzu yatay çevirin.",
+    "webglFallback": "WebGL başlatılamadı — güvenli şekilde 2D Devre moduna geçildi.",
+    "dragLook": "Sürükleyerek bak · Herhangi bir yüzeye tıkla",
+    "fpsHint": "FPS Modu · Ortadaki noktayla tıkla veya [E] · ESC FPS'ten çıkar",
     "exitFps": "FPS Çıkış",
     "enterFps": "FPS Kilidi [F]",
-    "morphTo2d": "2D DEVRE ZAMAN TÜNELİNE GEÇİLİYOR...",
-    "morphTo3d": "3D TRON DÜNYASI OLUŞTURULUYOR..."
+    "morphTo2d": "2D NEON DEVRE TÜNELİNE GEÇİLİYOR...",
+    "morphTo3d": "YEGENETICS 3D BAŞLATILIYOR..."
   },
   "categories": {
     "all": "Tümü",
@@ -52,13 +71,14 @@
     "details": "Detaylar & Notlar"
   },
   "reader": {
-    "close": "Kapat [ESC]",
+    "close": "Kapat [E / ESC]",
     "prev": "Önceki",
     "next": "Sonraki",
     "videos": "Canlı Video Demoları",
     "gallery": "Görsel Galeri",
     "links": "Dış Bağlantılar",
-    "tech": "Teknolojiler"
+    "tech": "Teknolojiler",
+    "aboutTitle": "Profil ve Teknik Genel Bakış"
   },
   "youtube": {
     "play": "Oynat",
@@ -70,22 +90,42 @@
     "title": "Kontroller ve Kullanım Rehberi",
     "desktopTitle": "Masaüstü Kontrolleri",
     "desktopWalk": "İleri / geri / yanlara yürüme (büyük/küçük harf fark etmez)",
-    "desktopJump": "Zıplama",
-    "desktopInteract": "Yakındaki bloğu Tam Ekran Okuyucuda açar (büyük/küçük harf fark etmez)",
-    "desktopLook": "Fareyi sürükleyerek etrafa bakın; duvarlardaki butonlar ve YouTube her zaman tıklanabilir kalır. İsterseniz F tuşuyla FPS kilidini açabilirsiniz.",
-    "desktopWall": "Blok duvarlarındaki [Tam Ekran] butonunu kullanın, Markdown metnini kaydırın veya YouTube videosunu doğrudan oynatıp tam ekrana alın.",
+    "desktopSprint": "Hızlı koşmak (Sprint) için Shift basılı tutun veya W'ye çift basın",
+    "desktopCrouch": "Eğilmek için C veya Ctrl tutun (Koşarken basarsanız Kayma / Slide yapar!)",
+    "desktopDoubleJump": "Zıplama · Havada ikinci kez Space'e basarak Çift Zıplayıp blok çatısına tırmanın!",
+    "desktopInteract": "Tam Ekran Okuyucuyu açar ve kapatır (FPS modundaysanız kapatınca otomatik FPS'ye döner!)",
+    "desktopTerminal": "Canlı 3D Sistem Terminalini açar (tema, yerçekimi, ışınlanma, CV)",
+    "desktopCrosshair": "FPS modunda ([F]) ekran ortasındaki noktayı bloğa veya videoya getirip Sol Tık ile açın.",
     "mobileTitle": "Mobil (Android & iOS) Kontrolleri",
-    "mobileJoy": "Sanal Joystick (sol alt): Neon rota boyunca istediğiniz yöne yürüyün.",
-    "mobileLook": "Dokunup Sürükle (sağ taraf): 3D alanda etrafa bakın.",
-    "mobileButtons": "ZIPLA ve AÇ butonları (sağ alt): Zıplayın veya yakındaki bloğu Tam Ekran açın.",
-    "mobileVideo": "YouTube oynatıcısına doğrudan dokunarak başlat/durdur yapabilir ve tam ekrana alabilirsiniz.",
+    "mobileJoy": "Sanal Joystick (sol alt): İstediğiniz yöne yürüyün; dış halkaya iterek koşun (Sprint).",
+    "mobileLook": "Ekranın Herhangi Bir Yerinden Sürükle: Akıcı kamera dönüşü. Kısa dokunuşla 3D blokları açın.",
+    "mobileButtons": "Multi-Touch ZIPLA (×2 ile çatıya tırman!), EĞİL, KOŞ, AÇ ve Yatay butonları koşarken aynı anda çalışır!",
+    "mobileVideo": "Video içeren yüzeye veya karta dokunarak oynat/duraklat ve tam ekran kontrolünü açın.",
     "gotIt": "Anladım"
+  },
+  "terminal": {
+    "title": "Yegenetics OS // Canlı 3D Terminal",
+    "placeholder": "Komut yazın (ör: help, theme amber, gravity low, tp vertibird)...",
+    "welcome": "Yegenetics OS v2.0 Terminali hazır. Tüm komutlar için 'help' yazın.",
+    "hint": "Hızlı komutlar:"
+  },
+  "pwa": {
+    "install": "Uygulamayı Yükle (Offline PWA)",
+    "installShort": "Yükle",
+    "installDesc": "Yegenetics OS'u telefonunuza veya bilgisayarınıza kurun; 6 ATS PDF dahil her şey internetsiz anında açılsın.",
+    "iosTitle": "iPhone / iPad'e Kurulum",
+    "iosStep1": "1. Safari'de alt/üst bardaki Paylaş (Share) simgesine dokunun.",
+    "iosStep2": "2. Aşağı kaydırıp 'Ana Ekrana Ekle' (Add to Home Screen) seçeneğine dokunun.",
+    "iosStep3": "3. 'Ekle'ye dokunun — Yegenetics OS tam ekran çevrimdışı uygulama olarak açılacaktır!",
+    "updateReady": "Yegenetics OS için yeni bir sürüm hazır.",
+    "reload": "Şimdi Yenile"
   },
   "faces": {
     "front": "ÖZET",
-    "right": "DETAYLAR (KAYDIR)",
+    "right": "DETAYLAR",
     "left": "MEDYA & VİDEO",
     "back": "TEKNOLOJİ & LİNKLER",
-    "fullscreen": "Tam Ekran"
+    "fullscreen": "Tam Ekran",
+    "playVideo": "VİDEOYU OYNAT"
   }
 }

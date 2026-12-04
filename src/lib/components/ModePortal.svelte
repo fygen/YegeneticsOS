@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Box, GitBranch, FileDown, Globe, AlertTriangle } from 'lucide-svelte';
+	import { Box, GitBranch, FileDown, Globe, AlertTriangle, Download } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { withBase } from '$lib/utils/markdown';
@@ -10,6 +10,9 @@
 
 	let { onSelectMode }: Props = $props();
 	const profile = $derived(appState.localeBundle.profile);
+	const showInstall = $derived(
+		!appState.isStandalone && (appState.canInstallPwa || appState.isIosBrowser)
+	);
 </script>
 
 <section class="portal-shell">
@@ -74,6 +77,19 @@
 			</button>
 		</div>
 
+		{#if showInstall}
+			<div class="pwa-cta">
+				<div>
+					<strong>{t('pwa.install', appState.lang)}</strong>
+					<p>{t('pwa.installDesc', appState.lang)}</p>
+				</div>
+				<button type="button" class="pwa-btn" onclick={() => appState.triggerInstall()}>
+					<Download size={16} />
+					<span>{t('pwa.installShort', appState.lang)}</span>
+				</button>
+			</div>
+		{/if}
+
 		{#if appState.pdfsForCurrentLang.length > 0}
 			<div class="portal-pdfs">
 				<span class="pdf-heading"><FileDown size={15} /> {t('timeline2d.atsTitle', appState.lang)}:</span>
@@ -92,7 +108,7 @@
 <style>
 	.portal-shell {
 		position: relative;
-		min-height: 100vh;
+		min-height: 100dvh;
 		width: 100%;
 		background: #000;
 		display: flex;
@@ -117,7 +133,7 @@
 		position: relative;
 		z-index: 2;
 		width: min(980px, 100%);
-		background: rgba(2, 8, 16, 0.9);
+		background: rgba(2, 8, 16, 0.92);
 		border: 1px solid rgba(0, 240, 255, 0.45);
 		border-radius: 14px;
 		padding: 28px;
@@ -182,11 +198,6 @@
 		font-family: var(--font-mono);
 		font-size: 0.8rem;
 		cursor: pointer;
-	}
-
-	.lang-pill:hover {
-		background: rgba(0, 240, 255, 0.22);
-		box-shadow: 0 0 14px rgba(0, 240, 255, 0.4);
 	}
 
 	.webgl-warn {
@@ -322,8 +333,47 @@
 		border: 1px solid rgba(255, 158, 0, 0.5);
 	}
 
+	.pwa-cta {
+		margin-top: 18px;
+		padding: 12px 16px;
+		border-radius: 10px;
+		border: 1px solid rgba(0, 255, 157, 0.45);
+		background: rgba(0, 255, 157, 0.08);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+
+	.pwa-cta strong {
+		color: #b5ffe1;
+		font-family: var(--font-mono);
+		font-size: 0.85rem;
+	}
+
+	.pwa-cta p {
+		margin: 2px 0 0;
+		font-size: 0.8rem;
+		color: var(--text-muted);
+	}
+
+	.pwa-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		background: rgba(0, 255, 157, 0.22);
+		border: 1px solid var(--neon-green);
+		color: #fff;
+		border-radius: 8px;
+		padding: 8px 14px;
+		font-family: var(--font-mono);
+		font-size: 0.78rem;
+		cursor: pointer;
+	}
+
 	.portal-pdfs {
-		margin-top: 22px;
+		margin-top: 18px;
 		padding-top: 16px;
 		border-top: 1px solid rgba(0, 240, 255, 0.2);
 		display: flex;
@@ -356,10 +406,5 @@
 		border-radius: 6px;
 		border: 1px solid rgba(0, 240, 255, 0.4);
 		background: rgba(0, 240, 255, 0.08);
-	}
-
-	.pdf-chip:hover {
-		background: rgba(0, 240, 255, 0.22);
-		box-shadow: 0 0 12px rgba(0, 240, 255, 0.35);
 	}
 </style>

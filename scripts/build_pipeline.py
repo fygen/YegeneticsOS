@@ -160,7 +160,7 @@ def split_faces(
     """Build 4 smart lateral face markdown payloads (front, right, left, back).
 
     Supports explicit `<!-- face:right -->` markers; otherwise distributes content
-    intelligently across the 4 lateral walls of the 3D TRON prism.
+    intelligently across the 4 lateral walls of the 3D Neon Grid prism.
     """
     markers = list(FACE_MARKER_RE.finditer(markdown_body))
     if markers:

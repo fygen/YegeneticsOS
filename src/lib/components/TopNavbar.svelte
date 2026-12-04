@@ -1,5 +1,19 @@
 <script lang="ts">
-	import { Box, GitBranch, FileDown, Globe, HelpCircle, Home, ChevronDown } from 'lucide-svelte';
+	import {
+		Box,
+		GitBranch,
+		FileDown,
+		Globe,
+		HelpCircle,
+		Home,
+		ChevronDown,
+		Gauge,
+		Terminal,
+		Volume2,
+		VolumeX,
+		Music,
+		Download
+	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { withBase } from '$lib/utils/markdown';
@@ -10,9 +24,12 @@
 
 	let { onSwitchMode }: Props = $props();
 	const profile = $derived(appState.localeBundle.profile);
+	const showInstallBtn = $derived(
+		!appState.isStandalone && (appState.canInstallPwa || appState.isIosBrowser)
+	);
 </script>
 
-<nav class="tron-nav" aria-label="Primary Navigation">
+<nav class="yg-nav" aria-label="Primary Navigation">
 	<div class="nav-left">
 		<button
 			type="button"
@@ -31,20 +48,73 @@
 		{#if appState.mode === '3d'}
 			<button
 				type="button"
-				class="nav-btn neon-amber"
-				onclick={() => onSwitchMode('2d')}
+				class="nav-btn"
+				onclick={() => appState.cycleQuality()}
+				title={t('quality.label', appState.lang)}
 			>
+				<Gauge size={14} />
+				<span class="hide-sm">{t(`quality.${appState.quality}`, appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-amber" onclick={() => onSwitchMode('2d')}>
 				<GitBranch size={15} />
 				<span>{t('nav.to2d', appState.lang)}</span>
 			</button>
 		{:else if appState.mode === '2d'}
-			<button
-				type="button"
-				class="nav-btn neon-cyan"
-				onclick={() => onSwitchMode('3d')}
-			>
+			<button type="button" class="nav-btn neon-cyan" onclick={() => onSwitchMode('3d')}>
 				<Box size={15} />
 				<span>{t('nav.to3d', appState.lang)}</span>
+			</button>
+		{/if}
+
+		<button
+			type="button"
+			class="nav-btn icon-only"
+			class:active-pill={appState.sfxEnabled}
+			onclick={() => appState.toggleSfx()}
+			title={appState.sfxEnabled ? t('nav.sfxOn', appState.lang) : t('nav.sfxOff', appState.lang)}
+			aria-label="Toggle SFX"
+		>
+			{#if appState.sfxEnabled}
+				<Volume2 size={14} />
+			{:else}
+				<VolumeX size={14} />
+			{/if}
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn icon-only"
+			class:active-pill={appState.musicEnabled}
+			onclick={() => appState.toggleMusic()}
+			title={appState.musicEnabled ? t('nav.musicOn', appState.lang) : t('nav.musicOff', appState.lang)}
+			aria-label="Toggle Ambient Synth"
+		>
+			<Music size={14} />
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn icon-only"
+			onclick={() => {
+				appState.terminalOpen = !appState.terminalOpen;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('nav.terminal', appState.lang)}
+			aria-label={t('nav.terminal', appState.lang)}
+		>
+			<Terminal size={14} />
+		</button>
+
+		{#if showInstallBtn}
+			<button
+				type="button"
+				class="nav-btn install-btn"
+				onclick={() => appState.triggerInstall()}
+				title={t('pwa.install', appState.lang)}
+			>
+				<Download size={14} />
+				<span class="hide-xs">{t('pwa.installShort', appState.lang)}</span>
 			</button>
 		{/if}
 
@@ -96,7 +166,7 @@
 			}}
 		>
 			<HelpCircle size={15} />
-			<span>{t('nav.help', appState.lang)}</span>
+			<span class="hide-sm">{t('nav.help', appState.lang)}</span>
 		</button>
 
 		<button
@@ -112,7 +182,7 @@
 </nav>
 
 <style>
-	.tron-nav {
+	.yg-nav {
 		position: fixed;
 		top: 0;
 		left: 0;
@@ -122,18 +192,30 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 8px;
-		padding: 0 14px;
-		background: rgba(0, 6, 12, 0.84);
+		gap: 6px;
+		padding: 0 12px;
+		background: rgba(0, 6, 12, 0.9);
 		border-bottom: 1px solid rgba(0, 240, 255, 0.32);
 		backdrop-filter: blur(10px);
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.yg-nav {
+			height: 44px;
+			padding: 0 10px;
+		}
+		.nav-btn {
+			height: 30px;
+			padding: 0 7px;
+			font-size: 0.7rem;
+		}
 	}
 
 	.nav-left,
 	.nav-right {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 	}
 
 	.brand-btn {
@@ -144,22 +226,28 @@
 		border: none;
 		color: #fff;
 		cursor: pointer;
-		padding: 4px 6px;
+		padding: 4px;
 		font-family: var(--font-display);
-		font-size: 0.92rem;
+		font-size: 0.9rem;
 		letter-spacing: 0.05em;
 	}
 
 	.nav-logo {
-		width: 28px;
-		height: 28px;
+		width: 26px;
+		height: 26px;
 		object-fit: contain;
 		filter: drop-shadow(0 0 6px rgba(0, 240, 255, 0.65));
 	}
 
-	@media (max-width: 640px) {
+	@media (max-width: 820px) {
 		.brand-text,
 		.hide-xs {
+			display: none;
+		}
+	}
+
+	@media (max-width: 520px) {
+		.hide-sm {
 			display: none;
 		}
 	}
@@ -167,15 +255,15 @@
 	.nav-btn {
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		height: 34px;
-		padding: 0 10px;
+		padding: 0 9px;
 		border-radius: 7px;
 		border: 1px solid rgba(0, 240, 255, 0.35);
-		background: rgba(0, 20, 34, 0.72);
+		background: rgba(0, 20, 34, 0.78);
 		color: var(--neon-ice);
 		font-family: var(--font-mono);
-		font-size: 0.76rem;
+		font-size: 0.74rem;
 		cursor: pointer;
 		transition: 0.15s ease;
 		white-space: nowrap;
@@ -184,7 +272,11 @@
 	.nav-btn:hover {
 		background: rgba(0, 240, 255, 0.18);
 		border-color: var(--neon-cyan);
-		box-shadow: 0 0 12px rgba(0, 240, 255, 0.35);
+	}
+
+	.nav-btn.active-pill {
+		border-color: var(--neon-cyan);
+		color: var(--neon-cyan);
 	}
 
 	.nav-btn.neon-amber {
@@ -193,15 +285,16 @@
 		background: rgba(255, 158, 0, 0.12);
 	}
 
-	.nav-btn.neon-amber:hover {
-		background: rgba(255, 158, 0, 0.25);
-		box-shadow: 0 0 14px rgba(255, 158, 0, 0.45);
-	}
-
 	.nav-btn.neon-cyan {
 		border-color: rgba(0, 240, 255, 0.75);
 		color: var(--neon-cyan);
 		background: rgba(0, 240, 255, 0.14);
+	}
+
+	.install-btn {
+		border-color: rgba(0, 255, 157, 0.65);
+		color: #b5ffe1;
+		background: rgba(0, 255, 157, 0.12);
 	}
 
 	.help-btn {
@@ -222,11 +315,11 @@
 		top: 42px;
 		right: 0;
 		min-width: 255px;
-		background: rgba(2, 10, 18, 0.97);
+		background: rgba(2, 10, 18, 0.98);
 		border: 1px solid rgba(0, 240, 255, 0.55);
 		border-radius: 10px;
 		padding: 6px;
-		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8), 0 0 22px rgba(0, 240, 255, 0.2);
+		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.85), 0 0 22px rgba(0, 240, 255, 0.2);
 		display: flex;
 		flex-direction: column;
 		gap: 4px;

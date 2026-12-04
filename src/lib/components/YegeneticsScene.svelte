@@ -1,0 +1,488 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { Crosshair, Maximize2, Zap, ArrowDown } from 'lucide-svelte';
+	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
+	import { t } from '$lib/i18n';
+	import { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
+	import MobileControls from './MobileControls.svelte';
+
+	interface Props {
+		onReady?: (world: YegeneticsWorld) => void;
+		animateEntrance?: boolean;
+	}
+
+	let { onReady, animateEntrance = false }: Props = $props();
+
+	let viewportEl: HTMLDivElement | undefined = $state();
+	let world: YegeneticsWorld | null = null;
+
+	const nearestItem = $derived(appState.getItemById(appState.nearestItemId));
+	const nearestLabel = $derived(
+		appState.nearestItemId === '__about__'
+			? t('hud.aboutMonolith', appState.lang)
+			: nearestItem?.title || ''
+	);
+	const items = $derived(appState.allItems);
+
+	onMount(() => {
+		if (!viewportEl) return;
+
+		let instance: YegeneticsWorld;
+		try {
+			instance = new YegeneticsWorld(
+				viewportEl,
+				{
+					onOpenFullscreen: (id, opts) => {
+						appState.openReader(id, opts);
+					},
+					onNearestChange: (id) => {
+						appState.nearestItemId = id;
+					},
+					onAimChange: (target) => {
+						appState.aimTarget = target;
+					},
+					onFpsChange: (locked) => {
+						appState.fpsLock = locked;
+					},
+					onSprintChange: (s) => {
+						appState.sprinting = s;
+					},
+					onCrouchChange: (c) => {
+						appState.crouching = c;
+					},
+					onToggleTerminal: () => {
+						appState.terminalOpen = !appState.terminalOpen;
+					},
+					onTelemetry: (stats) => {
+						appState.telemetry = stats;
+					},
+					onWebGLError: (err) => {
+						appState.pushDebugLog(`WebGL Init Error: ${String(err)}`);
+						appState.webglSupported = false;
+						appState.showToast(t('hud.webglFallback', appState.lang), 3400);
+						appState.mode = '2d';
+					},
+					isModalOpen: () =>
+						Boolean(appState.readerItemId || appState.helpOpen || appState.pdfMenuOpen || appState.terminalOpen)
+				},
+				appState.quality,
+				appState.isTouchDevice
+			);
+		} catch {
+			return;
+		}
+
+		world = instance;
+		appState.setFpsRestoreHandler(() => instance.getControls().requestPointerLock());
+
+		instance.buildWorld(
+			appState.localeBundle.profile,
+			appState.allItems,
+			appState.pdfsForCurrentLang,
+			appState.lang
+		);
+		instance.setThemeColor(THEME_HEX[appState.themePreset]);
+		instance.setGravityMode(appState.gravityMode);
+
+		if (animateEntrance) {
+			instance.animateFromTopDown(560);
+		}
+		onReady?.(instance);
+
+		return () => {
+			appState.setFpsRestoreHandler(null);
+			instance.dispose();
+			world = null;
+			appState.nearestItemId = null;
+			appState.aimTarget = null;
+			appState.fpsLock = false;
+			appState.sprinting = false;
+			appState.crouching = false;
+		};
+	});
+
+	// Rebuild 3D wall textures cleanly when language changes
+	$effect(() => {
+		const lang = appState.lang;
+		const bundle = appState.localeBundle;
+		const pdfs = appState.pdfsForCurrentLang;
+		if (world) {
+			world.buildWorld(bundle.profile, bundle.items, pdfs, lang);
+		}
+	});
+
+	$effect(() => {
+		const q = appState.quality;
+		if (world) world.setQuality(q);
+	});
+
+	$effect(() => {
+		const hex = THEME_HEX[appState.themePreset];
+		if (world) world.setThemeColor(hex);
+	});
+
+	$effect(() => {
+		const grav = appState.gravityMode;
+		if (world) world.setGravityMode(grav);
+	});
+
+	async function handleLandscapeToggle() {
+		try {
+			const docEl = document.documentElement as unknown as {
+				requestFullscreen?: () => Promise<void>;
+				webkitRequestFullscreen?: () => Promise<void>;
+			};
+			if (!document.fullscreenElement) {
+				const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+				if (req) {
+					await req.call(docEl);
+				}
+			}
+			const orient = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+			if (orient && typeof orient.lock === 'function') {
+				await orient.lock('landscape');
+				return;
+			}
+		} catch {
+			// iOS Safari disallows programmatic orientation.lock
+		}
+		appState.showToast(t('hud.rotateHint', appState.lang), 3000);
+	}
+</script>
+
+<div class="scene-root">
+	<div bind:this={viewportEl} class="viewport"></div>
+
+	<!-- FPS Crosshair Center Reticle & Aim Prompt -->
+	{#if appState.fpsLock && !appState.readerItemId && !appState.terminalOpen}
+		<div class="crosshair-wrap" aria-hidden="true">
+			<div class="crosshair-dot" class:locked={Boolean(appState.aimTarget)} class:video={Boolean(appState.aimTarget?.isVideo)}></div>
+			{#if appState.aimTarget}
+				<div class="aim-label" class:video={appState.aimTarget.isVideo}>
+					{appState.aimTarget.isVideo ? t('hud.aimVideo', appState.lang) : t('hud.aimOpen', appState.lang)}:
+					<strong>{appState.aimTarget.title}</strong>
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	<!-- Sprint / Crouch state badges -->
+	{#if (appState.sprinting || appState.crouching) && !appState.readerItemId}
+		<div class="state-badges">
+			{#if appState.sprinting}
+				<div class="state-badge amber"><Zap size={13} /> {t('hud.sprint', appState.lang)}</div>
+			{/if}
+			{#if appState.crouching}
+				<div class="state-badge violet"><ArrowDown size={13} /> {t('hud.crouch', appState.lang)}</div>
+			{/if}
+		</div>
+	{/if}
+
+	<!-- Proximity prompt to open Fullscreen Reader with [E] or click -->
+	{#if appState.nearestItemId && !appState.readerItemId && !appState.aimTarget}
+		<button
+			type="button"
+			class="proximity-banner"
+			onclick={() => {
+				if (appState.nearestItemId) {
+					const fromFps = appState.fpsLock;
+					if (fromFps) world?.getControls().exitPointerLock();
+					appState.openReader(appState.nearestItemId, { fromFps });
+				}
+			}}
+		>
+			<Maximize2 size={15} />
+			<span>{t('hud.pressE', appState.lang)} — <strong>{nearestLabel}</strong></span>
+		</button>
+	{/if}
+
+	<!-- Quick Timeline Jump Rail -->
+	<aside class="jump-rail" aria-label={t('hud.jumpTo', appState.lang)}>
+		<button
+			type="button"
+			class="jump-dot about"
+			class:active={appState.nearestItemId === '__about__'}
+			onclick={() => world?.jumpToItem('__about__')}
+			title={t('hud.aboutMonolith', appState.lang)}
+		>
+			START
+		</button>
+		{#each items as item}
+			<button
+				type="button"
+				class="jump-dot"
+				class:active={appState.nearestItemId === item.id}
+				class:project={item.type === 'project'}
+				class:education={item.type === 'education'}
+				onclick={() => world?.jumpToItem(item.id)}
+				title={`${item.dateLabel} — ${item.title}`}
+			>
+				{item.start_date.slice(0, 4) || item.date.slice(0, 4)}
+			</button>
+		{/each}
+	</aside>
+
+	{#if !appState.isTouchDevice}
+		<div class="desktop-hint">
+			<span class="hint-text">
+				{appState.fpsLock ? t('hud.fpsHint', appState.lang) : t('hud.dragLook', appState.lang)}
+			</span>
+			<button
+				type="button"
+				class="fps-btn"
+				onclick={() => world?.getControls().togglePointerLock()}
+			>
+				<Crosshair size={14} />
+				<span>{appState.fpsLock ? t('hud.exitFps', appState.lang) : t('hud.enterFps', appState.lang)}</span>
+			</button>
+		</div>
+	{:else}
+		<MobileControls
+			onJoystick={(x, y) => world?.getControls().setJoystickVector(x, y)}
+			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
+			onTap={(cx, cy) => world?.pickAtClientPoint(cx, cy)}
+			onJump={() => world?.getControls().triggerJump()}
+			onSprintToggle={(active) => world?.getControls().setSprintToggle(active)}
+			onCrouchToggle={(active) => world?.getControls().setCrouchToggle(active)}
+			onInteract={() => {
+				if (appState.nearestItemId) {
+					appState.openReader(appState.nearestItemId);
+				}
+			}}
+			onLandscape={handleLandscapeToggle}
+			hasNearest={Boolean(appState.nearestItemId)}
+		/>
+	{/if}
+</div>
+
+<style>
+	.scene-root {
+		position: fixed;
+		inset: 0;
+		height: 100dvh;
+		background: #000;
+		overflow: hidden;
+		overscroll-behavior: none;
+	}
+
+	.viewport {
+		position: absolute;
+		inset: 0;
+		touch-action: none;
+	}
+
+	.crosshair-wrap {
+		position: fixed;
+		left: 50%;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		z-index: 460;
+		pointer-events: none;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.crosshair-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: rgba(0, 240, 255, 0.85);
+		box-shadow: 0 0 8px rgba(0, 240, 255, 0.9);
+		transition: transform 0.12s ease, border 0.12s ease, background 0.12s ease;
+	}
+
+	.crosshair-dot.locked {
+		width: 18px;
+		height: 18px;
+		background: rgba(0, 240, 255, 0.25);
+		border: 2px solid var(--neon-cyan);
+		transform: scale(1.1);
+	}
+
+	.crosshair-dot.video {
+		border-color: var(--neon-amber);
+		background: rgba(255, 158, 0, 0.3);
+		box-shadow: 0 0 12px var(--neon-amber);
+	}
+
+	.aim-label {
+		margin-top: 10px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(2, 12, 22, 0.92);
+		border: 1px solid var(--neon-cyan);
+		color: var(--neon-ice);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		white-space: nowrap;
+	}
+
+	.aim-label.video {
+		border-color: var(--neon-amber);
+		color: #ffd38a;
+	}
+
+	.state-badges {
+		position: fixed;
+		left: 50%;
+		top: 66px;
+		transform: translateX(-50%);
+		z-index: 440;
+		display: flex;
+		gap: 8px;
+		pointer-events: none;
+	}
+
+	.state-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 10px;
+		border-radius: 999px;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.08em;
+	}
+
+	.state-badge.amber {
+		background: rgba(255, 158, 0, 0.18);
+		border: 1px solid var(--neon-amber);
+		color: #ffd38a;
+	}
+
+	.state-badge.violet {
+		background: rgba(180, 76, 255, 0.22);
+		border: 1px solid var(--neon-violet);
+		color: #ecd0ff;
+	}
+
+	.proximity-banner {
+		position: fixed;
+		left: 50%;
+		bottom: 24px;
+		transform: translateX(-50%);
+		z-index: 440;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		padding: 10px 18px;
+		border-radius: 999px;
+		background: rgba(2, 12, 22, 0.94);
+		border: 1.5px solid var(--neon-cyan);
+		color: var(--neon-ice);
+		font-family: var(--font-mono);
+		font-size: 0.8rem;
+		cursor: pointer;
+		box-shadow: 0 0 22px rgba(0, 240, 255, 0.35);
+		max-width: 88vw;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	@media (max-width: 768px) {
+		.proximity-banner {
+			bottom: 148px;
+			font-size: 0.72rem;
+		}
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.proximity-banner {
+			bottom: 14px;
+			padding: 6px 14px;
+			font-size: 0.7rem;
+		}
+		.state-badges {
+			top: 50px;
+		}
+	}
+
+	.jump-rail {
+		position: fixed;
+		right: 12px;
+		top: 68px;
+		z-index: 430;
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		max-height: calc(100dvh - 230px);
+		overflow-y: auto;
+		padding: 4px;
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.jump-rail {
+			top: 50px;
+			max-height: calc(100dvh - 120px);
+			right: 168px;
+		}
+	}
+
+	.jump-dot {
+		padding: 4px 7px;
+		border-radius: 5px;
+		background: rgba(0, 12, 22, 0.82);
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		color: var(--neon-cyan);
+		font-family: var(--font-mono);
+		font-size: 0.66rem;
+		cursor: pointer;
+	}
+
+	.jump-dot.project {
+		border-color: rgba(255, 158, 0, 0.45);
+		color: var(--neon-amber);
+	}
+
+	.jump-dot.education {
+		border-color: rgba(180, 76, 255, 0.45);
+		color: #d69bff;
+	}
+
+	.jump-dot.about {
+		color: #fff;
+		border-color: rgba(224, 251, 255, 0.55);
+	}
+
+	.jump-dot.active,
+	.jump-dot:hover {
+		transform: scale(1.06);
+		box-shadow: 0 0 12px currentColor;
+	}
+
+	.desktop-hint {
+		position: fixed;
+		left: 16px;
+		bottom: 18px;
+		z-index: 430;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		padding: 7px 12px;
+		border-radius: 8px;
+		background: rgba(0, 10, 18, 0.84);
+		border: 1px solid rgba(0, 240, 255, 0.3);
+	}
+
+	.hint-text {
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		color: var(--text-muted);
+	}
+
+	.fps-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		background: rgba(0, 240, 255, 0.14);
+		border: 1px solid rgba(0, 240, 255, 0.5);
+		color: var(--neon-cyan);
+		border-radius: 6px;
+		padding: 4px 9px;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		cursor: pointer;
+	}
+</style>

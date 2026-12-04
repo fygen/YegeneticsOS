@@ -2,6 +2,25 @@ export type ViewMode = 'portal' | '3d' | '2d';
 export type TransitionDirection = 'idle' | 'to-2d' | 'to-3d';
 export type ItemCategory = 'experience' | 'project' | 'education';
 export type LangCode = 'en' | 'tr';
+export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
+export type GravityMode = 'normal' | 'low' | 'zero';
+export type ThemePreset = 'cyan' | 'amber' | 'violet' | 'red' | 'emerald';
+
+export interface AimTarget {
+	itemId: string;
+	title: string;
+	isVideo: boolean;
+	face: string;
+}
+
+export interface PerfTelemetry {
+	fps: number;
+	frameMs: number;
+	dpr: number;
+	drawCalls: number;
+	textures: number;
+	rendererInfo: string;
+}
 
 export interface SocialLink {
 	network: string;

@@ -1,21 +1,34 @@
 import * as THREE from 'three';
+import { soundEngine } from '$lib/audio/SoundEngine';
+import type { GravityMode } from '$lib/types';
 
 export interface BoxObstacle {
 	minX: number;
 	maxX: number;
 	minZ: number;
 	maxZ: number;
+	topY: number;
 }
 
 export interface ControlsCallbacks {
 	onInteract?: () => void;
 	onFpsChange?: (locked: boolean) => void;
+	onFpsClick?: () => void;
+	onScreenTap?: (clientX: number, clientY: number) => void;
+	onSprintChange?: (sprinting: boolean) => void;
+	onCrouchChange?: (crouching: boolean) => void;
+	onJump?: (isDoubleJump: boolean) => void;
+	onLand?: (impactSpeed: number) => void;
+	onSlide?: () => void;
+	onMantle?: () => void;
+	onToggleTerminal?: () => void;
 	isPaused?: () => boolean;
 }
 
 /**
- * Handles desktop (WASD + Arrows case-insensitive, Space jump, E interact,
- * hybrid drag-look + optional PointerLock) and mobile multi-touch joystick/look.
+ * Handles desktop (WASD + Arrows, Shift/double-W sprint, C/Ctrl crouch & slide,
+ * Space double-jump & roof climbing, E interact, Backquote terminal, hybrid drag + FPS)
+ * and mobile damped touch look + multi-touch joystick/parkour buttons.
  */
 export class ControlsManager {
 	private camera: THREE.PerspectiveCamera;
@@ -24,15 +37,46 @@ export class ControlsManager {
 	private obstacles: BoxObstacle[] = [];
 
 	private keys = new Set<string>();
+	private shiftHeld = false;
+	private crouchHeld = false;
+	private doubleWTapSprint = false;
+	private lastWTapTime = 0;
+	private mobileSprintToggle = false;
+	private mobileCrouchToggle = false;
+	private currentlySprinting = false;
+	private currentlyCrouching = false;
+
 	private yaw = 0;
 	private pitch = -0.04;
+	private targetYaw = 0;
+	private targetPitch = -0.04;
+	private roll = 0;
+
+	private feetY = 0;
 	private velY = 0;
 	private grounded = true;
-	private readonly eyeHeight = 1.75;
+	private jumpsUsed = 0;
+	private currentEyeHeight = 1.75;
+	private readonly standEyeHeight = 1.75;
+	private readonly crouchEyeHeight = 0.95;
+
 	private readonly walkSpeed = 7.4;
-	private readonly jumpImpulse = 6.6;
-	private readonly gravity = -18.5;
-	private readonly playerRadius = 0.72;
+	private readonly sprintSpeed = 14.5;
+	private readonly crouchSpeed = 4.3;
+	private readonly jumpImpulse1 = 7.6;
+	private readonly jumpImpulse2 = 10.3;
+	private gravityMode: GravityMode = 'normal';
+	private gravity = -18.5;
+	private readonly playerRadius = 0.68;
+	private readonly baseFov = 65;
+	private readonly sprintFov = 73;
+
+	// Sprint-slide boost state
+	private slideTimer = 0;
+	private slideCooldown = 0;
+	private slideDirX = 0;
+	private slideDirZ = -1;
+	private mantleCooldown = 0;
 
 	private joyX = 0;
 	private joyY = 0;
@@ -40,9 +84,10 @@ export class ControlsManager {
 	private dragging = false;
 	private lastPointerX = 0;
 	private lastPointerY = 0;
+	private pointerMovedDist = 0;
 	private activePointerId: number | null = null;
 	private pointerLocked = false;
-	private minZBound = -180;
+	private minZBound = -220;
 	private maxZBound = 14;
 
 	constructor(camera: THREE.PerspectiveCamera, domContainer: HTMLElement, callbacks: ControlsCallbacks = {}) {
@@ -60,11 +105,15 @@ export class ControlsManager {
 	}
 
 	setPose(x: number, y: number, z: number, yaw = 0, pitch = -0.04) {
+		this.feetY = Math.max(0, y - this.currentEyeHeight);
 		this.camera.position.set(x, y, z);
 		this.yaw = yaw;
 		this.pitch = pitch;
+		this.targetYaw = yaw;
+		this.targetPitch = pitch;
 		this.velY = 0;
-		this.grounded = y <= this.eyeHeight + 0.01;
+		this.grounded = this.feetY <= 0.02;
+		this.jumpsUsed = this.grounded ? 0 : this.jumpsUsed;
 		this.syncRotation();
 	}
 
@@ -76,24 +125,84 @@ export class ControlsManager {
 		return this.pitch;
 	}
 
+	isPointerLocked(): boolean {
+		return this.pointerLocked;
+	}
+
+	setGravityMode(mode: GravityMode) {
+		this.gravityMode = mode;
+		if (mode === 'normal') {
+			this.gravity = -18.5;
+		} else if (mode === 'low') {
+			this.gravity = -6.8;
+		} else {
+			this.gravity = -1.2;
+		}
+	}
+
 	setJoystickVector(x: number, y: number) {
 		this.joyX = Math.max(-1, Math.min(1, x));
 		this.joyY = Math.max(-1, Math.min(1, y));
 	}
 
+	setSprintToggle(active: boolean) {
+		this.mobileSprintToggle = active;
+	}
+
+	setCrouchToggle(active: boolean) {
+		const wasCrouching = this.currentlyCrouching;
+		this.mobileCrouchToggle = active;
+		if (active && !wasCrouching) {
+			this.tryTriggerSlide();
+		}
+	}
+
 	addLookDelta(dx: number, dy: number) {
 		if (this.callbacks.isPaused?.()) return;
 		const sensitivity = 0.0042;
-		this.yaw -= dx * sensitivity;
-		this.pitch = Math.max(-1.32, Math.min(1.15, this.pitch - dy * sensitivity));
-		this.syncRotation();
+		this.targetYaw -= dx * sensitivity;
+		this.targetPitch = Math.max(-1.32, Math.min(1.15, this.targetPitch - dy * sensitivity));
 	}
 
 	triggerJump() {
 		if (this.callbacks.isPaused?.()) return;
-		if (this.grounded) {
-			this.velY = this.jumpImpulse;
+		soundEngine.unlock();
+
+		if (this.gravityMode === 'zero') {
+			this.velY = 4.8;
 			this.grounded = false;
+			this.callbacks.onJump?.(false);
+			return;
+		}
+
+		if (this.grounded) {
+			this.velY = this.jumpImpulse1;
+			this.grounded = false;
+			this.jumpsUsed = 1;
+			this.slideTimer = 0;
+			this.callbacks.onJump?.(false);
+		} else if (this.jumpsUsed < 2) {
+			this.velY = this.jumpImpulse2;
+			this.jumpsUsed = 2;
+			this.callbacks.onJump?.(true);
+		}
+	}
+
+	private tryTriggerSlide() {
+		if (this.currentlySprinting && this.grounded && this.slideCooldown <= 0) {
+			this.slideTimer = 0.52;
+			this.slideCooldown = 0.85;
+			this.slideDirX = -Math.sin(this.yaw);
+			this.slideDirZ = -Math.cos(this.yaw);
+			this.callbacks.onSlide?.();
+		}
+	}
+
+	requestPointerLock() {
+		try {
+			this.domContainer.requestPointerLock?.();
+		} catch {
+			// Ignore if browser blocks pointer lock outside gesture
 		}
 	}
 
@@ -101,7 +210,7 @@ export class ControlsManager {
 		if (this.pointerLocked) {
 			document.exitPointerLock?.();
 		} else {
-			this.domContainer.requestPointerLock?.();
+			this.requestPointerLock();
 		}
 	}
 
@@ -114,23 +223,47 @@ export class ControlsManager {
 	private syncRotation() {
 		this.camera.rotation.y = this.yaw;
 		this.camera.rotation.x = this.pitch;
+		this.camera.rotation.z = this.roll;
 	}
 
 	private isInteractiveTarget(target: EventTarget | null): boolean {
 		const el = target as HTMLElement | null;
 		if (!el || typeof el.closest !== 'function') return false;
-		return Boolean(el.closest('button, a, input, textarea, select, iframe, .tron-yt-embed, .face-interactive, .tron-face-scroll'));
+		return Boolean(el.closest('button, a, input, textarea, select, nav, aside'));
 	}
 
 	private onKeyDown = (e: KeyboardEvent) => {
+		soundEngine.unlock();
+		const keyLower = e.key.toLowerCase();
+		const code = e.code;
+
+		if (code === 'ShiftLeft' || code === 'ShiftRight') {
+			this.shiftHeld = true;
+		}
+
+		// Backquote toggles live 3D Terminal even from 3D play
+		if (code === 'Backquote' || e.key === '`' || e.key === '~') {
+			const activeTag = document.activeElement?.tagName;
+			if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+				e.preventDefault();
+				this.exitPointerLock();
+				this.callbacks.onToggleTerminal?.();
+				return;
+			}
+		}
+
 		if (this.callbacks.isPaused?.()) return;
 		const activeTag = document.activeElement?.tagName;
 		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
 
-		const keyLower = e.key.toLowerCase();
-		const code = e.code;
-
 		if (code === 'KeyW' || keyLower === 'w' || code === 'ArrowUp') {
+			if (!this.keys.has('forward')) {
+				const now = performance.now();
+				if (now - this.lastWTapTime < 260) {
+					this.doubleWTapSprint = true;
+				}
+				this.lastWTapTime = now;
+			}
 			this.keys.add('forward');
 		} else if (code === 'KeyS' || keyLower === 's' || code === 'ArrowDown') {
 			this.keys.add('backward');
@@ -138,6 +271,11 @@ export class ControlsManager {
 			this.keys.add('left');
 		} else if (code === 'KeyD' || keyLower === 'd' || code === 'ArrowRight') {
 			this.keys.add('right');
+		} else if (code === 'KeyC' || keyLower === 'c' || code === 'ControlLeft' || code === 'ControlRight') {
+			if (!this.crouchHeld) {
+				this.crouchHeld = true;
+				this.tryTriggerSlide();
+			}
 		} else if (code === 'Space' || e.key === ' ') {
 			e.preventDefault();
 			this.triggerJump();
@@ -154,8 +292,16 @@ export class ControlsManager {
 		const keyLower = e.key.toLowerCase();
 		const code = e.code;
 
+		if (code === 'ShiftLeft' || code === 'ShiftRight') {
+			this.shiftHeld = false;
+		}
+		if (code === 'KeyC' || keyLower === 'c' || code === 'ControlLeft' || code === 'ControlRight') {
+			this.crouchHeld = false;
+		}
+
 		if (code === 'KeyW' || keyLower === 'w' || code === 'ArrowUp') {
 			this.keys.delete('forward');
+			this.doubleWTapSprint = false;
 		} else if (code === 'KeyS' || keyLower === 's' || code === 'ArrowDown') {
 			this.keys.delete('backward');
 		} else if (code === 'KeyA' || keyLower === 'a' || code === 'ArrowLeft') {
@@ -165,9 +311,18 @@ export class ControlsManager {
 		}
 	};
 
-	private onPointerDown = (e: PointerEvent) => {
+	private onMouseDown = (e: MouseEvent) => {
+		soundEngine.unlock();
 		if (this.callbacks.isPaused?.()) return;
-		if (e.pointerType === 'touch') return; // Touch handled by MobileControls
+		if (this.pointerLocked && e.button === 0) {
+			this.callbacks.onFpsClick?.();
+		}
+	};
+
+	private onPointerDown = (e: PointerEvent) => {
+		soundEngine.unlock();
+		if (this.callbacks.isPaused?.()) return;
+		if (e.pointerType === 'touch') return;
 		if (this.pointerLocked) return;
 		if (this.isInteractiveTarget(e.target)) return;
 
@@ -175,6 +330,7 @@ export class ControlsManager {
 		this.activePointerId = e.pointerId;
 		this.lastPointerX = e.clientX;
 		this.lastPointerY = e.clientY;
+		this.pointerMovedDist = 0;
 	};
 
 	private onPointerMove = (e: PointerEvent) => {
@@ -186,6 +342,7 @@ export class ControlsManager {
 		if (!this.dragging || e.pointerId !== this.activePointerId) return;
 		const dx = e.clientX - this.lastPointerX;
 		const dy = e.clientY - this.lastPointerY;
+		this.pointerMovedDist += Math.hypot(dx, dy);
 		this.lastPointerX = e.clientX;
 		this.lastPointerY = e.clientY;
 		this.addLookDelta(dx * 1.15, dy * 1.15);
@@ -193,8 +350,14 @@ export class ControlsManager {
 
 	private onPointerUp = (e: PointerEvent) => {
 		if (e.pointerId === this.activePointerId) {
+			const wasTap = this.pointerMovedDist < 6;
+			const tapX = e.clientX;
+			const tapY = e.clientY;
 			this.dragging = false;
 			this.activePointerId = null;
+			if (wasTap && !this.pointerLocked && !this.callbacks.isPaused?.()) {
+				this.callbacks.onScreenTap?.(tapX, tapY);
+			}
 		}
 	};
 
@@ -205,6 +368,9 @@ export class ControlsManager {
 
 	private onBlur = () => {
 		this.keys.clear();
+		this.shiftHeld = false;
+		this.crouchHeld = false;
+		this.doubleWTapSprint = false;
 		this.dragging = false;
 		this.joyX = 0;
 		this.joyY = 0;
@@ -214,6 +380,7 @@ export class ControlsManager {
 		window.addEventListener('keydown', this.onKeyDown);
 		window.addEventListener('keyup', this.onKeyUp);
 		window.addEventListener('blur', this.onBlur);
+		this.domContainer.addEventListener('mousedown', this.onMouseDown);
 		this.domContainer.addEventListener('pointerdown', this.onPointerDown);
 		window.addEventListener('pointermove', this.onPointerMove);
 		window.addEventListener('pointerup', this.onPointerUp);
@@ -224,6 +391,28 @@ export class ControlsManager {
 		if (this.callbacks.isPaused?.()) return;
 		const clampedDt = Math.min(dt, 0.05);
 
+		if (this.slideCooldown > 0) this.slideCooldown -= clampedDt;
+		if (this.mantleCooldown > 0) this.mantleCooldown -= clampedDt;
+
+		// Damped camera look
+		const lookAlpha = this.pointerLocked ? 0.65 : 1 - Math.exp(-20 * clampedDt);
+		this.yaw += (this.targetYaw - this.yaw) * lookAlpha;
+		this.pitch += (this.targetPitch - this.pitch) * lookAlpha;
+
+		// Crouch eye height lerp
+		const wantsCrouch = this.crouchHeld || this.mobileCrouchToggle || this.slideTimer > 0;
+		if (wantsCrouch !== this.currentlyCrouching) {
+			this.currentlyCrouching = wantsCrouch;
+			this.callbacks.onCrouchChange?.(wantsCrouch);
+		}
+		const targetEye = wantsCrouch ? this.crouchEyeHeight : this.standEyeHeight;
+		this.currentEyeHeight += (targetEye - this.currentEyeHeight) * Math.min(1, clampedDt * 14);
+
+		// Subtle camera tilt while sliding
+		const targetRoll = this.slideTimer > 0 ? 0.055 : 0;
+		this.roll += (targetRoll - this.roll) * Math.min(1, clampedDt * 12);
+		this.syncRotation();
+
 		let moveForward = 0;
 		let moveRight = 0;
 
@@ -232,6 +421,7 @@ export class ControlsManager {
 		if (this.keys.has('right')) moveRight += 1;
 		if (this.keys.has('left')) moveRight -= 1;
 
+		const joyMag = Math.hypot(this.joyX, this.joyY);
 		moveRight += this.joyX;
 		moveForward += this.joyY;
 
@@ -241,51 +431,143 @@ export class ControlsManager {
 			moveRight /= len;
 		}
 
-		if (len > 0.01) {
+		const moving = len > 0.02;
+		const wantsSprint =
+			moving &&
+			!wantsCrouch &&
+			(this.shiftHeld || this.doubleWTapSprint || this.mobileSprintToggle || joyMag > 0.86);
+
+		if (wantsSprint !== this.currentlySprinting) {
+			this.currentlySprinting = wantsSprint;
+			this.callbacks.onSprintChange?.(wantsSprint);
+		}
+
+		// Smooth Sprint FOV transition
+		const targetFov = wantsSprint || this.slideTimer > 0 ? this.sprintFov : this.baseFov;
+		if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+			this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, clampedDt * 10);
+			this.camera.updateProjectionMatrix();
+		}
+
+		let dx = 0;
+		let dz = 0;
+
+		if (this.slideTimer > 0) {
+			this.slideTimer = Math.max(0, this.slideTimer - clampedDt);
+			const slideSpeed = 6.0 + (this.slideTimer / 0.52) * 11.0;
+			dx = this.slideDirX * slideSpeed * clampedDt;
+			dz = this.slideDirZ * slideSpeed * clampedDt;
+		} else if (moving) {
+			const speed = wantsCrouch ? this.crouchSpeed : wantsSprint ? this.sprintSpeed : this.walkSpeed;
 			const forwardX = -Math.sin(this.yaw);
 			const forwardZ = -Math.cos(this.yaw);
 			const rightX = Math.cos(this.yaw);
 			const rightZ = -Math.sin(this.yaw);
 
-			const dx = (forwardX * moveForward + rightX * moveRight) * this.walkSpeed * clampedDt;
-			const dz = (forwardZ * moveForward + rightZ * moveRight) * this.walkSpeed * clampedDt;
+			dx = (forwardX * moveForward + rightX * moveRight) * speed * clampedDt;
+			dz = (forwardZ * moveForward + rightZ * moveRight) * speed * clampedDt;
+		}
 
+		if (dx !== 0 || dz !== 0) {
 			const nextX = this.camera.position.x + dx;
-			if (!this.collides(nextX, this.camera.position.z)) {
+			const hitX = this.findCollidingObstacle(nextX, this.camera.position.z, this.feetY);
+			if (!hitX) {
 				this.camera.position.x = Math.max(-16, Math.min(16, nextX));
+			} else {
+				this.tryAutoMantle(hitX);
 			}
+
 			const nextZ = this.camera.position.z + dz;
-			if (!this.collides(this.camera.position.x, nextZ)) {
+			const hitZ = this.findCollidingObstacle(this.camera.position.x, nextZ, this.feetY);
+			if (!hitZ) {
 				this.camera.position.z = Math.max(this.minZBound, Math.min(this.maxZBound, nextZ));
+			} else {
+				this.tryAutoMantle(hitZ);
 			}
 		}
 
-		// Vertical jump & gravity physics
-		if (!this.grounded || this.velY !== 0) {
+		// Vertical physics + 3D roof platform support
+		const supportY = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
+		if (!this.grounded || this.feetY > supportY + 0.01 || this.velY > 0) {
 			this.velY += this.gravity * clampedDt;
-			this.camera.position.y += this.velY * clampedDt;
-			if (this.camera.position.y <= this.eyeHeight) {
-				this.camera.position.y = this.eyeHeight;
-				this.velY = 0;
-				this.grounded = true;
+			if (this.gravityMode === 'zero') {
+				this.velY *= Math.pow(0.88, clampedDt * 10);
 			}
+			this.feetY += this.velY * clampedDt;
+
+			const landedSupport = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
+			if (this.feetY <= landedSupport) {
+				const impact = Math.abs(this.velY);
+				this.feetY = landedSupport;
+				this.velY = 0;
+				if (!this.grounded && impact > 2.2) {
+					this.callbacks.onLand?.(Math.min(1.6, impact / 10));
+				}
+				this.grounded = true;
+				this.jumpsUsed = 0;
+			} else {
+				this.grounded = false;
+			}
+		} else {
+			this.feetY = supportY;
+			this.grounded = true;
+			this.jumpsUsed = 0;
+		}
+
+		this.camera.position.y = this.feetY + this.currentEyeHeight;
+	}
+
+	private tryAutoMantle(obs: BoxObstacle) {
+		if (this.grounded || this.mantleCooldown > 0) return;
+		// If airborne near the top edge of a prism roof, assist climbing onto the roof
+		if (this.feetY >= obs.topY - 1.55 && this.feetY < obs.topY + 0.1) {
+			this.feetY = obs.topY + 0.05;
+			this.velY = Math.max(this.velY, 3.2);
+			this.mantleCooldown = 0.45;
+			// Nudge slightly toward roof center so player lands cleanly on top
+			const cx = (obs.minX + obs.maxX) * 0.5;
+			const cz = (obs.minZ + obs.maxZ) * 0.5;
+			this.camera.position.x += (cx - this.camera.position.x) * 0.18;
+			this.camera.position.z += (cz - this.camera.position.z) * 0.18;
+			this.callbacks.onMantle?.();
 		}
 	}
 
-	private collides(x: number, z: number): boolean {
-		const r = this.playerRadius;
-		for (const obs of this.obstacles) {
-			if (x + r > obs.minX && x - r < obs.maxX && z + r > obs.minZ && z - r < obs.maxZ) {
-				return true;
+	private getSupportY(x: number, z: number, feetY: number): number {
+		let bestY = 0;
+		const margin = 0.28;
+		for (let i = 0; i < this.obstacles.length; i++) {
+			const obs = this.obstacles[i];
+			if (
+				x + margin > obs.minX &&
+				x - margin < obs.maxX &&
+				z + margin > obs.minZ &&
+				z - margin < obs.maxZ &&
+				feetY >= obs.topY - 0.35
+			) {
+				if (obs.topY > bestY) bestY = obs.topY;
 			}
 		}
-		return false;
+		return bestY;
+	}
+
+	private findCollidingObstacle(x: number, z: number, feetY: number): BoxObstacle | null {
+		const r = this.playerRadius;
+		for (let i = 0; i < this.obstacles.length; i++) {
+			const obs = this.obstacles[i];
+			if (feetY >= obs.topY - 0.25) continue; // Walking above prism roof
+			if (x + r > obs.minX && x - r < obs.maxX && z + r > obs.minZ && z - r < obs.maxZ) {
+				return obs;
+			}
+		}
+		return null;
 	}
 
 	dispose() {
 		window.removeEventListener('keydown', this.onKeyDown);
 		window.removeEventListener('keyup', this.onKeyUp);
 		window.removeEventListener('blur', this.onBlur);
+		this.domContainer.removeEventListener('mousedown', this.onMouseDown);
 		this.domContainer.removeEventListener('pointerdown', this.onPointerDown);
 		window.removeEventListener('pointermove', this.onPointerMove);
 		window.removeEventListener('pointerup', this.onPointerUp);

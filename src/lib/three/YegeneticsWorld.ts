@@ -1,0 +1,893 @@
+import * as THREE from 'three';
+import { soundEngine } from '$lib/audio/SoundEngine';
+import type { AimTarget, CvItem, GravityMode, LangCode, PdfEntry, PerfTelemetry, ProfileData, QualityLevel } from '$lib/types';
+import { ControlsManager, type BoxObstacle } from './ControlsManager';
+import { createAboutFaceTextures, createItemFaceTextures, type FaceTextureSet } from './FaceTextureFactory';
+
+export interface ColumnNode {
+	id: string;
+	title: string;
+	dateLabel: string;
+	category: string;
+	position: THREE.Vector3;
+	rotY: number;
+	accent: string;
+	hasVideo: boolean;
+	item?: CvItem;
+	faceMeshes: THREE.Mesh[];
+	textureSet: FaceTextureSet | null;
+	dist: number;
+}
+
+export interface WorldCallbacks {
+	onOpenFullscreen: (itemId: string, options?: { autoVideo?: boolean; fromFps?: boolean }) => void;
+	onNearestChange: (itemId: string | null) => void;
+	onAimChange: (target: AimTarget | null) => void;
+	onFpsChange: (locked: boolean) => void;
+	onSprintChange: (sprinting: boolean) => void;
+	onCrouchChange: (crouching: boolean) => void;
+	onToggleTerminal: () => void;
+	onTelemetry?: (stats: PerfTelemetry) => void;
+	onWebGLError?: (err: unknown) => void;
+	isModalOpen: () => boolean;
+}
+
+const PRISM_W = 3.2;
+const PRISM_H = 4.25;
+const PRISM_D = 3.2;
+const FACE_W = 3.04;
+const FACE_H = 3.92;
+const FACE_OFFSET = PRISM_W / 2 + 0.025;
+const MAX_ACTIVE_TEX_COLS = 7;
+
+export class YegeneticsWorld {
+	private container: HTMLElement;
+	private callbacks: WorldCallbacks;
+	private isTouch: boolean;
+
+	private scene = new THREE.Scene();
+	private worldGroup = new THREE.Group();
+	private camera: THREE.PerspectiveCamera;
+	private renderer: THREE.WebGLRenderer;
+	private controls: ControlsManager;
+
+	private floorShaderMat: THREE.ShaderMaterial | null = null;
+	private pathRibbonMat: THREE.MeshBasicMaterial | null = null;
+	private gravityMode: GravityMode = 'normal';
+	private elapsedZeroG = 0;
+
+	private columns: ColumnNode[] = [];
+	private interactableMeshes: THREE.Mesh[] = [];
+	private pointLights: THREE.PointLight[] = [];
+	private sharedFaceGeo = new THREE.PlaneGeometry(FACE_W, FACE_H);
+	private placeholderFaceMat = new THREE.MeshBasicMaterial({ color: 0x040b12 });
+
+	private disposables: Array<{ dispose: () => void }> = [];
+	private worldDisposables: Array<{ dispose: () => void }> = [];
+
+	private rafId = 0;
+	private pausedHidden = false;
+	private clock = new THREE.Clock();
+	private resizeObserver: ResizeObserver;
+
+	// Pre-allocated scratch buffers (ZERO GC per frame)
+	private readonly raycaster = new THREE.Raycaster();
+	private readonly ndcVec = new THREE.Vector2();
+	private readonly centerNdc = new THREE.Vector2(0, 0);
+	private frameCounter = 0;
+
+	// DRS & Quality
+	private qualityMode: QualityLevel = 'auto';
+	private currentDpr = 1;
+	private frameTimes: number[] = [];
+	private lastTelemetryTime = 0;
+	private fpsAccumulator = 0;
+	private fpsFrames = 0;
+	private rendererLabel = 'WebGL';
+
+	private currentNearest: string | null = null;
+	private currentAimKey = '';
+	private storedProfile: ProfileData | null = null;
+	private storedPdfs: PdfEntry[] = [];
+	private storedLang: LangCode = 'en';
+
+	private cameraAnim: {
+		startTime: number;
+		duration: number;
+		fromPos: THREE.Vector3;
+		toPos: THREE.Vector3;
+		fromYaw: number;
+		toYaw: number;
+		fromPitch: number;
+		toPitch: number;
+		onDone?: () => void;
+	} | null = null;
+
+	constructor(container: HTMLElement, callbacks: WorldCallbacks, initialQuality: QualityLevel = 'auto', isTouch = false) {
+		this.container = container;
+		this.callbacks = callbacks;
+		this.qualityMode = initialQuality;
+		this.isTouch = isTouch;
+
+		const width = container.clientWidth || window.innerWidth;
+		const height = container.clientHeight || window.innerHeight;
+
+		this.scene.background = new THREE.Color(0x000000);
+		this.scene.fog = new THREE.FogExp2(0x000000, 0.017);
+		this.scene.add(this.worldGroup);
+
+		this.camera = new THREE.PerspectiveCamera(65, width / height, 0.1, 210);
+
+		try {
+			this.renderer = new THREE.WebGLRenderer({
+				antialias: !isTouch && initialQuality === 'high',
+				powerPreference: 'high-performance'
+			});
+		} catch (err) {
+			this.callbacks.onWebGLError?.(err);
+			throw err;
+		}
+
+		this.currentDpr = this.targetDprForQuality(initialQuality);
+		this.renderer.setPixelRatio(this.currentDpr);
+		this.renderer.setSize(width, height);
+		this.renderer.domElement.style.position = 'absolute';
+		this.renderer.domElement.style.inset = '0';
+		this.renderer.domElement.style.width = '100%';
+		this.renderer.domElement.style.height = '100%';
+		this.renderer.domElement.style.touchAction = 'none';
+		container.appendChild(this.renderer.domElement);
+
+		try {
+			const gl = this.renderer.getContext();
+			const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+			if (dbg) {
+				this.rendererLabel = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)).slice(0, 42);
+			}
+		} catch {
+			// Safe fallback label
+		}
+
+		this.controls = new ControlsManager(this.camera, container, {
+			onInteract: () => {
+				if (this.controls.isPointerLocked()) {
+					const hit = this.raycastCenter();
+					if (hit) {
+						this.controls.exitPointerLock();
+						this.callbacks.onOpenFullscreen(hit.itemId, { autoVideo: hit.isVideo, fromFps: true });
+						return;
+					}
+				}
+				if (this.currentNearest) {
+					const fromFps = this.controls.isPointerLocked();
+					if (fromFps) this.controls.exitPointerLock();
+					this.callbacks.onOpenFullscreen(this.currentNearest, { fromFps });
+				}
+			},
+			onFpsChange: (locked) => {
+				this.callbacks.onFpsChange(locked);
+				if (!locked) {
+					this.currentAimKey = '';
+					this.callbacks.onAimChange(null);
+				}
+			},
+			onFpsClick: () => this.triggerCrosshairClick(),
+			onScreenTap: (cx, cy) => this.pickAtClientPoint(cx, cy),
+			onSprintChange: (s) => this.callbacks.onSprintChange(s),
+			onCrouchChange: (c) => this.callbacks.onCrouchChange(c),
+			onJump: (dbl) => (dbl ? soundEngine.playDoubleJump() : soundEngine.playJump()),
+			onLand: (imp) => soundEngine.playLand(imp),
+			onSlide: () => soundEngine.playSlide(),
+			onMantle: () => soundEngine.playMantle(),
+			onToggleTerminal: () => this.callbacks.onToggleTerminal(),
+			isPaused: () => this.callbacks.isModalOpen() || this.cameraAnim !== null
+		});
+
+		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
+		this.setupLightsAndShaderFloor();
+
+		this.resizeObserver = new ResizeObserver(() => this.handleResize());
+		this.resizeObserver.observe(container);
+		document.addEventListener('visibilitychange', this.onVisibilityChange);
+		this.startLoop();
+	}
+
+	private targetDprForQuality(q: QualityLevel): number {
+		const raw = window.devicePixelRatio || 1;
+		if (q === 'low') return Math.min(raw, 1.0);
+		if (q === 'medium') return Math.min(raw, 1.25);
+		if (q === 'high') return Math.min(raw, 1.75);
+		return Math.min(raw, this.isTouch ? 1.25 : 1.5);
+	}
+
+	private faceTexResolution(): [number, number] {
+		if (this.qualityMode === 'low' || (this.qualityMode === 'auto' && this.isTouch)) {
+			return [384, 480];
+		}
+		if (this.qualityMode === 'high') return [640, 800];
+		return [512, 640];
+	}
+
+	setQuality(level: QualityLevel) {
+		this.qualityMode = level;
+		this.currentDpr = this.targetDprForQuality(level);
+		this.renderer.setPixelRatio(this.currentDpr);
+		this.frameTimes.length = 0;
+
+		const maxLights = level === 'low' ? 2 : level === 'medium' ? 3 : 4;
+		for (let i = 0; i < this.pointLights.length; i++) {
+			if (i >= maxLights) this.pointLights[i].intensity = 0;
+		}
+		for (const col of this.columns) {
+			this.releaseColumnTextures(col);
+		}
+	}
+
+	setThemeColor(hex: string) {
+		if (this.floorShaderMat) {
+			this.floorShaderMat.uniforms.uGridColor.value.set(hex);
+		}
+		if (this.pathRibbonMat) {
+			this.pathRibbonMat.color.set(hex);
+		}
+	}
+
+	setGravityMode(mode: GravityMode) {
+		this.gravityMode = mode;
+		this.controls.setGravityMode(mode);
+	}
+
+	teleportToQuery(query: string): string | null {
+		const q = query.trim().toLowerCase();
+		if (!q) return null;
+		if (q === 'start' || q === 'about' || q === 'home') {
+			this.jumpToItem('__about__');
+			return this.storedProfile?.name || 'About';
+		}
+		const match = this.columns.find((c) => {
+			if (c.id.toLowerCase().includes(q) || c.title.toLowerCase().includes(q)) return true;
+			if (c.item) {
+				const tags = c.item.tags.join(' ').toLowerCase();
+				return c.item.organization.toLowerCase().includes(q) || tags.includes(q);
+			}
+			return false;
+		});
+		if (!match) return null;
+		this.jumpToItem(match.id);
+		return match.title;
+	}
+
+	private setupLightsAndShaderFloor() {
+		const ambient = new THREE.AmbientLight(0x0c1926, 0.7);
+		this.scene.add(ambient);
+
+		for (let i = 0; i < 4; i++) {
+			const light = new THREE.PointLight(0x00f0ff, 18, 16, 1.5);
+			light.position.set(0, 3.4, 0);
+			this.scene.add(light);
+			this.pointLights.push(light);
+		}
+
+		// 1-Draw-Call Procedural GLSL Floor (precision highp float, zero fwidth for 100% iOS Metal/ANGLE compatibility)
+		const floorGeo = new THREE.PlaneGeometry(110, 420);
+		const floorMat = new THREE.ShaderMaterial({
+			uniforms: {
+				uGridColor: { value: new THREE.Color(0x00f0ff) },
+				uBgColor: { value: new THREE.Color(0x020408) }
+			},
+			vertexShader: `
+				precision highp float;
+				varying vec3 vWorldPos;
+				void main() {
+					vec4 wp = modelMatrix * vec4(position, 1.0);
+					vWorldPos = wp.xyz;
+					gl_Position = projectionMatrix * viewMatrix * wp;
+				}
+			`,
+			fragmentShader: `
+				precision highp float;
+				varying vec3 vWorldPos;
+				uniform vec3 uGridColor;
+				uniform vec3 uBgColor;
+				void main() {
+					vec2 coord = vWorldPos.xz * 0.4;
+					vec2 grid = abs(fract(coord - 0.5) - 0.5);
+					float line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
+					float dist = length(vWorldPos.xz - cameraPosition.xz);
+					float fade = exp(-dist * 0.028);
+					vec3 col = mix(uBgColor, uGridColor * 0.34, line * fade);
+					gl_FragColor = vec4(col, 1.0);
+				}
+			`
+		});
+		this.floorShaderMat = floorMat;
+		const floor = new THREE.Mesh(floorGeo, floorMat);
+		floor.rotation.x = -Math.PI / 2;
+		floor.position.set(0, 0, -160);
+		this.scene.add(floor);
+		this.disposables.push(floorGeo, floorMat);
+	}
+
+	buildWorld(profile: ProfileData, items: CvItem[], pdfs: PdfEntry[], lang: LangCode) {
+		this.clearWorld();
+		this.storedProfile = profile;
+		this.storedPdfs = pdfs;
+		this.storedLang = lang;
+
+		const total = items.length + 1;
+		const obstacles: BoxObstacle[] = [];
+		const pathPoints: THREE.Vector3[] = [];
+
+		// Instanced prism cores + halos + single merged wireframe LineSegments
+		const coreGeo = new THREE.BoxGeometry(PRISM_W, PRISM_H, PRISM_D);
+		const coreMat = new THREE.MeshStandardMaterial({
+			color: 0x050d16,
+			roughness: 0.4,
+			metalness: 0.68
+		});
+		const coreInstanced = new THREE.InstancedMesh(coreGeo, coreMat, total);
+
+		const ringGeo = new THREE.RingGeometry(2.2, 2.4, 4);
+		const ringMat = new THREE.MeshBasicMaterial({
+			color: 0xffffff,
+			side: THREE.DoubleSide,
+			transparent: true,
+			opacity: 0.72
+		});
+		const ringInstanced = new THREE.InstancedMesh(ringGeo, ringMat, total);
+
+		const edgeBase = new THREE.EdgesGeometry(coreGeo);
+		const basePosAttr = edgeBase.getAttribute('position');
+		const vertsPerBox = basePosAttr.count;
+		const mergedPositions = new Float32Array(total * vertsPerBox * 3);
+		const mergedColors = new Float32Array(total * vertsPerBox * 3);
+
+		const dummy = new THREE.Object3D();
+		const tmpColor = new THREE.Color();
+		const tmpVec = new THREE.Vector3();
+		const tmpQuat = new THREE.Quaternion();
+		const yAxis = new THREE.Vector3(0, 1, 0);
+
+		const addColumnGeometry = (idx: number, pos: THREE.Vector3, rotY: number, accentHex: string) => {
+			tmpColor.set(accentHex);
+
+			dummy.position.set(pos.x, PRISM_H / 2, pos.z);
+			dummy.rotation.set(0, rotY, 0);
+			dummy.scale.set(1, 1, 1);
+			dummy.updateMatrix();
+			coreInstanced.setMatrixAt(idx, dummy.matrix);
+			coreInstanced.setColorAt(idx, tmpColor);
+
+			dummy.position.set(pos.x, 0.025, pos.z);
+			dummy.rotation.set(-Math.PI / 2, 0, Math.PI / 4 + rotY);
+			dummy.updateMatrix();
+			ringInstanced.setMatrixAt(idx, dummy.matrix);
+			ringInstanced.setColorAt(idx, tmpColor);
+
+			tmpQuat.setFromAxisAngle(yAxis, rotY);
+			for (let v = 0; v < vertsPerBox; v++) {
+				tmpVec.set(basePosAttr.getX(v) * 1.006, basePosAttr.getY(v) * 1.004 + PRISM_H / 2, basePosAttr.getZ(v) * 1.006);
+				tmpVec.applyQuaternion(tmpQuat);
+				tmpVec.add(pos);
+				const outIdx = (idx * vertsPerBox + v) * 3;
+				mergedPositions[outIdx] = tmpVec.x;
+				mergedPositions[outIdx + 1] = tmpVec.y;
+				mergedPositions[outIdx + 2] = tmpVec.z;
+				mergedColors[outIdx] = tmpColor.r;
+				mergedColors[outIdx + 1] = tmpColor.g;
+				mergedColors[outIdx + 2] = tmpColor.b;
+			}
+		};
+
+		// 1. Start / About Monolith at (0, 0, 0)
+		const aboutPos = new THREE.Vector3(0, 0, 0);
+		addColumnGeometry(0, aboutPos, 0, '#e0fbff');
+		pathPoints.push(new THREE.Vector3(0, 0.015, 0));
+		obstacles.push(this.makeObstacle(aboutPos));
+		this.columns.push(this.createColumnNode('__about__', profile.name, 'START', 'about', aboutPos, 0, '#e0fbff', false));
+
+		// 2. Chronological Zigzag Columns (Newest -> Oldest)
+		const zSpacing = 11.5;
+		const xOffset = 5.0;
+		items.forEach((item, i) => {
+			const idx = i + 1;
+			const side = i % 2 === 0 ? 1 : -1;
+			const pos = new THREE.Vector3(side * xOffset, 0, -idx * zSpacing);
+			const rotY = side > 0 ? -0.32 : 0.32;
+			const accent = this.colorForItem(item);
+
+			addColumnGeometry(idx, pos, rotY, accent);
+			obstacles.push(this.makeObstacle(pos));
+
+			const spinePoint = new THREE.Vector3(side * 2.2, 0.015, pos.z);
+			pathPoints.push(spinePoint);
+			this.createGroundSpurAndDate(spinePoint, pos, side, item.dateLabel, accent);
+
+			this.columns.push(
+				this.createColumnNode(item.id, item.title, item.dateLabel, item.type, pos, rotY, accent, item.videos.length > 0, item)
+			);
+		});
+
+		coreInstanced.instanceMatrix.needsUpdate = true;
+		if (coreInstanced.instanceColor) coreInstanced.instanceColor.needsUpdate = true;
+		ringInstanced.instanceMatrix.needsUpdate = true;
+		if (ringInstanced.instanceColor) ringInstanced.instanceColor.needsUpdate = true;
+
+		const mergedEdgeGeo = new THREE.BufferGeometry();
+		mergedEdgeGeo.setAttribute('position', new THREE.BufferAttribute(mergedPositions, 3));
+		mergedEdgeGeo.setAttribute('color', new THREE.BufferAttribute(mergedColors, 3));
+		const mergedEdgeMat = new THREE.LineBasicMaterial({ vertexColors: true });
+		const mergedEdges = new THREE.LineSegments(mergedEdgeGeo, mergedEdgeMat);
+
+		this.worldGroup.add(coreInstanced, ringInstanced, mergedEdges);
+		this.worldDisposables.push(coreGeo, coreMat, ringGeo, ringMat, edgeBase, mergedEdgeGeo, mergedEdgeMat);
+
+		this.createGroundPathRibbon(pathPoints);
+		this.controls.setObstacles(obstacles, -(items.length + 2) * zSpacing);
+	}
+
+	private createColumnNode(
+		id: string,
+		title: string,
+		dateLabel: string,
+		category: string,
+		pos: THREE.Vector3,
+		rotY: number,
+		accent: string,
+		hasVideo: boolean,
+		item?: CvItem
+	): ColumnNode {
+		const pivot = new THREE.Group();
+		pivot.position.copy(pos);
+		pivot.rotation.y = rotY;
+		this.worldGroup.add(pivot);
+
+		const faceDefs = [
+			{ name: 'front', x: 0, z: FACE_OFFSET, ry: 0 },
+			{ name: 'right', x: FACE_OFFSET, z: 0, ry: Math.PI / 2 },
+			{ name: 'left', x: -FACE_OFFSET, z: 0, ry: -Math.PI / 2 },
+			{ name: 'back', x: 0, z: -FACE_OFFSET, ry: Math.PI }
+		];
+
+		const faceMeshes: THREE.Mesh[] = [];
+		for (const f of faceDefs) {
+			const mesh = new THREE.Mesh(this.sharedFaceGeo, this.placeholderFaceMat);
+			mesh.position.set(f.x, PRISM_H / 2, f.z);
+			mesh.rotation.y = f.ry;
+			mesh.userData = { itemId: id, title, face: f.name, hasVideo };
+			pivot.add(mesh);
+			faceMeshes.push(mesh);
+			this.interactableMeshes.push(mesh);
+		}
+
+		return {
+			id,
+			title,
+			dateLabel,
+			category,
+			position: pos,
+			rotY,
+			accent,
+			hasVideo,
+			item,
+			faceMeshes,
+			textureSet: null,
+			dist: 999
+		};
+	}
+
+	private createGroundPathRibbon(points: THREE.Vector3[]) {
+		if (points.length < 2) return;
+		const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.12);
+		const samples = curve.getPoints(points.length * 14);
+		const halfW = 0.13;
+		const positions: number[] = [];
+
+		for (let i = 0; i < samples.length - 1; i++) {
+			const a = samples[i];
+			const b = samples[i + 1];
+			const dx = b.x - a.x;
+			const dz = b.z - a.z;
+			const len = Math.hypot(dx, dz) || 1;
+			const nx = (-dz / len) * halfW;
+			const nz = (dx / len) * halfW;
+
+			positions.push(a.x - nx, 0.015, a.z - nz);
+			positions.push(a.x + nx, 0.015, a.z + nz);
+			positions.push(b.x - nx, 0.015, b.z - nz);
+
+			positions.push(a.x + nx, 0.015, a.z + nz);
+			positions.push(b.x + nx, 0.015, b.z + nz);
+			positions.push(b.x - nx, 0.015, b.z - nz);
+		}
+
+		const geo = new THREE.BufferGeometry();
+		geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+		const mat = new THREE.MeshBasicMaterial({
+			color: 0x00f0ff,
+			transparent: true,
+			opacity: 0.85,
+			side: THREE.DoubleSide
+		});
+		this.pathRibbonMat = mat;
+		const mesh = new THREE.Mesh(geo, mat);
+		this.worldGroup.add(mesh);
+		this.worldDisposables.push(geo, mat);
+	}
+
+	private createGroundSpurAndDate(
+		spinePoint: THREE.Vector3,
+		colPos: THREE.Vector3,
+		side: number,
+		dateLabel: string,
+		accent: string
+	) {
+		const spurLen = Math.abs(colPos.x - spinePoint.x);
+		const spurGeo = new THREE.PlaneGeometry(spurLen, 0.1);
+		const spurMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(accent), transparent: true, opacity: 0.72 });
+		const spur = new THREE.Mesh(spurGeo, spurMat);
+		spur.rotation.x = -Math.PI / 2;
+		spur.position.set((spinePoint.x + colPos.x) / 2, 0.014, colPos.z);
+		this.worldGroup.add(spur);
+		this.worldDisposables.push(spurGeo, spurMat);
+
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 128;
+		const ctx = canvas.getContext('2d')!;
+		ctx.fillStyle = 'rgba(0, 10, 18, 0.94)';
+		ctx.fillRect(6, 10, 500, 108);
+		ctx.strokeStyle = accent;
+		ctx.lineWidth = 4;
+		ctx.strokeRect(6, 10, 500, 108);
+
+		ctx.fillStyle = accent;
+		ctx.font = 'bold 38px ui-monospace, Menlo, monospace';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(dateLabel.toUpperCase(), 256, 64);
+
+		const tex = new THREE.CanvasTexture(canvas);
+		tex.generateMipmaps = false;
+		tex.minFilter = THREE.LinearFilter;
+		tex.colorSpace = THREE.SRGBColorSpace;
+
+		const geo = new THREE.PlaneGeometry(3.2, 0.78);
+		const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, polygonOffset: true, polygonOffsetFactor: -2 });
+		const plaque = new THREE.Mesh(geo, mat);
+		plaque.rotation.x = -Math.PI / 2;
+		plaque.position.set(colPos.x - side * 2.25, 0.055, colPos.z + 2.25);
+		this.worldGroup.add(plaque);
+		this.worldDisposables.push(tex, geo, mat);
+	}
+
+	private colorForItem(item: CvItem): string {
+		if (item.accentColor) return item.accentColor;
+		if (item.type === 'project') return '#ff9e00';
+		if (item.type === 'education') return '#b44cff';
+		return '#00f0ff';
+	}
+
+	private makeObstacle(pos: THREE.Vector3): BoxObstacle {
+		const half = PRISM_W / 2 + 0.35;
+		return {
+			minX: pos.x - half,
+			maxX: pos.x + half,
+			minZ: pos.z - half,
+			maxZ: pos.z + half,
+			topY: PRISM_H
+		};
+	}
+
+	private clearWorld() {
+		this.pathRibbonMat = null;
+		for (const col of this.columns) {
+			this.releaseColumnTextures(col);
+		}
+		this.columns = [];
+		this.interactableMeshes = [];
+		while (this.worldGroup.children.length > 0) {
+			this.worldGroup.remove(this.worldGroup.children[0]);
+		}
+		for (const d of this.worldDisposables) d.dispose();
+		this.worldDisposables = [];
+	}
+
+	private releaseColumnTextures(col: ColumnNode) {
+		if (!col.textureSet) return;
+		for (const mesh of col.faceMeshes) {
+			const mat = mesh.material;
+			mesh.material = this.placeholderFaceMat;
+			if (mat !== this.placeholderFaceMat && mat instanceof THREE.Material) {
+				mat.dispose();
+			}
+		}
+		col.textureSet.dispose();
+		col.textureSet = null;
+	}
+
+	private ensureColumnTextures(col: ColumnNode) {
+		if (col.textureSet || !this.storedProfile) return;
+		const [w, h] = this.faceTexResolution();
+		const texSet =
+			col.id === '__about__'
+				? createAboutFaceTextures(this.storedProfile, this.storedPdfs, this.storedLang, w, h)
+				: col.item
+					? createItemFaceTextures(col.item, col.accent, this.storedLang, w, h)
+					: null;
+		if (!texSet) return;
+
+		col.textureSet = texSet;
+		col.faceMeshes.forEach((mesh, idx) => {
+			mesh.material = new THREE.MeshBasicMaterial({ map: texSet.textures[idx] });
+		});
+	}
+
+	pickAtClientPoint(clientX: number, clientY: number) {
+		const rect = this.renderer.domElement.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return;
+		this.ndcVec.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+		this.raycaster.setFromCamera(this.ndcVec, this.camera);
+		const hits = this.raycaster.intersectObjects(this.interactableMeshes, false);
+		if (hits.length === 0) return;
+
+		const hit = hits[0];
+		if (hit.distance > 28) return;
+		const { itemId, face, hasVideo } = hit.object.userData as {
+			itemId: string;
+			face: string;
+			hasVideo: boolean;
+		};
+		const uvY = hit.uv ? hit.uv.y : 0.5;
+		const isVideoHotspot = face === 'left' && hasVideo && uvY > 0.3 && uvY < 0.85;
+		this.callbacks.onOpenFullscreen(itemId, { autoVideo: isVideoHotspot, fromFps: false });
+	}
+
+	private raycastCenter(): AimTarget | null {
+		this.raycaster.setFromCamera(this.centerNdc, this.camera);
+		const hits = this.raycaster.intersectObjects(this.interactableMeshes, false);
+		if (hits.length === 0 || hits[0].distance > 14) return null;
+		const hit = hits[0];
+		const { itemId, title, face, hasVideo } = hit.object.userData as {
+			itemId: string;
+			title: string;
+			face: string;
+			hasVideo: boolean;
+		};
+		const uvY = hit.uv ? hit.uv.y : 0.5;
+		const isVideo = face === 'left' && hasVideo && uvY > 0.3 && uvY < 0.85;
+		return { itemId, title, isVideo, face };
+	}
+
+	triggerCrosshairClick() {
+		const target = this.raycastCenter();
+		if (!target) return;
+		this.controls.exitPointerLock();
+		this.callbacks.onOpenFullscreen(target.itemId, { autoVideo: target.isVideo, fromFps: true });
+	}
+
+	jumpToItem(itemId: string) {
+		const target = this.columns.find((c) => c.id === itemId);
+		if (!target) return;
+		const sideSign = target.position.x >= 0 ? 1 : -1;
+		const destX = target.id === '__about__' ? 0 : target.position.x - sideSign * 2.1;
+		const destZ = target.position.z + 5.6;
+		const destYaw = target.id === '__about__' ? 0 : Math.atan2(destX - target.position.x, destZ - target.position.z);
+
+		this.cameraAnim = {
+			startTime: performance.now(),
+			duration: 500,
+			fromPos: this.camera.position.clone(),
+			toPos: new THREE.Vector3(destX, 1.75, destZ),
+			fromYaw: this.controls.getYaw(),
+			toYaw: destYaw,
+			fromPitch: this.controls.getPitch(),
+			toPitch: -0.02
+		};
+	}
+
+	animateToTopDown(durationMs = 500): Promise<void> {
+		return new Promise((resolve) => {
+			this.cameraAnim = {
+				startTime: performance.now(),
+				duration: durationMs,
+				fromPos: this.camera.position.clone(),
+				toPos: new THREE.Vector3(0, 26, this.camera.position.z - 8),
+				fromYaw: this.controls.getYaw(),
+				toYaw: 0,
+				fromPitch: this.controls.getPitch(),
+				toPitch: -1.18,
+				onDone: resolve
+			};
+		});
+	}
+
+	animateFromTopDown(durationMs = 560): Promise<void> {
+		this.controls.setPose(0, 26, -12, 0, -1.18);
+		return new Promise((resolve) => {
+			this.cameraAnim = {
+				startTime: performance.now(),
+				duration: durationMs,
+				fromPos: this.camera.position.clone(),
+				toPos: new THREE.Vector3(0, 1.75, 7.6),
+				fromYaw: 0,
+				toYaw: 0,
+				fromPitch: -1.18,
+				toPitch: -0.03,
+				onDone: resolve
+			};
+		});
+	}
+
+	getControls(): ControlsManager {
+		return this.controls;
+	}
+
+	private onVisibilityChange = () => {
+		this.pausedHidden = document.hidden;
+		if (this.pausedHidden) {
+			cancelAnimationFrame(this.rafId);
+			this.rafId = 0;
+		} else if (!this.rafId) {
+			this.clock.getDelta();
+			this.startLoop();
+		}
+	};
+
+	private handleResize() {
+		const w = this.container.clientWidth || window.innerWidth;
+		const h = this.container.clientHeight || window.innerHeight;
+		if (w <= 0 || h <= 0) return;
+		this.camera.aspect = w / h;
+		this.camera.updateProjectionMatrix();
+		this.renderer.setSize(w, h);
+	}
+
+	private startLoop() {
+		const tick = () => {
+			this.rafId = requestAnimationFrame(tick);
+			const dt = this.clock.getDelta();
+			this.frameCounter++;
+
+			// Zero-G world float effect
+			if (this.gravityMode === 'zero') {
+				this.elapsedZeroG += dt;
+				this.worldGroup.position.y = Math.sin(this.elapsedZeroG * 1.4) * 0.45 + 0.55;
+			} else if (this.worldGroup.position.y > 0.005) {
+				this.worldGroup.position.y *= Math.max(0, 1 - dt * 8);
+			} else {
+				this.worldGroup.position.y = 0;
+			}
+
+			if (this.cameraAnim) {
+				const elapsed = performance.now() - this.cameraAnim.startTime;
+				const rawT = Math.min(1, elapsed / this.cameraAnim.duration);
+				const ease = 1 - Math.pow(1 - rawT, 3);
+				this.camera.position.lerpVectors(this.cameraAnim.fromPos, this.cameraAnim.toPos, ease);
+				const yaw = THREE.MathUtils.lerp(this.cameraAnim.fromYaw, this.cameraAnim.toYaw, ease);
+				const pitch = THREE.MathUtils.lerp(this.cameraAnim.fromPitch, this.cameraAnim.toPitch, ease);
+				this.controls.setPose(this.camera.position.x, this.camera.position.y, this.camera.position.z, yaw, pitch);
+				if (rawT >= 1) {
+					const done = this.cameraAnim.onDone;
+					this.cameraAnim = null;
+					done?.();
+				}
+			} else {
+				this.controls.update(dt);
+			}
+
+			this.updateProximityPoolAndLights();
+
+			if (this.controls.isPointerLocked() && this.frameCounter % 4 === 0 && !this.callbacks.isModalOpen()) {
+				const aim = this.raycastCenter();
+				const aimKey = aim ? `${aim.itemId}:${aim.isVideo ? 'v' : 'r'}` : '';
+				if (aimKey !== this.currentAimKey) {
+					this.currentAimKey = aimKey;
+					this.callbacks.onAimChange(aim);
+				}
+			}
+
+			this.renderer.render(this.scene, this.camera);
+			this.updateTelemetryAndDrs(dt);
+		};
+		tick();
+	}
+
+	private updateProximityPoolAndLights() {
+		if (this.columns.length === 0) return;
+		const px = this.camera.position.x;
+		const pz = this.camera.position.z;
+
+		for (let i = 0; i < this.columns.length; i++) {
+			const c = this.columns[i];
+			c.dist = Math.hypot(c.position.x - px, c.position.z - pz);
+		}
+		this.columns.sort((a, b) => a.dist - b.dist);
+
+		const maxLights = this.qualityMode === 'low' ? 2 : this.qualityMode === 'medium' ? 3 : 4;
+		for (let i = 0; i < this.pointLights.length; i++) {
+			const c = this.columns[i];
+			if (c && i < maxLights) {
+				this.pointLights[i].position.set(c.position.x, 3.3, c.position.z);
+				this.pointLights[i].color.set(c.accent);
+				this.pointLights[i].intensity = 20;
+			} else {
+				this.pointLights[i].intensity = 0;
+			}
+		}
+
+		let builtThisFrame = false;
+		for (let i = 0; i < this.columns.length; i++) {
+			const col = this.columns[i];
+			if (i < MAX_ACTIVE_TEX_COLS) {
+				if (!col.textureSet && !builtThisFrame) {
+					this.ensureColumnTextures(col);
+					builtThisFrame = true;
+				}
+			} else if (col.dist > 46 && col.textureSet) {
+				this.releaseColumnTextures(col);
+			}
+		}
+
+		const nearest = this.columns[0];
+		const nextNearest = nearest && nearest.dist < 7.2 ? nearest.id : null;
+		if (nextNearest !== this.currentNearest) {
+			this.currentNearest = nextNearest;
+			this.callbacks.onNearestChange(nextNearest);
+		}
+	}
+
+	private updateTelemetryAndDrs(dt: number) {
+		const ms = dt * 1000;
+		this.fpsAccumulator += dt;
+		this.fpsFrames++;
+
+		if (this.qualityMode === 'auto') {
+			this.frameTimes.push(ms);
+			if (this.frameTimes.length >= 30) {
+				let sum = 0;
+				for (let i = 0; i < this.frameTimes.length; i++) sum += this.frameTimes[i];
+				const avgMs = sum / this.frameTimes.length;
+				this.frameTimes.length = 0;
+
+				const maxDpr = this.targetDprForQuality('auto');
+				if (avgMs > 25 && this.currentDpr > 0.72) {
+					this.currentDpr = Math.max(0.7, Number((this.currentDpr - 0.15).toFixed(2)));
+					this.renderer.setPixelRatio(this.currentDpr);
+				} else if (avgMs < 13 && this.currentDpr < maxDpr) {
+					this.currentDpr = Math.min(maxDpr, Number((this.currentDpr + 0.1).toFixed(2)));
+					this.renderer.setPixelRatio(this.currentDpr);
+				}
+			}
+		}
+
+		const now = performance.now();
+		if (now - this.lastTelemetryTime >= 500 && this.fpsAccumulator > 0) {
+			const fps = Math.round(this.fpsFrames / this.fpsAccumulator);
+			this.callbacks.onTelemetry?.({
+				fps,
+				frameMs: Number(((this.fpsAccumulator / this.fpsFrames) * 1000).toFixed(1)),
+				dpr: this.currentDpr,
+				drawCalls: this.renderer.info.render.calls,
+				textures: this.renderer.info.memory.textures,
+				rendererInfo: this.rendererLabel
+			});
+			this.lastTelemetryTime = now;
+			this.fpsAccumulator = 0;
+			this.fpsFrames = 0;
+		}
+	}
+
+	dispose() {
+		cancelAnimationFrame(this.rafId);
+		document.removeEventListener('visibilitychange', this.onVisibilityChange);
+		this.resizeObserver.disconnect();
+		this.controls.dispose();
+		this.clearWorld();
+		this.sharedFaceGeo.dispose();
+		this.placeholderFaceMat.dispose();
+		for (const d of this.disposables) d.dispose();
+		this.renderer.dispose();
+		this.renderer.domElement.remove();
+	}
+}

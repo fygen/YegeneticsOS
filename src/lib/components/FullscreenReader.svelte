@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { X, ChevronLeft, ChevronRight, ExternalLink, Calendar, MapPin, Building2 } from 'lucide-svelte';
+	import { X, ChevronLeft, ChevronRight, ExternalLink, Calendar, MapPin, Building2, FileDown } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { handleEmbeddedYouTubeAction, renderMarkdown, withBase } from '$lib/utils/markdown';
 	import YouTubePlayer from './YouTubePlayer.svelte';
 
 	const items = $derived(appState.allItems);
+	const profile = $derived(appState.localeBundle.profile);
+	const isAbout = $derived(appState.readerItemId === '__about__');
 	const currentItem = $derived(appState.getItemById(appState.readerItemId));
 	const currentIndex = $derived(currentItem ? items.findIndex((i) => i.id === currentItem.id) : -1);
 
@@ -15,6 +17,7 @@
 		if (currentIndex < 0 || items.length === 0) return;
 		const nextIdx = (currentIndex + delta + items.length) % items.length;
 		appState.readerItemId = items[nextIdx].id;
+		appState.readerAutoVideo = false;
 	}
 
 	function handleBodyClick(e: MouseEvent) {
@@ -22,7 +25,7 @@
 		const target = e.target as HTMLElement | null;
 		if (target && target.tagName === 'IMG') {
 			const img = target as HTMLImageElement;
-			if (!img.classList.contains('tron-yt-thumb')) {
+			if (!img.classList.contains('yg-yt-thumb')) {
 				zoomedImage = img.src;
 			}
 		}
@@ -34,20 +37,31 @@
 			return;
 		}
 		const onKey = (e: KeyboardEvent) => {
+			const activeTag = document.activeElement?.tagName;
+			if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+
 			if (e.key === 'Escape') {
 				if (zoomedImage) {
 					zoomedImage = null;
 				} else {
-					appState.closeReader();
+					appState.closeReader(false);
 				}
-			} else if (e.key === 'ArrowLeft') {
+			} else if (e.code === 'KeyE' || e.key.toLowerCase() === 'e') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (zoomedImage) {
+					zoomedImage = null;
+				} else {
+					appState.closeReader(true);
+				}
+			} else if (!isAbout && e.key === 'ArrowLeft') {
 				navigate(-1);
-			} else if (e.key === 'ArrowRight') {
+			} else if (!isAbout && e.key === 'ArrowRight') {
 				navigate(1);
 			}
 		};
-		window.addEventListener('keydown', onKey);
-		return () => window.removeEventListener('keydown', onKey);
+		window.addEventListener('keydown', onKey, true);
+		return () => window.removeEventListener('keydown', onKey, true);
 	});
 
 	function accentFor(type: string, custom?: string): string {
@@ -58,7 +72,78 @@
 	}
 </script>
 
-{#if currentItem}
+{#if isAbout}
+	<div
+		class="reader-backdrop"
+		role="dialog"
+		aria-modal="true"
+		aria-label={profile.name}
+		tabindex="-1"
+		onclick={(e) => {
+			if (e.target === e.currentTarget) appState.closeReader(false);
+		}}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') appState.closeReader(false);
+		}}
+	>
+		<article class="reader-modal" style="--accent: #e0fbff">
+			<header class="reader-head">
+				<div class="meta-top">
+					<span class="cat-badge">{t('hud.aboutMonolith', appState.lang)}</span>
+					<span class="meta-chip"><MapPin size={13} /> {profile.location}</span>
+				</div>
+				<div class="title-row">
+					<h2>{profile.name} — {t('reader.aboutTitle', appState.lang)}</h2>
+					<button type="button" class="close-btn" onclick={() => appState.closeReader(false)}>
+						<X size={16} />
+						<span>{t('reader.close', appState.lang)}</span>
+					</button>
+				</div>
+			</header>
+
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div class="reader-scroll" onclick={handleBodyClick}>
+				<div class="about-hero">
+					{#if profile.photo}
+						<img class="about-avatar" src={withBase(profile.photo)} alt={profile.name} />
+					{/if}
+					<div>
+						<p class="lead-summary">{profile.summary}</p>
+					</div>
+				</div>
+
+				<section class="yg-md md-section">
+					{@html renderMarkdown(profile.about_markdown)}
+				</section>
+
+				<section>
+					<h3>{t('timeline2d.skillsTitle', appState.lang)}</h3>
+					<div class="about-skills">
+						{#each profile.skills as sk}
+							<div class="about-skill-card">
+								<strong>{sk.label}</strong>
+								<span>{sk.details}</span>
+							</div>
+						{/each}
+					</div>
+				</section>
+
+				<section>
+					<h3>{t('timeline2d.atsTitle', appState.lang)}</h3>
+					<div class="links-wrap">
+						{#each appState.pdfsForCurrentLang as pdf}
+							<a href={withBase(pdf.url)} target="_blank" rel="noopener noreferrer" class="ext-link">
+								<FileDown size={14} />
+								<span>{pdf.label} (.pdf)</span>
+							</a>
+						{/each}
+					</div>
+				</section>
+			</div>
+		</article>
+	</div>
+{:else if currentItem}
 	{@const accent = accentFor(currentItem.type, currentItem.accentColor)}
 	<div
 		class="reader-backdrop"
@@ -67,10 +152,10 @@
 		aria-label={currentItem.title}
 		tabindex="-1"
 		onclick={(e) => {
-			if (e.target === e.currentTarget) appState.closeReader();
+			if (e.target === e.currentTarget) appState.closeReader(false);
 		}}
 		onkeydown={(e) => {
-			if (e.key === 'Escape') appState.closeReader();
+			if (e.key === 'Escape') appState.closeReader(false);
 		}}
 	>
 		<article class="reader-modal" style={`--accent: ${accent}`}>
@@ -87,7 +172,7 @@
 				</div>
 				<div class="title-row">
 					<h2>{currentItem.title}</h2>
-					<button type="button" class="close-btn" onclick={() => appState.closeReader()}>
+					<button type="button" class="close-btn" onclick={() => appState.closeReader(false)}>
 						<X size={16} />
 						<span>{t('reader.close', appState.lang)}</span>
 					</button>
@@ -105,14 +190,18 @@
 					<section class="media-section">
 						<h3>{t('reader.videos', appState.lang)}</h3>
 						<div class="video-grid">
-							{#each currentItem.videos as vid}
-								<YouTubePlayer videoId={vid.id} title={vid.title} />
+							{#each currentItem.videos as vid, vIdx}
+								<YouTubePlayer
+									videoId={vid.id}
+									title={vid.title}
+									autoStart={appState.readerAutoVideo && vIdx === 0}
+								/>
 							{/each}
 						</div>
 					</section>
 				{/if}
 
-				<section class="tron-md md-section">
+				<section class="yg-md md-section">
 					{@html renderMarkdown(currentItem.markdown)}
 				</section>
 
@@ -170,7 +259,7 @@
 		position: fixed;
 		inset: 0;
 		z-index: 850;
-		background: rgba(0, 0, 0, 0.86);
+		background: rgba(0, 0, 0, 0.88);
 		backdrop-filter: blur(8px);
 		display: flex;
 		align-items: center;
@@ -180,7 +269,7 @@
 
 	.reader-modal {
 		width: min(920px, 100%);
-		height: min(90vh, 920px);
+		height: min(90dvh, 920px);
 		display: flex;
 		flex-direction: column;
 		background: rgba(2, 9, 16, 0.98);
@@ -261,6 +350,44 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
+	}
+
+	.about-hero {
+		display: flex;
+		gap: 16px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.about-avatar {
+		width: 108px;
+		height: 108px;
+		object-fit: cover;
+		border-radius: 12px;
+		border: 2px solid var(--neon-cyan);
+	}
+
+	.about-skills {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+		gap: 10px;
+	}
+
+	.about-skill-card {
+		background: rgba(0, 16, 28, 0.75);
+		border: 1px solid rgba(0, 240, 255, 0.25);
+		border-radius: 8px;
+		padding: 10px;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		font-size: 0.84rem;
+	}
+
+	.about-skill-card strong {
+		color: var(--neon-cyan);
+		font-family: var(--font-mono);
+		font-size: 0.78rem;
 	}
 
 	.lead-summary {

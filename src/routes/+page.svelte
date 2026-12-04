@@ -1,15 +1,18 @@
 <script lang="ts">
-	import { appState } from '$lib/stores/appState.svelte';
-	import type { TronWorld } from '$lib/three/TronWorld';
+	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
+	import type { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
 	import ModePortal from '$lib/components/ModePortal.svelte';
 	import TopNavbar from '$lib/components/TopNavbar.svelte';
-	import TronScene from '$lib/components/TronScene.svelte';
+	import YegeneticsScene from '$lib/components/YegeneticsScene.svelte';
 	import Timeline2D from '$lib/components/Timeline2D.svelte';
 	import FullscreenReader from '$lib/components/FullscreenReader.svelte';
 	import HelpModal from '$lib/components/HelpModal.svelte';
 	import ModeTransition from '$lib/components/ModeTransition.svelte';
+	import DebugOverlay from '$lib/components/DebugOverlay.svelte';
+	import TerminalOverlay from '$lib/components/TerminalOverlay.svelte';
+	import PwaManager from '$lib/components/PwaManager.svelte';
 
-	let worldRef: TronWorld | null = null;
+	let worldRef: YegeneticsWorld | null = null;
 	let entering2dFrom3d = $state(false);
 	let entering3dFrom2d = $state(false);
 	let exiting2dTo3d = $state(false);
@@ -39,14 +42,14 @@
 		if (appState.mode === '3d' && target === '2d') {
 			appState.transition = 'to-2d';
 			if (worldRef) {
-				await worldRef.animateToTopDown(520);
+				await worldRef.animateToTopDown(500);
 			}
 			entering2dFrom3d = true;
 			entering3dFrom2d = false;
 			appState.mode = '2d';
 			setTimeout(() => {
 				appState.transition = 'idle';
-			}, 450);
+			}, 420);
 			return;
 		}
 
@@ -54,18 +57,17 @@
 		if (appState.mode === '2d' && target === '3d') {
 			appState.transition = 'to-3d';
 			exiting2dTo3d = true;
-			await new Promise((r) => setTimeout(r, 420));
+			await new Promise((r) => setTimeout(r, 400));
 			exiting2dTo3d = false;
 			entering2dFrom3d = false;
 			entering3dFrom2d = true;
 			appState.mode = '3d';
 			setTimeout(() => {
 				appState.transition = 'idle';
-			}, 550);
+			}, 520);
 			return;
 		}
 
-		// Portal -> 3D / 2D
 		entering2dFrom3d = false;
 		entering3dFrom2d = target === '3d';
 		appState.mode = target;
@@ -78,7 +80,7 @@
 	<TopNavbar onSwitchMode={switchMode} />
 
 	{#if appState.mode === '3d'}
-		<TronScene
+		<YegeneticsScene
 			animateEntrance={entering3dFrom2d}
 			onReady={(w) => {
 				worldRef = w;
@@ -89,6 +91,37 @@
 	{/if}
 {/if}
 
+{#if appState.toastMessage}
+	<div class="yg-toast" role="status">{appState.toastMessage}</div>
+{/if}
+
 <ModeTransition />
 <FullscreenReader />
 <HelpModal />
+<TerminalOverlay
+	onTeleport={(q) => worldRef?.teleportToQuery(q) ?? null}
+	onThemeChange={(preset) => worldRef?.setThemeColor(THEME_HEX[preset])}
+	onGravityChange={(mode) => worldRef?.setGravityMode(mode)}
+/>
+<PwaManager />
+<DebugOverlay />
+
+<style>
+	.yg-toast {
+		position: fixed;
+		left: 50%;
+		top: 66px;
+		transform: translateX(-50%);
+		z-index: 960;
+		padding: 9px 16px;
+		border-radius: 999px;
+		background: rgba(4, 14, 24, 0.96);
+		border: 1.5px solid var(--neon-amber);
+		color: #ffe0a3;
+		font-family: var(--font-mono);
+		font-size: 0.78rem;
+		max-width: 92vw;
+		text-align: center;
+		box-shadow: 0 0 22px rgba(255, 158, 0, 0.35);
+	}
+</style>

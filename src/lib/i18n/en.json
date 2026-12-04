@@ -1,21 +1,33 @@
 {
-  "brand": "YEGENETICS // CV-2027",
+  "brand": "YEGENETICS OS // CV-2027",
   "nav": {
     "to2d": "2D Circuit",
-    "to3d": "3D Grid",
+    "to3d": "3D Space",
     "portal": "Portal",
     "atsPdf": "ATS CV PDF",
     "help": "? Help",
+    "terminal": "Terminal",
+    "sfxOn": "SFX: ON",
+    "sfxOff": "SFX: OFF",
+    "musicOn": "Ambient: ON",
+    "musicOff": "Ambient: OFF",
     "fpsOn": "FPS Lock: ON",
     "fpsOff": "FPS Lock: OFF"
   },
+  "quality": {
+    "label": "Quality",
+    "auto": "Auto",
+    "low": "Low",
+    "medium": "Med",
+    "high": "High"
+  },
   "portal": {
-    "subtitle": "INTERACTIVE TRON PORTFOLIO & ATS CV COMPILER",
+    "subtitle": "YEGENETICS OS // INTERACTIVE 3D PORTFOLIO & ATS CV COMPILER",
     "chooseMode": "Select Visualization Interface",
-    "enter3dTitle": "3D TRON GRID",
-    "enter3dDesc": "Walk along the pitch-black neon timeline corridor. Inspect 4-sided HTML monoliths, live YouTube demos, and ground date circuit lines.",
-    "enter3dBadge": "WEBGL + CSS3D // DESKTOP & TOUCH",
-    "enter2dTitle": "2D TRON CIRCUIT",
+    "enter3dTitle": "YEGENETICS 3D",
+    "enter3dDesc": "Walk, sprint, crouch-slide, and double-jump across 4-sided monoliths along the pitch-black neon timeline corridor.",
+    "enter3dBadge": "PURE WEBGL // DESKTOP & MOBILE",
+    "enter2dTitle": "2D NEON CIRCUIT",
     "enter2dDesc": "Clean, high-contrast chronological circuit timeline sorted newest to oldest. Ideal for rapid scanning or devices without 3D acceleration.",
     "enter2dBadge": "FAST // ACCESSIBLE // RESPONSIVE",
     "webglMissing": "WebGL is unavailable on this device — 2D Circuit mode is recommended.",
@@ -23,16 +35,23 @@
   },
   "hud": {
     "pressE": "Press [E] or tap to open Fullscreen",
+    "aimOpen": "Click / [E] Open",
+    "aimVideo": "Click / [E] Play Video",
     "aboutMonolith": "ABOUT / PROFILE",
     "jumpTo": "Timeline Jump",
     "jump": "JUMP",
+    "crouch": "CROUCH",
+    "sprint": "SPRINT",
     "interact": "OPEN",
-    "dragLook": "Drag to look · Click faces directly",
-    "fpsHint": "Pointer locked · Press ESC to release cursor",
+    "landscape": "Landscape",
+    "rotateHint": "Rotate your phone horizontally for the widest landscape view.",
+    "webglFallback": "WebGL failed to initialize — switched safely to 2D Circuit mode.",
+    "dragLook": "Drag to look · Click any wall directly",
+    "fpsHint": "FPS Mode · Click crosshair target or [E] · ESC exits FPS",
     "exitFps": "Exit FPS",
     "enterFps": "FPS Lock [F]",
-    "morphTo2d": "TRANSITIONING TO 2D CIRCUIT...",
-    "morphTo3d": "MATERIALIZING 3D TRON GRID..."
+    "morphTo2d": "TRANSITIONING TO 2D NEON CIRCUIT...",
+    "morphTo3d": "INITIALIZING YEGENETICS 3D..."
   },
   "categories": {
     "all": "All",
@@ -52,13 +71,14 @@
     "details": "Details & Notes"
   },
   "reader": {
-    "close": "Close [ESC]",
+    "close": "Close [E / ESC]",
     "prev": "Previous",
     "next": "Next",
     "videos": "Live Video Demos",
     "gallery": "Visual Gallery",
     "links": "External Links",
-    "tech": "Technologies"
+    "tech": "Technologies",
+    "aboutTitle": "Profile & Technical Overview"
   },
   "youtube": {
     "play": "Play",
@@ -70,22 +90,42 @@
     "title": "Navigation & Controls Guide",
     "desktopTitle": "Desktop Controls",
     "desktopWalk": "Walk forward / backward / strafe (case-insensitive)",
-    "desktopJump": "Jump",
-    "desktopInteract": "Open nearest block in Fullscreen Reader (case-insensitive)",
-    "desktopLook": "Drag mouse anywhere to look around while keeping 3D wall buttons & YouTube clickable. Press F (or click FPS Lock) for mouse-look mode.",
-    "desktopWall": "Click the [Fullscreen] button on any prism wall, scroll Markdown inside walls, or play/fullscreen YouTube directly.",
+    "desktopSprint": "Hold Shift (or double-tap W) to Sprint",
+    "desktopCrouch": "Hold C or Ctrl to Crouch (press while Sprinting to Slide!)",
+    "desktopDoubleJump": "Jump · Press Space twice in mid-air to Double-Jump onto block roofs!",
+    "desktopInteract": "Open or close Fullscreen Reader (returns to FPS lock if you came from FPS!)",
+    "desktopTerminal": "Open the live 3D System Terminal (theme, gravity, teleport, CV)",
+    "desktopCrosshair": "In FPS mode ([F]), aim the center dot at any prism wall or video and Left-Click to open it.",
     "mobileTitle": "Mobile (Android & iOS) Controls",
-    "mobileJoy": "Virtual Joystick (bottom-left): Walk in any direction along the neon route.",
-    "mobileLook": "Touch & Drag (right half): Look around the 3D arena.",
-    "mobileButtons": "JUMP & OPEN buttons (bottom-right): Jump or open nearby monolith in Fullscreen.",
-    "mobileVideo": "Tap any YouTube card directly to start/pause playback or enter fullscreen.",
+    "mobileJoy": "Virtual Joystick (bottom-left): Walk smoothly; push to the outer rim to Sprint.",
+    "mobileLook": "Touch & Drag anywhere on screen: Smoothly look around. Tap any 3D block face to open it.",
+    "mobileButtons": "Multi-touch JUMP (×2 to climb roofs!), CROUCH, SPRINT, OPEN & Landscape buttons work simultaneously while running!",
+    "mobileVideo": "Tap any YouTube wall or card to launch playable video with Play/Pause and Fullscreen controls.",
     "gotIt": "Got It"
+  },
+  "terminal": {
+    "title": "Yegenetics OS // Live 3D Terminal",
+    "placeholder": "Type a command (try: help, theme amber, gravity low, tp vertibird)...",
+    "welcome": "Yegenetics OS v2.0 Shell ready. Type 'help' for available commands.",
+    "hint": "Quick commands:"
+  },
+  "pwa": {
+    "install": "Install App (Offline PWA)",
+    "installShort": "Install",
+    "installDesc": "Install Yegenetics OS on your phone or desktop for instant offline access (including all 6 ATS PDFs).",
+    "iosTitle": "Install on iPhone / iPad",
+    "iosStep1": "1. Tap the Share button at the bottom/top of Safari.",
+    "iosStep2": "2. Scroll down and tap 'Add to Home Screen'.",
+    "iosStep3": "3. Tap 'Add' — Yegenetics OS launches fullscreen offline like a native app!",
+    "updateReady": "A new version of Yegenetics OS is ready.",
+    "reload": "Reload Now"
   },
   "faces": {
     "front": "OVERVIEW",
-    "right": "DETAILS (SCROLL)",
+    "right": "DETAILS",
     "left": "MEDIA & VIDEO",
     "back": "STACK & LINKS",
-    "fullscreen": "Fullscreen"
+    "fullscreen": "Fullscreen",
+    "playVideo": "PLAY VIDEO"
   }
 }

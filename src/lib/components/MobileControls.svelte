@@ -1,26 +1,59 @@
 <script lang="ts">
-	import { ArrowUp, Maximize2 } from 'lucide-svelte';
+	import { ArrowUp, ArrowDown, Maximize2, Zap, Smartphone } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 
 	interface Props {
 		onJoystick: (x: number, y: number) => void;
 		onLookDelta: (dx: number, dy: number) => void;
+		onTap: (clientX: number, clientY: number) => void;
 		onJump: () => void;
+		onSprintToggle: (active: boolean) => void;
+		onCrouchToggle: (active: boolean) => void;
 		onInteract: () => void;
+		onLandscape: () => void;
 		hasNearest: boolean;
 	}
 
-	let { onJoystick, onLookDelta, onJump, onInteract, hasNearest }: Props = $props();
+	let {
+		onJoystick,
+		onLookDelta,
+		onTap,
+		onJump,
+		onSprintToggle,
+		onCrouchToggle,
+		onInteract,
+		onLandscape,
+		hasNearest
+	}: Props = $props();
 
 	let joyTouchId = $state<number | null>(null);
 	let joyCenter = { x: 0, y: 0 };
 	let knobX = $state(0);
 	let knobY = $state(0);
+	let joyOuterSprint = $state(false);
+	let sprintOn = $state(false);
+	let crouchOn = $state(false);
 	const maxRadius = 42;
 
 	let lookTouchId = $state<number | null>(null);
+	let lookStart = { x: 0, y: 0, time: 0 };
 	let lastLook = { x: 0, y: 0 };
+	let lookMoved = 0;
+
+	let lastTouchActionTime = 0;
+
+	function handleMultiTouchAction(e: TouchEvent, action: () => void) {
+		e.stopPropagation();
+		e.preventDefault();
+		lastTouchActionTime = performance.now();
+		action();
+	}
+
+	function handleClickFallback(action: () => void) {
+		if (performance.now() - lastTouchActionTime < 420) return;
+		action();
+	}
 
 	function onJoyStart(e: TouchEvent) {
 		if (joyTouchId !== null) return;
@@ -53,6 +86,7 @@
 				joyTouchId = null;
 				knobX = 0;
 				knobY = 0;
+				joyOuterSprint = false;
 				onJoystick(0, 0);
 				break;
 			}
@@ -69,7 +103,7 @@
 		}
 		knobX = dx;
 		knobY = dy;
-		// Screen Y up is negative dy, which maps to forward (+Y joystick vector)
+		joyOuterSprint = dist / maxRadius > 0.86;
 		onJoystick(dx / maxRadius, -dy / maxRadius);
 	}
 
@@ -78,7 +112,9 @@
 		const touch = e.changedTouches[0];
 		if (!touch) return;
 		lookTouchId = touch.identifier;
+		lookStart = { x: touch.clientX, y: touch.clientY, time: performance.now() };
 		lastLook = { x: touch.clientX, y: touch.clientY };
+		lookMoved = 0;
 	}
 
 	function onLookMove(e: TouchEvent) {
@@ -87,8 +123,9 @@
 			if (touch.identifier === lookTouchId) {
 				const dx = touch.clientX - lastLook.x;
 				const dy = touch.clientY - lastLook.y;
+				lookMoved += Math.hypot(dx, dy);
 				lastLook = { x: touch.clientX, y: touch.clientY };
-				onLookDelta(dx * 1.4, dy * 1.4);
+				onLookDelta(dx * 1.45, dy * 1.45);
 				break;
 			}
 		}
@@ -97,14 +134,36 @@
 	function onLookEnd(e: TouchEvent) {
 		for (const touch of Array.from(e.changedTouches)) {
 			if (touch.identifier === lookTouchId) {
+				const elapsed = performance.now() - lookStart.time;
+				if (lookMoved < 10 && elapsed < 280) {
+					onTap(touch.clientX, touch.clientY);
+				}
 				lookTouchId = null;
 				break;
 			}
 		}
 	}
+
+	function toggleSprint() {
+		sprintOn = !sprintOn;
+		if (sprintOn && crouchOn) {
+			crouchOn = false;
+			onCrouchToggle(false);
+		}
+		onSprintToggle(sprintOn);
+	}
+
+	function toggleCrouch() {
+		crouchOn = !crouchOn;
+		if (crouchOn && sprintOn) {
+			sprintOn = false;
+			onSprintToggle(false);
+		}
+		onCrouchToggle(crouchOn);
+	}
 </script>
 
-<!-- Right-side invisible touch-look pad (leaves center/left interactive for direct video/wall taps) -->
+<!-- Full-screen transparent touch-look + tap-to-raycast layer -->
 <div
 	class="look-pad"
 	role="application"
@@ -115,9 +174,10 @@
 	ontouchcancel={onLookEnd}
 ></div>
 
-<!-- Left virtual analog joystick -->
+<!-- Left virtual analog joystick with outer sprint ring -->
 <div
 	class="joy-base"
+	class:sprinting={joyOuterSprint || sprintOn}
 	ontouchstart={onJoyStart}
 	ontouchmove={onJoyMove}
 	ontouchend={onJoyEnd}
@@ -128,16 +188,59 @@
 	<div class="joy-knob" style={`transform: translate(${knobX}px, ${knobY}px)`}></div>
 </div>
 
-<!-- Right action buttons: Jump + Open Fullscreen -->
+<!-- Right multi-touch action pad (ontouchstart guarantees instant trigger while running with left thumb!) -->
 <div class="action-cluster">
+	<button
+		type="button"
+		class="touch-act land"
+		ontouchstart={(e) => handleMultiTouchAction(e, onLandscape)}
+		onclick={() => handleClickFallback(onLandscape)}
+	>
+		<Smartphone size={15} />
+		<span>{t('hud.landscape', appState.lang)}</span>
+	</button>
+
 	{#if hasNearest}
-		<button type="button" class="touch-act interact" onclick={onInteract}>
-			<Maximize2 size={18} />
+		<button
+			type="button"
+			class="touch-act interact"
+			ontouchstart={(e) => handleMultiTouchAction(e, onInteract)}
+			onclick={() => handleClickFallback(onInteract)}
+		>
+			<Maximize2 size={16} />
 			<span>{t('hud.interact', appState.lang)}</span>
 		</button>
 	{/if}
-	<button type="button" class="touch-act jump" onclick={onJump}>
-		<ArrowUp size={20} />
+
+	<button
+		type="button"
+		class="touch-act"
+		class:sprint-active={sprintOn}
+		ontouchstart={(e) => handleMultiTouchAction(e, toggleSprint)}
+		onclick={() => handleClickFallback(toggleSprint)}
+	>
+		<Zap size={16} />
+		<span>{t('hud.sprint', appState.lang)}</span>
+	</button>
+
+	<button
+		type="button"
+		class="touch-act"
+		class:crouch-active={crouchOn}
+		ontouchstart={(e) => handleMultiTouchAction(e, toggleCrouch)}
+		onclick={() => handleClickFallback(toggleCrouch)}
+	>
+		<ArrowDown size={16} />
+		<span>{t('hud.crouch', appState.lang)}</span>
+	</button>
+
+	<button
+		type="button"
+		class="touch-act jump"
+		ontouchstart={(e) => handleMultiTouchAction(e, onJump)}
+		onclick={() => handleClickFallback(onJump)}
+	>
+		<ArrowUp size={18} />
 		<span>{t('hud.jump', appState.lang)}</span>
 	</button>
 </div>
@@ -145,18 +248,16 @@
 <style>
 	.look-pad {
 		position: fixed;
-		right: 0;
-		top: 60px;
-		bottom: 130px;
-		width: 34vw;
+		inset: 0;
+		top: 56px;
 		z-index: 410;
 		touch-action: none;
 	}
 
 	.joy-base {
 		position: fixed;
-		left: 20px;
-		bottom: max(22px, env(safe-area-inset-bottom));
+		left: max(18px, env(safe-area-inset-left));
+		bottom: max(20px, env(safe-area-inset-bottom));
 		width: 112px;
 		height: 112px;
 		border-radius: 50%;
@@ -170,6 +271,11 @@
 		touch-action: none;
 	}
 
+	.joy-base.sprinting {
+		border-color: var(--neon-amber);
+		box-shadow: 0 0 26px rgba(255, 158, 0, 0.45);
+	}
+
 	.joy-knob {
 		width: 46px;
 		height: 46px;
@@ -180,37 +286,92 @@
 		pointer-events: none;
 	}
 
+	.joy-base.sprinting .joy-knob {
+		background: rgba(255, 158, 0, 0.45);
+		border-color: var(--neon-amber);
+	}
+
 	.action-cluster {
 		position: fixed;
-		right: 18px;
-		bottom: max(24px, env(safe-area-inset-bottom));
+		right: max(14px, env(safe-area-inset-right));
+		bottom: max(20px, env(safe-area-inset-bottom));
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 8px;
 		z-index: 450;
 	}
 
 	.touch-act {
-		min-width: 76px;
-		height: 52px;
-		padding: 0 14px;
+		min-width: 78px;
+		height: 44px;
+		padding: 0 12px;
 		border-radius: 12px;
 		border: 1.5px solid var(--neon-cyan);
-		background: rgba(0, 16, 28, 0.78);
+		background: rgba(0, 16, 28, 0.84);
 		color: #fff;
 		font-family: var(--font-mono);
-		font-size: 0.72rem;
+		font-size: 0.7rem;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
-		box-shadow: 0 0 16px rgba(0, 240, 255, 0.25);
-		touch-action: manipulation;
+		gap: 5px;
+		touch-action: none;
+		user-select: none;
+		-webkit-user-select: none;
 	}
 
 	.touch-act.interact {
 		border-color: var(--neon-amber);
 		color: #ffd38a;
-		box-shadow: 0 0 18px rgba(255, 158, 0, 0.35);
+	}
+
+	.touch-act.sprint-active {
+		border-color: var(--neon-amber);
+		background: rgba(255, 158, 0, 0.28);
+		color: #fff;
+	}
+
+	.touch-act.crouch-active {
+		border-color: var(--neon-violet);
+		background: rgba(180, 76, 255, 0.28);
+		color: #fff;
+	}
+
+	.touch-act.land {
+		border-color: rgba(180, 76, 255, 0.7);
+		color: #e4baff;
+		height: 36px;
+		font-size: 0.66rem;
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.look-pad {
+			top: 44px;
+		}
+		.joy-base {
+			width: 92px;
+			height: 92px;
+			bottom: 12px;
+			left: max(16px, env(safe-area-inset-left));
+		}
+		.joy-knob {
+			width: 38px;
+			height: 38px;
+		}
+		.action-cluster {
+			bottom: 12px;
+			display: grid;
+			grid-template-columns: repeat(2, auto);
+			gap: 6px;
+			align-items: end;
+		}
+		.touch-act {
+			height: 38px;
+			min-width: 68px;
+			padding: 0 10px;
+		}
+		.touch-act.land {
+			height: 38px;
+		}
 	}
 </style>

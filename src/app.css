@@ -1,6 +1,6 @@
 :root {
 	--bg-void: #000000;
-	--bg-panel: rgba(3, 10, 18, 0.9);
+	--bg-panel: rgba(3, 10, 18, 0.92);
 	--bg-panel-solid: #030a12;
 	--neon-cyan: #00f0ff;
 	--neon-amber: #ff9e00;
@@ -31,10 +31,11 @@ body {
 	color: var(--text-primary);
 	font-family: var(--font-sans);
 	overflow-x: hidden;
+	overscroll-behavior: none;
 	-webkit-font-smoothing: antialiased;
 }
 
-/* Custom TRON Neon Scrollbars */
+/* Custom Neon Scrollbars */
 ::-webkit-scrollbar {
 	width: 6px;
 	height: 6px;
@@ -54,18 +55,18 @@ body {
 	box-shadow: 0 0 8px var(--neon-cyan);
 }
 
-/* Rendered Markdown styles inside 3D Faces, 2D Cards, and Fullscreen Reader */
-.tron-md {
+/* Rendered Markdown styles inside 2D Cards and Fullscreen Reader */
+.yg-md {
 	font-size: 0.95rem;
 	line-height: 1.62;
 	color: var(--text-primary);
 	word-break: break-word;
 }
 
-.tron-md h1,
-.tron-md h2,
-.tron-md h3,
-.tron-md h4 {
+.yg-md h1,
+.yg-md h2,
+.yg-md h3,
+.yg-md h4 {
 	font-family: var(--font-display);
 	letter-spacing: 0.04em;
 	color: var(--neon-ice);
@@ -73,48 +74,48 @@ body {
 	line-height: 1.25;
 }
 
-.tron-md h1 {
+.yg-md h1 {
 	font-size: 1.35rem;
 	border-bottom: 1px solid rgba(0, 240, 255, 0.35);
 	padding-bottom: 0.3em;
 }
 
-.tron-md h2 {
+.yg-md h2 {
 	font-size: 1.15rem;
 	color: var(--neon-cyan);
 }
 
-.tron-md h3 {
+.yg-md h3 {
 	font-size: 1.02rem;
 	color: var(--neon-amber);
 }
 
-.tron-md p {
+.yg-md p {
 	margin: 0.55em 0;
 }
 
-.tron-md ul,
-.tron-md ol {
+.yg-md ul,
+.yg-md ol {
 	padding-left: 1.35em;
 	margin: 0.5em 0;
 }
 
-.tron-md li {
+.yg-md li {
 	margin: 0.32em 0;
 }
 
-.tron-md a {
+.yg-md a {
 	color: var(--neon-cyan);
 	text-decoration: underline;
 	text-underline-offset: 3px;
 }
 
-.tron-md a:hover {
+.yg-md a:hover {
 	color: #ffffff;
 	text-shadow: 0 0 8px var(--neon-cyan);
 }
 
-.tron-md code {
+.yg-md code {
 	font-family: var(--font-mono);
 	font-size: 0.86em;
 	background: rgba(0, 240, 255, 0.12);
@@ -124,7 +125,7 @@ body {
 	border-radius: 4px;
 }
 
-.tron-md pre {
+.yg-md pre {
 	background: rgba(2, 8, 16, 0.95);
 	border: 1px solid rgba(0, 240, 255, 0.35);
 	border-radius: 6px;
@@ -133,13 +134,13 @@ body {
 	margin: 0.75em 0;
 }
 
-.tron-md pre code {
+.yg-md pre code {
 	background: transparent;
 	border: none;
 	padding: 0;
 }
 
-.tron-md blockquote {
+.yg-md blockquote {
 	margin: 0.75em 0;
 	padding: 0.55em 0.9em;
 	border-left: 3px solid var(--neon-amber);
@@ -148,7 +149,7 @@ body {
 	font-style: italic;
 }
 
-.tron-md img {
+.yg-md img {
 	max-width: 100%;
 	height: auto;
 	border-radius: 6px;
@@ -158,33 +159,33 @@ body {
 	cursor: zoom-in;
 }
 
-.tron-md table {
+.yg-md table {
 	width: 100%;
 	border-collapse: collapse;
 	margin: 0.75em 0;
 	font-size: 0.88em;
 }
 
-.tron-md th,
-.tron-md td {
+.yg-md th,
+.yg-md td {
 	border: 1px solid rgba(0, 240, 255, 0.28);
 	padding: 0.45em 0.65em;
 	text-align: left;
 }
 
-.tron-md th {
+.yg-md th {
 	background: rgba(0, 240, 255, 0.12);
 	color: var(--neon-cyan);
 }
 
-.tron-md hr {
+.yg-md hr {
 	border: none;
 	border-top: 1px solid rgba(0, 240, 255, 0.25);
 	margin: 0.9em 0;
 }
 
-/* Inline YouTube Facade inside rendered Markdown (used in 3D faces + Fullscreen + 2D) */
-.tron-yt-embed {
+/* Inline YouTube Facade inside rendered Markdown */
+.yg-yt-embed {
 	margin: 0.85em 0;
 	border: 1px solid rgba(255, 158, 0, 0.65);
 	border-radius: 8px;
@@ -193,7 +194,7 @@ body {
 	box-shadow: 0 0 18px rgba(255, 158, 0, 0.2);
 }
 
-.tron-yt-stage {
+.yg-yt-stage {
 	position: relative;
 	width: 100%;
 	aspect-ratio: 16 / 9;
@@ -202,7 +203,7 @@ body {
 	overflow: hidden;
 }
 
-.tron-yt-thumb {
+.yg-yt-thumb {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
@@ -214,7 +215,7 @@ body {
 	cursor: pointer !important;
 }
 
-.tron-yt-play-overlay {
+.yg-yt-play-overlay {
 	position: absolute;
 	inset: 0;
 	display: flex;
@@ -229,7 +230,7 @@ body {
 	letter-spacing: 0.08em;
 }
 
-.tron-yt-play-badge {
+.yg-yt-play-badge {
 	width: 60px;
 	height: 42px;
 	border-radius: 10px;
@@ -243,14 +244,14 @@ body {
 	color: #fff;
 }
 
-.tron-yt-stage iframe {
+.yg-yt-stage iframe {
 	width: 100%;
 	height: 100%;
 	border: 0;
 	display: block;
 }
 
-.tron-yt-bar {
+.yg-yt-bar {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -263,12 +264,12 @@ body {
 	color: #ffd38a;
 }
 
-.tron-yt-actions {
+.yg-yt-actions {
 	display: flex;
 	gap: 6px;
 }
 
-.tron-yt-btn {
+.yg-yt-btn {
 	background: rgba(0, 240, 255, 0.12);
 	color: var(--neon-ice);
 	border: 1px solid rgba(0, 240, 255, 0.45);
@@ -280,13 +281,13 @@ body {
 	transition: background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.tron-yt-btn:hover {
+.yg-yt-btn:hover {
 	background: rgba(0, 240, 255, 0.28);
 	box-shadow: 0 0 10px rgba(0, 240, 255, 0.4);
 }
 
-.tron-yt-embed:fullscreen,
-.tron-yt-embed:-webkit-full-screen {
+.yg-yt-embed:fullscreen,
+.yg-yt-embed:-webkit-full-screen {
 	width: 100vw;
 	height: 100vh;
 	display: flex;
@@ -294,173 +295,27 @@ body {
 	background: #000;
 }
 
-.tron-yt-embed:fullscreen .tron-yt-stage,
-.tron-yt-embed:-webkit-full-screen .tron-yt-stage {
+.yg-yt-embed:fullscreen .yg-yt-stage,
+.yg-yt-embed:-webkit-full-screen .yg-yt-stage {
 	flex: 1;
 	aspect-ratio: auto;
 }
 
-/* 3D Prism Lateral Face Panels (CSS3DObject) */
-.tron-face-panel {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-	padding: 24px;
-	background: rgba(2, 9, 17, 0.92);
-	border: 2px solid var(--face-accent, #00f0ff);
-	box-shadow: inset 0 0 28px color-mix(in srgb, var(--face-accent, #00f0ff) 22%, transparent);
-	color: var(--text-primary);
-	pointer-events: auto;
-	backface-visibility: hidden;
-	overflow: hidden;
-	user-select: text;
+/* Disable expensive backdrop-filter compositing on touch/low-quality devices */
+@media (pointer: coarse) {
+	.yg-nav,
+	.modal-backdrop,
+	.reader-backdrop,
+	.portal-card-wrap,
+	.filter-bar {
+		backdrop-filter: none !important;
+		-webkit-backdrop-filter: none !important;
+	}
 }
 
-.face-head-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	flex-shrink: 0;
-}
-
-.face-badge {
-	display: inline-block;
-	font-family: var(--font-mono);
-	font-size: 16px;
-	font-weight: 700;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
-	color: var(--face-accent, #00f0ff);
-	border: 1.5px solid var(--face-accent, #00f0ff);
-	padding: 4px 12px;
-	border-radius: 6px;
-	background: rgba(0, 12, 22, 0.75);
-}
-
-.face-date {
-	font-family: var(--font-mono);
-	font-size: 17px;
-	color: #d6f5ff;
-}
-
-.face-title {
-	margin: 4px 0 0;
-	font-family: var(--font-display);
-	font-size: 32px;
-	line-height: 1.22;
-	color: #ffffff;
-}
-
-.face-sub,
-.face-org {
-	margin: 0;
-	font-size: 20px;
-	color: var(--face-accent, #00f0ff);
-	font-weight: 600;
-}
-
-.face-avatar {
-	width: 170px;
-	height: 170px;
-	object-fit: cover;
-	border-radius: 12px;
-	border: 2px solid var(--face-accent, #00f0ff);
-	align-self: center;
-}
-
-.face-cover {
-	width: 100%;
-	max-height: 280px;
-	object-fit: cover;
-	border-radius: 8px;
-	border: 1.5px solid color-mix(in srgb, var(--face-accent, #00f0ff) 55%, transparent);
-}
-
-.face-summary {
-	margin: 0;
-	font-size: 21px;
-	line-height: 1.5;
-	color: #cfe7f5;
-	flex: 1;
-	overflow-y: auto;
-}
-
-.face-scroll-body {
-	flex: 1;
-	overflow-y: auto;
-	padding-right: 8px;
-	touch-action: pan-y;
-	font-size: 19px;
-}
-
-.face-scroll-body.tron-md {
-	font-size: 19px;
-}
-
-.face-scroll-body.tron-md h1 {
-	font-size: 26px;
-}
-
-.face-scroll-body.tron-md h2 {
-	font-size: 23px;
-}
-
-.face-scroll-body.tron-md h3 {
-	font-size: 20px;
-}
-
-.face-skill {
-	margin-bottom: 14px;
-	padding-bottom: 10px;
-	border-bottom: 1px solid rgba(0, 240, 255, 0.18);
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-	font-size: 18px;
-}
-
-.face-skill strong {
-	color: var(--face-accent, #00f0ff);
-}
-
-.face-links-col {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
-
-.face-pill-link {
-	display: block;
-	padding: 12px 16px;
-	border-radius: 8px;
-	border: 1.5px solid var(--face-accent, #00f0ff);
-	background: rgba(0, 240, 255, 0.1);
-	color: #ffffff;
-	text-decoration: none;
-	font-family: var(--font-mono);
-	font-size: 18px;
-}
-
-.face-footer {
-	margin-top: auto;
-	display: flex;
-	justify-content: flex-end;
-}
-
-.face-fs-btn {
-	background: rgba(0, 240, 255, 0.18);
-	color: #ffffff;
-	border: 1.5px solid var(--face-accent, #00f0ff);
-	border-radius: 8px;
-	padding: 8px 16px;
-	font-family: var(--font-mono);
-	font-size: 17px;
-	cursor: pointer;
-}
-
-.face-fs-btn:hover {
-	background: rgba(0, 240, 255, 0.35);
+.perf-low * {
+	backdrop-filter: none !important;
+	-webkit-backdrop-filter: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
