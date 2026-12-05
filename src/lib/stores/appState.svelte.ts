@@ -2,12 +2,8 @@ import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { SKILL_KITS } from '$lib/engine/ActorSkillKit';
-import {
-	createDefaultSaveProfile,
-	decodeSignedSave,
-	encodeSignedSave,
-	type PlayerSaveProfile
-} from '$lib/engine/SaveProfileCodec';
+import { createDefaultSaveProfile, decodeSignedSave, encodeSignedSave, type PlayerSaveProfile } from '$lib/engine/SaveProfileCodec';
+import { createWorldRules } from '$lib/engine/WorldRules';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
@@ -32,6 +28,7 @@ import type {
 	QualityLevel,
 	RemotePeerState,
 	SkillKitId,
+	WorldPresetId,
 	ThemePreset,
 	TransitionDirection,
 	UserRole,
@@ -130,6 +127,11 @@ class AppState {
 	fpsLock = $state<boolean>(false);
 	sprinting = $state<boolean>(false);
 	crouching = $state<boolean>(false);
+	gliding = $state<boolean>(false);
+	mobileHudEditorOpen = $state<boolean>(false);
+	activeCustomMapVersion = $state<number>(0);
+	activeCustomIsHost = $state<boolean>(true);
+	customCoopBuild = $state<boolean>(false);
 	nearestItemId = $state<string | null>(null);
 	aimTarget = $state<AimTarget | null>(null);
 	isTouchDevice = $state<boolean>(false);
@@ -450,14 +452,28 @@ class AppState {
 				this.saveModalOpen ||
 				this.portalModalOpen ||
 				this.netDrawerOpen ||
-				this.gameMenuOpen
+				this.gameMenuOpen ||
+				this.mobileHudEditorOpen
 		);
 	}
 
-	openCustomMap(map: WorldMapSchema, options?: { slotIndex?: number | null; builder?: boolean }) {
-		this.activeCustomMap = map;
+	openCustomMap(
+		map: WorldMapSchema,
+		options?: { slotIndex?: number | null; builder?: boolean; rulePreset?: WorldPresetId; isHost?: boolean }
+	) {
+		const copy = JSON.parse(JSON.stringify(map)) as WorldMapSchema;
+		if (options?.rulePreset) {
+			copy.rules = createWorldRules(options.rulePreset);
+			if (options.rulePreset === 'arena') copy.mode = 'disc';
+			else if (options.rulePreset === 'moto') copy.mode = 'moto';
+			else if (options.rulePreset === 'purge') copy.mode = 'purge';
+			else copy.mode = 'sandbox';
+		}
+		this.activeCustomMap = copy;
 		this.activeCustomSlotIndex = options?.slotIndex ?? null;
 		this.customStartInBuilder = Boolean(options?.builder);
+		this.activeCustomIsHost = options?.isHost ?? true;
+		this.activeCustomMapVersion += 1;
 		this.portalModalOpen = false;
 		this.gameMenuOpen = false;
 		this.terminalOpen = false;

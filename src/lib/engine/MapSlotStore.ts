@@ -36,7 +36,8 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 			playerSpawns: [{ x: 0, y: 0, z: 16, ry: 0 }],
 			vehicles: [
 				{ t: 'cycle', x: -2, y: 0, z: 8, ry: 0, c: '#00f0ff' },
-				{ t: 'cycle', x: 2, y: 0, z: 8, ry: 0, c: '#ff9e00' }
+				{ t: 'cycle', x: 2, y: 0, z: 8, ry: 0, c: '#ff9e00' },
+				{ t: 'copter', x: -8, y: 0, z: 10, ry: 0, c: '#00ff9d' }
 			],
 			energyNodes: [
 				{ x: 0, y: 5.2, z: -20, energy: 45, credits: 20 },

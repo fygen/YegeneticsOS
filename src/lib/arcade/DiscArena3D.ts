@@ -12,6 +12,7 @@ import { PulseCycleManager, type VehicleHudState } from '$lib/engine/VehicleSyst
 import { networkManager } from '$lib/net/NetworkManager';
 import { appState } from '$lib/stores/appState.svelte';
 import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
+import { GliderRig } from '$lib/three/GliderRig';
 import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
 import type {
@@ -111,6 +112,7 @@ export class DiscArena3D implements SceneRuntime {
 	private camera: THREE.PerspectiveCamera;
 	private renderer: THREE.WebGLRenderer;
 	private controls: ControlsManager;
+	private gliderRig = new GliderRig('#00f0ff');
 	private remoteAvatars: RemoteAvatarManager;
 	private disposeContextListeners: (() => void) | null = null;
 	private contextLost = false;
@@ -264,10 +266,16 @@ export class DiscArena3D implements SceneRuntime {
 			onLand: (imp) => soundEngine.playLand(imp),
 			onSlide: () => soundEngine.playSlide(),
 			onMantle: () => soundEngine.playMantle(),
+			onGlideChange: (g) => {
+				appState.gliding = g;
+			},
+			consumeGlideEnergy: (amt) => appState.consumeEnergy(amt),
 			isPaused: () => this.isInputFrozen()
 		});
 		this.controls.setBounds(-ARENA_HALF + 0.75, ARENA_HALF - 0.75, -ARENA_HALF + 0.75, ARENA_HALF - 0.75);
 		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
+		this.camera.add(this.gliderRig.group);
+		this.gliderRig.setColor(options.themeHex);
 
 		this.vehicles = new PulseCycleManager(this.scene);
 		this.spawner = new DynamicSpawner(this.scene);
@@ -375,6 +383,7 @@ export class DiscArena3D implements SceneRuntime {
 	}
 
 	setThemeColor(hex: string) {
+		this.gliderRig.setColor(hex);
 		if (this.floorMat) this.floorMat.uniforms.uGridColor.value.set(hex);
 		if (this.wallEdgeMat) this.wallEdgeMat.color.set(hex);
 		this.handDiscRingMat.color.set(hex);
@@ -437,6 +446,12 @@ export class DiscArena3D implements SceneRuntime {
 			soundEngine.playVehicleMount(true);
 			this.emitVehicleHud(0, false, true);
 			return { ok: true, label: 'Neon Motor', pos: { x: sx, y: Math.max(0, sy), z: sz, yaw } };
+		}
+		if (kind === 'copter') {
+			this.vehicles.spawnCopter(sx, Math.max(0, sy), sz, yaw, color);
+			soundEngine.playVehicleMount(true);
+			this.emitVehicleHud(0, false, true);
+			return { ok: true, label: 'NeoCopter', pos: { x: sx, y: Math.max(0, sy), z: sz, yaw } };
 		}
 
 		const spawned = this.spawner.spawn(kind as DynamicPropKind, sx, sy, sz, yaw, color);
@@ -612,6 +627,18 @@ export class DiscArena3D implements SceneRuntime {
 
 	setSprint(active: boolean) {
 		this.controls.setSprintToggle(active);
+	}
+
+	setJumpHeld(held: boolean) {
+		this.controls.setTouchJumpHeld(held);
+	}
+
+	setCrouchHeld(held: boolean) {
+		this.controls.setTouchCrouchHeld(held);
+	}
+
+	getControls(): ControlsManager {
+		return this.controls;
 	}
 
 	addLookDelta(dx: number, dy: number) {
@@ -849,12 +876,13 @@ export class DiscArena3D implements SceneRuntime {
 		const now = performance.now();
 		if (!force && now - this.lastVehicleHudAt < 80) return;
 		this.lastVehicleHudAt = now;
-		const mounted = this.vehicles.isMounted();
+		const active = this.vehicles.getActiveCycle();
+		const mounted = Boolean(active);
 		const pos = this.getPlayerPosition();
 		const near = !mounted && Boolean(this.vehicles.findNearestCycle(pos.x, pos.z));
 		this.options.onVehicleHud?.({
 			mounted,
-			vehicleKind: mounted ? 'cycle' : 'none',
+			vehicleKind: active ? active.kind : 'none',
 			speedKmh,
 			boosting,
 			cameraMode: this.vehicles.getCameraMode(),
@@ -1639,7 +1667,8 @@ export class DiscArena3D implements SceneRuntime {
 							forward: moveIn.forward,
 							turn: moveIn.turn,
 							boost: moveIn.boost,
-							jumpPressed
+							jumpPressed,
+							climb: this.controls.getFlyVerticalInput()
 						},
 						this.camera,
 						this.controlBoxes,
@@ -1667,6 +1696,7 @@ export class DiscArena3D implements SceneRuntime {
 						this.chargeTime += dt;
 					}
 				}
+				this.gliderRig.update(dt, this.controls.isGliding(), 0);
 
 				if (!ridingBoosting && this.vehicles.isMounted()) {
 					appState.addEnergy(dt * 6);
@@ -1741,7 +1771,8 @@ export class DiscArena3D implements SceneRuntime {
 
 				networkManager.publishPose('arcade', {
 					...pose,
-					vehicle: activeCycle ? 'cycle' : 'none',
+					vehicle: activeCycle ? activeCycle.kind : 'none',
+					gliding: this.controls.isGliding(),
 					hasDisc: !this.hasActiveOwnedDisc(networkManager.getLocalId()),
 					parryActive: this.parryTimer > 0,
 					desynced: this.desyncTimer > 0,
@@ -1765,7 +1796,9 @@ export class DiscArena3D implements SceneRuntime {
 		commandBus.unregisterActiveScene(this.sceneId);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
+		appState.gliding = false;
 		cancelAnimationFrame(this.rafId);
+		this.gliderRig.dispose();
 		this.unsubThrow();
 		this.unsubParry();
 		this.unsubHit();

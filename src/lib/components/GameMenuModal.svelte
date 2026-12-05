@@ -313,6 +313,43 @@
 									controlBindings.setInvertY((e.currentTarget as HTMLInputElement).checked)}
 							/>
 						</label>
+
+						<label class="toggle-row">
+							<span>{t('controls.floatingJoystick', appState.lang)}</span>
+							<input
+								type="checkbox"
+								checked={cfg.floatingJoystick}
+								onchange={(e) =>
+									controlBindings.setFloatingJoystick((e.currentTarget as HTMLInputElement).checked)}
+							/>
+						</label>
+
+						<label class="slider-row">
+							<span>{t('controls.mobileScale', appState.lang)} ({cfg.mobileHudScale.toFixed(2)}x)</span>
+							<input
+								type="range"
+								min="0.75"
+								max="1.35"
+								step="0.05"
+								value={cfg.mobileHudScale}
+								oninput={(e) =>
+									controlBindings.setMobileHudScale(
+										Number((e.currentTarget as HTMLInputElement).value)
+									)}
+							/>
+						</label>
+
+						<button
+							type="button"
+							class="menu-card cyan"
+							onclick={() => {
+								closeMenu();
+								appState.mobileHudEditorOpen = true;
+							}}
+						>
+							<Sliders size={15} />
+							<span>{t('controls.editMobileHud', appState.lang)}</span>
+						</button>
 					</div>
 
 					<div class="bindings-list">

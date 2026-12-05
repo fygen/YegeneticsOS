@@ -357,8 +357,10 @@
 			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
 			onTap={(cx, cy) => world?.pickAtClientPoint(cx, cy)}
 			onJump={() => world?.getControls().triggerJump()}
+			onJumpHold={(held) => world?.getControls().setTouchJumpHeld(held)}
 			onSprintToggle={(active) => world?.getControls().setSprintToggle(active)}
 			onCrouchToggle={(active) => world?.getControls().setCrouchToggle(active)}
+			onCrouchHold={(held) => world?.getControls().setTouchCrouchHeld(held)}
 			onInteract={() => {
 				if (appState.nearestItemId) {
 					appState.openReader(appState.nearestItemId);
@@ -368,6 +370,7 @@
 			onPracticeStart={() => world?.startPracticeCharge()}
 			onPracticeSwipe={(dx, dy) => world?.updatePracticeSwipe(dx, dy)}
 			onPracticeRelease={() => world?.releasePracticeCharge()}
+			onParry={() => {}}
 			onToggleGyro={toggleGyro}
 			onToggleMount={() => world?.toggleMountCycle()}
 			onToggleVehicleCam={() => world?.toggleVehicleCamera()}

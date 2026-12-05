@@ -25,6 +25,10 @@ interface AvatarRig {
 	shieldMat: THREE.MeshBasicMaterial;
 	cycleGroup: THREE.Group;
 	cycleMat: THREE.MeshBasicMaterial;
+	copterGroup: THREE.Group;
+	copterRotor: THREE.Mesh;
+	gliderGroup: THREE.Group;
+	gliderMat: THREE.MeshBasicMaterial;
 	labelSprite: THREE.Sprite;
 	labelMat: THREE.SpriteMaterial;
 	labelTex: THREE.CanvasTexture | null;
@@ -94,6 +98,9 @@ export class RemoteAvatarManager {
 	private shieldGeo = new THREE.CircleGeometry(0.95, 6);
 	private cycleHullGeo = new THREE.BoxGeometry(0.7, 0.42, 2.1);
 	private cycleWheelGeo = new THREE.TorusGeometry(0.35, 0.09, 6, 14);
+	private copterHullGeo = new THREE.BoxGeometry(1.05, 0.72, 1.9);
+	private copterRotorGeo = new THREE.BoxGeometry(2.9, 0.04, 0.16);
+	private gliderWingGeo = new THREE.BoxGeometry(2.2, 0.05, 0.56);
 	private darkBodyMat = new THREE.MeshBasicMaterial({ color: 0x050d16 });
 
 	constructor(scene: THREE.Scene) {
@@ -166,6 +173,30 @@ export class RemoteAvatarManager {
 		cycleGroup.visible = peer.vehicle === 'cycle';
 		bodyGroup.add(cycleGroup);
 
+		// Compact NeoCopter rig shown while peer flies a NeoCopter
+		const copterGroup = new THREE.Group();
+		const cpHull = new THREE.Mesh(this.copterHullGeo, cycleMat);
+		cpHull.position.y = 0.68;
+		const copterRotor = new THREE.Mesh(this.copterRotorGeo, visorMat);
+		copterRotor.position.set(0, 1.25, 0);
+		copterGroup.add(cpHull, copterRotor);
+		copterGroup.visible = peer.vehicle === 'copter';
+		bodyGroup.add(copterGroup);
+
+		// Energy Glider wings strapped above shoulders when peer is gliding
+		const gliderGroup = new THREE.Group();
+		const gliderMat = new THREE.MeshBasicMaterial({
+			color: peer.color,
+			transparent: true,
+			opacity: 0.55
+		});
+		const wingMesh = new THREE.Mesh(this.gliderWingGeo, gliderMat);
+		wingMesh.position.set(0, 1.98, 0.1);
+		wingMesh.rotation.x = 0.12;
+		gliderGroup.add(wingMesh);
+		gliderGroup.visible = Boolean(peer.gliding);
+		bodyGroup.add(gliderGroup);
+
 		// Nameplate sprite above head
 		const labelTex = createNameplateTexture(peer.name, peer.pingMs, peer.color);
 		const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
@@ -188,6 +219,10 @@ export class RemoteAvatarManager {
 			shieldMat,
 			cycleGroup,
 			cycleMat,
+			copterGroup,
+			copterRotor,
+			gliderGroup,
+			gliderMat,
 			labelSprite,
 			labelMat,
 			labelTex,
@@ -259,6 +294,12 @@ export class RemoteAvatarManager {
 			rig.shieldMesh.rotation.z = -rig.spinAngle * 0.8;
 			rig.cycleMat.color.set(peer.color);
 			rig.cycleGroup.visible = peer.vehicle === 'cycle' && !peer.desynced;
+			rig.copterGroup.visible = peer.vehicle === 'copter' && !peer.desynced;
+			if (rig.copterGroup.visible) {
+				rig.copterRotor.rotation.y += dt * 26;
+			}
+			rig.gliderMat.color.set(peer.color);
+			rig.gliderGroup.visible = Boolean(peer.gliding) && !peer.desynced;
 
 			// Refresh nameplate texture only when metadata changes
 			const labelKey = `${peer.name}|${peer.pingMs}|${peer.color}`;
@@ -307,6 +348,7 @@ export class RemoteAvatarManager {
 		rig.discMat.dispose();
 		rig.shieldMat.dispose();
 		rig.cycleMat.dispose();
+		rig.gliderMat.dispose();
 		rig.labelTex?.dispose();
 		rig.labelMat.dispose();
 		this.avatars.delete(id);
@@ -325,6 +367,9 @@ export class RemoteAvatarManager {
 		this.shieldGeo.dispose();
 		this.cycleHullGeo.dispose();
 		this.cycleWheelGeo.dispose();
+		this.copterHullGeo.dispose();
+		this.copterRotorGeo.dispose();
+		this.gliderWingGeo.dispose();
 		this.darkBodyMat.dispose();
 	}
 }

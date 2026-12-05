@@ -16,6 +16,7 @@ import type {
 	WorldPresetId,
 	WorldRulePacket
 } from '$lib/types';
+import type { MapLiveOp, MapLiveOpPacket } from '$lib/engine/MapLiveSync';
 import { MapTransferAssembler, splitMapIntoChunks } from '$lib/engine/MapTransferCodec';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
@@ -41,6 +42,7 @@ export interface PlayerPoseInput {
 	hasDisc?: boolean;
 	parryActive?: boolean;
 	desynced?: boolean;
+	gliding?: boolean;
 	vehicle?: VehicleKind;
 	score?: number;
 }
@@ -104,6 +106,8 @@ class NetworkManager {
 	private ruleListeners = new Set<(pkt: WorldRulePacket) => void>();
 	private botListeners = new Set<(pkt: BotSyncPacket) => void>();
 	private customMapListeners = new Set<(ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void>();
+	private mapOpListeners = new Set<(pkt: MapLiveOpPacket) => void>();
+	private mapReqListeners = new Set<(fromId: string) => void>();
 	private mapAssembler = new MapTransferAssembler();
 
 	constructor() {
@@ -251,6 +255,37 @@ class NetworkManager {
 	onCustomMapReceived(cb: (ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void): () => void {
 		this.customMapListeners.add(cb);
 		return () => this.customMapListeners.delete(cb);
+	}
+
+	onMapOp(cb: (pkt: MapLiveOpPacket) => void): () => void {
+		this.mapOpListeners.add(cb);
+		return () => this.mapOpListeners.delete(cb);
+	}
+
+	onMapSyncRequest(cb: (fromId: string) => void): () => void {
+		this.mapReqListeners.add(cb);
+		return () => this.mapReqListeners.delete(cb);
+	}
+
+	broadcastMapOp(pkt: Omit<MapLiveOpPacket, 'fromId' | 'fromName'>): boolean {
+		if (this.mode === 'offline' || this.peers.size === 0) return false;
+		this.sendPacket(
+			{
+				k: 'mop',
+				id: this.localId,
+				fn: this.nickname,
+				mi: pkt.mapId,
+				rv: pkt.rev,
+				pl: JSON.stringify(pkt.payload)
+			},
+			false
+		);
+		return true;
+	}
+
+	requestActiveMapSync(): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket({ k: 'mreq', id: this.localId }, false);
 	}
 
 	broadcastCustomMap(map: WorldMapSchema, autoPull = false): boolean {
@@ -556,6 +591,7 @@ class NetworkManager {
 			hd: pose.hasDisc === false ? 0 : 1,
 			pa: pose.parryActive ? 1 : 0,
 			dz: pose.desynced ? 1 : 0,
+			gl: pose.gliding ? 1 : 0,
 			vh: pose.vehicle || 'none',
 			sr: this.localScore
 		};
@@ -727,6 +763,7 @@ class NetworkManager {
 				existing.hasDisc = packet.hd !== 0 && packet.hd !== false;
 				existing.parryActive = Boolean(packet.pa);
 				existing.desynced = Boolean(packet.dz);
+				existing.gliding = Boolean(packet.gl);
 				existing.vehicle = (packet.vh as VehicleKind) || 'none';
 			}
 			existing.lastSeen = now;
@@ -741,7 +778,7 @@ class NetworkManager {
 				discId: String(packet.did || `${senderId}-${now}`),
 				ownerId: senderId,
 				ownerColor: String(packet.cl || '#ff9e00'),
-				scene: packet.sc === '3d' ? '3d' : 'arcade',
+				scene: packet.sc === '3d' ? '3d' : packet.sc === 'custom' ? 'custom' : 'arcade',
 				px: Number(packet.px || 0),
 				py: Number(packet.py || 1.5),
 				pz: Number(packet.pz || 0),
@@ -893,6 +930,30 @@ class NetworkManager {
 					cb({ fromName: res.fromName, map: res.map, autoPull: res.autoPull });
 				}
 			}
+			return;
+		}
+
+		if (kind === 'mop') {
+			let payload: MapLiveOp | null = null;
+			try {
+				if (typeof packet.pl === 'string') payload = JSON.parse(packet.pl) as MapLiveOp;
+			} catch {
+				payload = null;
+			}
+			if (!payload) return;
+			const pkt: MapLiveOpPacket = {
+				mapId: String(packet.mi || ''),
+				rev: Number(packet.rv || 0),
+				fromId: senderId,
+				fromName: String(packet.fn || 'Peer'),
+				payload
+			};
+			for (const cb of this.mapOpListeners) cb(pkt);
+			return;
+		}
+
+		if (kind === 'mreq') {
+			for (const cb of this.mapReqListeners) cb(senderId);
 		}
 	}
 

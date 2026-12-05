@@ -13,7 +13,7 @@ export type SwingStyle = 'straight' | 'forehand' | 'backhand' | 'vertical';
 export type VehicleKind = 'none' | 'cycle' | 'copter';
 export type AdminBuffKey = 'speed' | 'jump' | 'energy' | 'vip';
 export type UserRole = 'user' | 'vip' | 'admin';
-export type SpawnableEntityKind = 'cycle' | 'energy-node' | 'cube' | 'pillar' | 'ramp' | 'jump-pad';
+export type SpawnableEntityKind = 'cycle' | 'copter' | 'energy-node' | 'cube' | 'pillar' | 'ramp' | 'jump-pad';
 export type SkillKitId = 'disc' | 'blade' | 'pulse' | 'hacker';
 export type BotFaction = 'enemy' | 'friendly' | 'companion' | 'neutral';
 export type WorldPresetId = 'lobby' | 'arena' | 'coop' | 'moto' | 'purge' | 'sandbox';
@@ -116,6 +116,7 @@ export interface RemotePeerState {
 	hasDisc: boolean;
 	parryActive: boolean;
 	desynced: boolean;
+	gliding?: boolean;
 	vehicle?: VehicleKind;
 	score: number;
 	pingMs: number;

@@ -38,6 +38,7 @@ import type {
 } from '$lib/types';
 import { ControlsManager, type BoxObstacle } from './ControlsManager';
 import { createAboutFaceTextures, createItemFaceTextures, type FaceTextureSet } from './FaceTextureFactory';
+import { GliderRig } from './GliderRig';
 import { RemoteAvatarManager } from './RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from './webgl';
 
@@ -108,6 +109,7 @@ export class YegeneticsWorld implements SceneRuntime {
 	private camera: THREE.PerspectiveCamera;
 	private renderer: THREE.WebGLRenderer;
 	private controls: ControlsManager;
+	private gliderRig = new GliderRig('#00f0ff');
 	private remoteAvatars: RemoteAvatarManager;
 
 	private floorShaderMat: THREE.ShaderMaterial | null = null;
@@ -333,14 +335,20 @@ export class YegeneticsWorld implements SceneRuntime {
 			onLand: (imp) => soundEngine.playLand(imp),
 			onSlide: () => soundEngine.playSlide(),
 			onMantle: () => soundEngine.playMantle(),
+			onGlideChange: (g) => {
+				appState.gliding = g;
+			},
+			consumeGlideEnergy: (amt) => appState.consumeEnergy(amt),
 			onToggleTerminal: () => this.callbacks.onToggleTerminal(),
 			isPaused: () => appState.isInputBlocked() || this.callbacks.isModalOpen() || this.cameraAnim !== null
 		});
 
 		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
+		this.camera.add(this.gliderRig.group);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 		this.vehicles = new PulseCycleManager(this.scene);
 		this.vehicles.spawnCycle(4.2, 0, 5.2, 0, '#00f0ff');
+		this.vehicles.spawnCopter(-4.2, 0, 5.2, 0, '#00ff9d');
 		this.buildEnergyNodes();
 
 		// Safe-lobby practice hand disc (shown only while charging)
@@ -432,6 +440,7 @@ export class YegeneticsWorld implements SceneRuntime {
 	}
 
 	setThemeColor(hex: string) {
+		this.gliderRig.setColor(hex);
 		if (this.floorShaderMat) {
 			this.floorShaderMat.uniforms.uGridColor.value.set(hex);
 		}
@@ -1234,7 +1243,8 @@ export class YegeneticsWorld implements SceneRuntime {
 						forward: moveIn.forward,
 						turn: moveIn.turn,
 						boost: moveIn.boost,
-						jumpPressed
+						jumpPressed,
+						climb: this.controls.getFlyVerticalInput()
 					},
 					this.camera,
 					this.lobbyObstacles,
@@ -1257,6 +1267,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			} else {
 				this.controls.update(dt);
 			}
+			this.gliderRig.update(dt, this.controls.isGliding(), 0);
 
 			if (!simPaused && !ridingBoosting) {
 				const regenMul = SKILL_KITS[appState.playerKit].energyRegenMul;
@@ -1334,7 +1345,8 @@ export class YegeneticsWorld implements SceneRuntime {
 
 			networkManager.publishPose('3d', {
 				...pose,
-				vehicle: activeCycle ? 'cycle' : 'none',
+				vehicle: activeCycle ? activeCycle.kind : 'none',
+				gliding: this.controls.isGliding(),
 				hasDisc: !this.hasActiveLobbyDisc(networkManager.getLocalId()),
 				parryActive: this.lobbyParryTimer > 0,
 				desynced: this.lobbyDesyncTimer > 0
@@ -1927,6 +1939,12 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.emitVehicleHud(0, false, true);
 			return { ok: true, label: 'Neon Motor', pos: { x: sx, y: Math.max(0, sy), z: sz, yaw } };
 		}
+		if (kind === 'copter') {
+			this.vehicles.spawnCopter(sx, Math.max(0, sy), sz, yaw, color);
+			soundEngine.playVehicleMount(true);
+			this.emitVehicleHud(0, false, true);
+			return { ok: true, label: 'NeoCopter', pos: { x: sx, y: Math.max(0, sy), z: sz, yaw } };
+		}
 
 		const spawned = this.spawner.spawn(kind as DynamicPropKind, sx, sy, sz, yaw, color);
 		this.syncDynamicObstacles();
@@ -2229,13 +2247,14 @@ export class YegeneticsWorld implements SceneRuntime {
 		if (!force && now - this.lastVehicleHudAt < 80) return;
 		this.lastVehicleHudAt = now;
 
-		const mounted = this.vehicles.isMounted();
+		const active = this.vehicles.getActiveCycle();
+		const mounted = Boolean(active);
 		const pos = this.getPlayerPosition();
 		const near = !mounted && Boolean(this.vehicles.findNearestCycle(pos.x, pos.z));
 
 		this.callbacks.onVehicleHud?.({
 			mounted,
-			vehicleKind: mounted ? 'cycle' : 'none',
+			vehicleKind: active ? active.kind : 'none',
 			speedKmh,
 			boosting,
 			cameraMode: this.vehicles.getCameraMode(),
@@ -2264,9 +2283,11 @@ export class YegeneticsWorld implements SceneRuntime {
 		commandBus.unregisterActiveScene(this.sceneId);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
+		appState.gliding = false;
 		cancelAnimationFrame(this.rafId);
 		if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);
 		this.unsubLobbyThrow();
+		this.gliderRig.dispose();
 		this.container.removeEventListener('mousedown', this.onLobbyMouseDown);
 		this.container.removeEventListener('contextmenu', this.onLobbyContextMenu);
 		window.removeEventListener('mousemove', this.onLobbyMouseMove);

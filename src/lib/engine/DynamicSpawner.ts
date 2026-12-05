@@ -3,7 +3,7 @@ import type { ArenaBox } from '$lib/arcade/DiscPhysics';
 import type { BoxObstacle } from '$lib/three/ControlsManager';
 import type { SpawnableEntityKind } from '$lib/types';
 
-export type DynamicPropKind = Exclude<SpawnableEntityKind, 'cycle'>;
+export type DynamicPropKind = Exclude<SpawnableEntityKind, 'cycle' | 'copter'>;
 
 const MAX_DYNAMIC_OBJECTS = 64;
 

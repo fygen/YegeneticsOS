@@ -20,7 +20,11 @@
 		Sliders,
 		Layers,
 		Paintbrush,
-		Timer
+		Timer,
+		ChevronDown,
+		Wrench,
+		Users,
+		Wind
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -38,7 +42,7 @@
 	} from '$lib/engine/MapSlotStore';
 	import { createWorldRules } from '$lib/engine/WorldRules';
 	import { networkManager } from '$lib/net/NetworkManager';
-	import type { BotFaction, SkillKitId } from '$lib/types';
+	import type { BotFaction, SkillKitId, WorldPresetId } from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
 	interface Props {
@@ -51,6 +55,9 @@
 	let world: CustomMapWorld | null = null;
 	let fpsLocked = $state(false);
 	let settingsOpen = $state(false);
+	let mobileDrawerOpen = $state(false);
+	let launchMenuOpen = $state(false);
+	let lastLoadedMapVersion = untrack(() => appState.activeCustomMapVersion);
 	let saveSlotChoice = $state<number>(appState.activeCustomSlotIndex ?? 0);
 	let mapNameDraft = $state(appState.activeCustomMap?.name || 'Neon Stunt Park');
 
@@ -95,7 +102,10 @@
 		checkpointsPassed: 0,
 		totalCheckpoints: 0,
 		hasFinish: false,
-		bestRaceSec: null
+		bestRaceSec: null,
+		isHost: appState.activeCustomIsHost,
+		allowGuestBuild: appState.customCoopBuild,
+		gliding: false
 	});
 
 	onMount(() => {
@@ -146,13 +156,15 @@
 								appState.netDrawerOpen ||
 								appState.saveModalOpen ||
 								appState.portalModalOpen ||
-								appState.gameMenuOpen
+								appState.gameMenuOpen ||
+								appState.mobileHudEditorOpen
 						)
 				},
 				{
 					startInBuilder: untrack(() => appState.customStartInBuilder),
 					quality: untrack(() => appState.quality),
-					isTouch: untrack(() => appState.isTouchDevice)
+					isTouch: untrack(() => appState.isTouchDevice),
+					isHost: untrack(() => appState.activeCustomIsHost)
 				}
 			);
 		} catch {
@@ -193,6 +205,25 @@
 		const grav = appState.gravityMode;
 		if (world) world.setGravityMode(grav);
 	});
+
+	$effect(() => {
+		const ver = appState.activeCustomMapVersion;
+		const nextMap = appState.activeCustomMap;
+		if (world && nextMap && ver !== lastLoadedMapVersion) {
+			lastLoadedMapVersion = ver;
+			mapNameDraft = nextMap.name;
+			world.loadMap(nextMap, {
+				builder: appState.customStartInBuilder,
+				isHost: appState.activeCustomIsHost
+			});
+		}
+	});
+
+	function launchPreset(preset: WorldPresetId) {
+		launchMenuOpen = false;
+		mobileDrawerOpen = false;
+		world?.launchPlayInPreset(preset);
+	}
 
 	function saveToSelectedSlot() {
 		if (!world) return;
@@ -249,25 +280,59 @@
 <div class="custom-root">
 	<div bind:this={viewportEl} class="viewport"></div>
 
-	<!-- Top Builder / Play Controls Bar -->
-	<div class="builder-hud top-bar">
-		<div class="bar-left">
-			<button
-				type="button"
-				class="mode-toggle"
-				class:active={!hud.buildMode}
-				onclick={() => world?.toggleBuildMode()}
-			>
-				{#if hud.buildMode}
-					<Play size={14} />
-					<span>{t('builder.playNow', appState.lang)} [B]</span>
-				{:else}
+	{#if !hud.buildMode}
+		<!-- Minimal Clean Play Mode Controls -->
+		<div class="play-minibar">
+			{#if hud.isHost || hud.allowGuestBuild}
+				<button type="button" class="hud-btn cyan" onclick={() => world?.setBuildMode(true)}>
 					<Hammer size={14} />
 					<span>{t('builder.backToBuild', appState.lang)} [B]</span>
-				{/if}
+				</button>
+			{/if}
+			<button type="button" class="hud-btn exit" onclick={onExitTo3d}>
+				<DoorOpen size={14} />
+				<span>{t('builder.exitLobby', appState.lang)}</span>
 			</button>
+		</div>
+	{:else}
+		<!-- Top Builder Controls Bar -->
+		<div class="builder-hud top-bar">
+			<div class="bar-left">
+				<button
+					type="button"
+					class="mode-toggle"
+					onclick={() => {
+						launchMenuOpen = false;
+						world?.toggleBuildMode();
+					}}
+				>
+					<Play size={14} />
+					<span>{t('builder.playNow', appState.lang)} [B]</span>
+				</button>
 
-			{#if hud.buildMode}
+				<div class="launch-wrap">
+					<button
+						type="button"
+						class="hud-btn cyan"
+						class:lit={launchMenuOpen}
+						onclick={() => {
+							soundEngine.playUiClick();
+							launchMenuOpen = !launchMenuOpen;
+						}}
+					>
+						<span>{t('builder.launchMode', appState.lang)}</span>
+						<ChevronDown size={13} />
+					</button>
+					{#if launchMenuOpen}
+						<div class="launch-popover">
+							<button type="button" class="sp-chip" onclick={() => launchPreset('sandbox')}>SANDBOX</button>
+							<button type="button" class="sp-chip" onclick={() => launchPreset('arena')}>ARENA</button>
+							<button type="button" class="sp-chip" onclick={() => launchPreset('coop')}>CO-OP</button>
+							<button type="button" class="sp-chip" onclick={() => launchPreset('moto')}>MOTO</button>
+						</div>
+					{/if}
+				</div>
+
 				<button
 					type="button"
 					class="hud-btn"
@@ -287,72 +352,106 @@
 					</button>
 				{/if}
 
-				<input
-					type="text"
-					class="map-name-input"
-					bind:value={mapNameDraft}
-					onblur={() => world?.setMapName(mapNameDraft)}
-					aria-label="Map Name"
-				/>
+				{#if appState.isTouchDevice}
+					<button
+						type="button"
+						class="hud-btn cyan"
+						class:lit={mobileDrawerOpen}
+						onclick={() => {
+							soundEngine.playUiClick();
+							mobileDrawerOpen = !mobileDrawerOpen;
+						}}
+					>
+						<Wrench size={14} />
+						<span>{t('builder.toolsDrawer', appState.lang)}</span>
+					</button>
+				{/if}
 
-				<select
-					class="mode-select"
-					value={hud.mapMode}
-					onchange={(e) => world?.setMapMode((e.currentTarget as HTMLSelectElement).value as typeof hud.mapMode)}
-					aria-label="Map Mode"
-				>
-					<option value="sandbox">SANDBOX</option>
-					<option value="disc">DISC ARENA</option>
-					<option value="moto">MOTO STUNT</option>
-					<option value="purge">NEON PURGE</option>
-				</select>
+				{#if !appState.isTouchDevice || mobileDrawerOpen}
+					<input
+						type="text"
+						class="map-name-input"
+						bind:value={mapNameDraft}
+						onblur={() => world?.setMapName(mapNameDraft)}
+						aria-label="Map Name"
+					/>
 
-				<button
-					type="button"
-					class="hud-btn"
-					class:lit={settingsOpen}
-					onclick={() => {
-						soundEngine.playUiClick();
-						settingsOpen = !settingsOpen;
-					}}
-				>
-					<Sliders size={14} />
-					<span>{t('builder.mapSettings', appState.lang)}</span>
-				</button>
-			{/if}
-		</div>
+					<select
+						class="mode-select"
+						value={hud.mapMode}
+						onchange={(e) => world?.setMapMode((e.currentTarget as HTMLSelectElement).value as typeof hud.mapMode)}
+						aria-label="Map Mode"
+					>
+						<option value="sandbox">SANDBOX</option>
+						<option value="disc">DISC ARENA</option>
+						<option value="moto">MOTO STUNT</option>
+						<option value="purge">NEON PURGE</option>
+					</select>
 
-		<div class="bar-right">
-			<span class="counter-chip">{hud.objectCount}/{hud.maxObjects}</span>
-
-			<div class="slot-save-group">
-				<select bind:value={saveSlotChoice} class="slot-select" aria-label="Portal Slot">
-					{#each Array.from({ length: PORTAL_SLOT_COUNT }, (_, i) => i) as idx}
-						<option value={idx}>SLOT {idx + 1}</option>
-					{/each}
-				</select>
-				<button type="button" class="hud-btn cyan" onclick={saveToSelectedSlot}>
-					<Save size={14} />
-					<span>{t('builder.saveSlot', appState.lang)}</span>
-				</button>
+					<button
+						type="button"
+						class="hud-btn"
+						class:lit={settingsOpen}
+						onclick={() => {
+							soundEngine.playUiClick();
+							settingsOpen = !settingsOpen;
+						}}
+					>
+						<Sliders size={14} />
+						<span>{t('builder.mapSettings', appState.lang)}</span>
+					</button>
+				{/if}
 			</div>
 
-			<button type="button" class="hud-btn" onclick={downloadJson}>
-				<Download size={14} />
-				<span>.JSON</span>
-			</button>
+			<div class="bar-right">
+				{#if hud.isHost}
+					<button
+						type="button"
+						class="hud-btn green"
+						class:lit={hud.allowGuestBuild}
+						onclick={() => {
+							soundEngine.playUiClick();
+							world?.setAllowGuestBuild(!hud.allowGuestBuild);
+						}}
+					>
+						<Users size={14} />
+						<span>{t('builder.coopBuild', appState.lang)}</span>
+					</button>
+				{/if}
 
-			<button type="button" class="hud-btn green" onclick={broadcastP2p}>
-				<Share2 size={14} />
-				<span>{t('builder.shareP2p', appState.lang)}</span>
-			</button>
+				{#if !appState.isTouchDevice || mobileDrawerOpen}
+					<span class="counter-chip">{hud.objectCount}/{hud.maxObjects}</span>
 
-			<button type="button" class="hud-btn exit" onclick={onExitTo3d}>
-				<DoorOpen size={14} />
-				<span>{t('builder.exitLobby', appState.lang)}</span>
-			</button>
+					<div class="slot-save-group">
+						<select bind:value={saveSlotChoice} class="slot-select" aria-label="Portal Slot">
+							{#each Array.from({ length: PORTAL_SLOT_COUNT }, (_, i) => i) as idx}
+								<option value={idx}>SLOT {idx + 1}</option>
+							{/each}
+						</select>
+						<button type="button" class="hud-btn cyan" onclick={saveToSelectedSlot}>
+							<Save size={14} />
+							<span>{t('builder.saveSlot', appState.lang)}</span>
+						</button>
+					</div>
+
+					<button type="button" class="hud-btn" onclick={downloadJson}>
+						<Download size={14} />
+						<span>.JSON</span>
+					</button>
+
+					<button type="button" class="hud-btn green" onclick={broadcastP2p}>
+						<Share2 size={14} />
+						<span>{t('builder.shareP2p', appState.lang)}</span>
+					</button>
+				{/if}
+
+				<button type="button" class="hud-btn exit" onclick={onExitTo3d}>
+					<DoorOpen size={14} />
+					<span>{t('builder.exitLobby', appState.lang)}</span>
+				</button>
+			</div>
 		</div>
-	</div>
+	{/if}
 
 	{#if hud.buildMode && settingsOpen}
 		<div class="settings-popover">
@@ -436,7 +535,7 @@
 		</div>
 	{/if}
 
-	{#if hud.buildMode}
+	{#if hud.buildMode && (!appState.isTouchDevice || mobileDrawerOpen)}
 		<!-- Inspector Strip (Dimensions, Colors, Layer Lock, Bot Config, Region Copy) -->
 		<div class="builder-hud inspector-strip">
 			<div class="insp-group">
@@ -565,14 +664,17 @@
 		</div>
 
 		<!-- Bottom Palette Dock -->
-		<div class="builder-hud palette-dock">
+		<div class="builder-hud palette-dock" class:mobile-drawer={appState.isTouchDevice}>
 			<div class="palette-tools">
 				{#each BUILDER_TOOL_ORDER as tool, idx}
 					<button
 						type="button"
 						class="tool-btn"
 						class:selected={hud.tool === tool}
-						onclick={() => world?.setTool(tool)}
+						onclick={() => {
+							world?.setTool(tool);
+							if (appState.isTouchDevice) mobileDrawerOpen = false;
+						}}
 					>
 						{#if idx < 10}
 							<span class="tool-key">{idx === 9 ? '0' : idx + 1}</span>
@@ -628,10 +730,19 @@
 				· ({hud.ghostPos.x}, {hud.ghostPos.y}, {hud.ghostPos.z})
 			</div>
 		</div>
-	{:else}
+	{/if}
+
+	{#if !hud.buildMode}
 		{#if (fpsLocked || hud.charging) && !appState.gameMenuOpen && !appState.portalModalOpen}
 			<div class="crosshair-wrap" aria-hidden="true">
 				<div class="crosshair-dot"></div>
+			</div>
+		{/if}
+
+		{#if appState.gliding || hud.gliding}
+			<div class="glide-pill">
+				<Wind size={13} />
+				<span>{t('hud.gliding', appState.lang)}</span>
 			</div>
 		{/if}
 
@@ -660,20 +771,34 @@
 		</div>
 	{/if}
 
-	{#if appState.isTouchDevice && !hud.buildMode}
+	{#if appState.isTouchDevice && !appState.mobileHudEditorOpen && (!hud.buildMode || !mobileDrawerOpen)}
 		<MobileControls
 			onJoystick={(x, y) => world?.getControls().setJoystickVector(x, y)}
 			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
 			onTap={() => {}}
 			onJump={() => world?.getControls().triggerJump()}
+			onJumpHold={(held) => world?.setTouchJumpHeld(held)}
 			onSprintToggle={(active) => world?.getControls().setSprintToggle(active)}
 			onCrouchToggle={(active) => world?.getControls().setCrouchToggle(active)}
-			onInteract={() => world?.toggleMountCycle()}
+			onCrouchHold={(held) => world?.setTouchCrouchHeld(held)}
+			onInteract={() => {
+				if (hud.buildMode) world?.handlePrimaryBuildAction();
+				else world?.toggleMountCycle();
+			}}
 			onLandscape={() => {}}
+			onPracticeStart={() => world?.startTouchCharge()}
+			onPracticeSwipe={(dx, dy) => world?.updateTouchSwipe(dx, dy)}
+			onPracticeRelease={() => world?.releaseTouchCharge()}
+			onParry={() => world?.triggerParry()}
+			onToggleVehicleCam={() => world?.toggleVehicleCamera()}
 			mountedVehicle={appState.mountedVehicle}
 			nearVehicle={appState.nearVehicle}
 			onToggleMount={() => world?.toggleMountCycle()}
 			hasNearest={false}
+			builderMode={hud.buildMode}
+			onBuildPlace={() => world?.handlePrimaryBuildAction()}
+			onBuildDelete={() => world?.deleteAtGhost()}
+			onBuildRotate={() => world?.rotateSelection()}
 		/>
 	{/if}
 </div>
@@ -866,12 +991,6 @@
 		background: rgba(0, 255, 157, 0.16);
 		color: #b5ffe1;
 		font-weight: 700;
-	}
-
-	.mode-toggle.active {
-		border-color: rgba(255, 190, 60, 0.8);
-		background: rgba(255, 190, 60, 0.18);
-		color: #ffe3a3;
 	}
 
 	.hud-btn.lit,
@@ -1072,5 +1191,58 @@
 		gap: 12px;
 		pointer-events: none;
 		z-index: 35;
+	}
+
+	.play-minibar {
+		position: absolute;
+		top: 10px;
+		right: 12px;
+		z-index: 42;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		pointer-events: auto;
+	}
+
+	.launch-wrap {
+		position: relative;
+		display: inline-flex;
+	}
+
+	.launch-popover {
+		position: absolute;
+		top: 36px;
+		left: 0;
+		z-index: 60;
+		display: flex;
+		gap: 4px;
+		padding: 6px;
+		border-radius: 8px;
+		background: rgba(2, 12, 24, 0.96);
+		border: 1px solid rgba(0, 240, 255, 0.5);
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+	}
+
+	.glide-pill {
+		position: absolute;
+		top: 14px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 35;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(0, 22, 38, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.65);
+		color: #9ff7ff;
+		font-size: 0.72rem;
+		pointer-events: none;
+	}
+
+	.palette-dock.mobile-drawer {
+		bottom: 14px;
+		z-index: 50;
 	}
 </style>

@@ -7,6 +7,7 @@
 	import { ArcadeHost } from '$lib/arcade/ArcadeHost';
 	import { NeonRicochetGame } from '$lib/arcade/games/NeonRicochetGame';
 	import { DiscArena3D } from '$lib/arcade/DiscArena3D';
+	import MobileControls from './MobileControls.svelte';
 	import type { ArcadeDifficulty, ArcadeHudState, Arena3DHudState } from '$lib/types';
 
 	interface Props {
@@ -380,9 +381,10 @@
 		}
 	}
 
-	// Multi-touch damped camera look + quick tap-on-incoming-disc Parry for mobile 3D Arena
+	// Multi-touch damped camera look fallback (desktop touch; mobile handled cleanly by MobileControls)
 	function onViewportTouchStart(e: TouchEvent) {
 		if (
+			appState.isTouchDevice ||
 			appState.arcadeGame !== 'arena3d' ||
 			appState.readerItemId ||
 			appState.netDrawerOpen ||
@@ -583,96 +585,40 @@
 			</div>
 		{/if}
 
-		<!-- Mobile Multi-Touch Controls for 3D Disc Arena -->
+		<!-- Universal Zero-Shift Mobile Controls for 3D Disc Arena -->
 		{#if appState.isTouchDevice}
-			<div
-				bind:this={joyEl}
-				class="arena-joy"
-				role="application"
-				aria-label="Movement Joystick"
-				ontouchstart={onJoyStart}
-				ontouchmove={onJoyMove}
-				ontouchend={onJoyEnd}
-				ontouchcancel={onJoyEnd}
-			>
-				<div class="joy-knob" style:transform="translate({knobX}px, {knobY}px)"></div>
-			</div>
-
-			<div class="arena-mob-btns" role="toolbar" tabindex="-1" aria-label="Mobile Arena Controls" ontouchstart={stopTouch}>
-				{#if gyroSupported}
-					<button
-						type="button"
-						class="mob-small mob-gyro"
-						class:active={gyroActive}
-						ontouchstart={(e) => {
-							e.stopPropagation();
-							e.preventDefault();
-							void toggleGyro();
-						}}
-						aria-label={gyroActive ? t('hud.gyroOn', appState.lang) : t('hud.gyroOff', appState.lang)}
-					>
-						<Compass size={16} />
-					</button>
-				{/if}
-
-				<button
-					type="button"
-					class="mob-circle parry-btn"
-					class:ready={hud3d.parryCooldownPct >= 0.99}
-					ontouchstart={(e) => {
-						e.stopPropagation();
-						e.preventDefault();
-						arena3d?.triggerParry();
-					}}
-				>
-					<Shield size={18} />
-					<span>{t('arena3d.blockBtn', appState.lang)}</span>
-				</button>
-
-				<button
-					type="button"
-					class="mob-circle throw-btn"
-					class:charging={hud3d.charging}
-					ontouchstart={onThrowTouchStart}
-					ontouchmove={onThrowTouchMove}
-					ontouchend={onThrowTouchEnd}
-					ontouchcancel={onThrowTouchEnd}
-				>
-					<Disc size={22} />
-					<span>{t('arena3d.throwBtn', appState.lang)}</span>
-				</button>
-
-				<div class="mob-parkour-col">
-					<button
-						type="button"
-						class="mob-small"
-						ontouchstart={(e) => {
-							e.stopPropagation();
-							e.preventDefault();
-							arena3d?.triggerJump();
-						}}
-						aria-label={t('hud.jump', appState.lang)}
-					>
-						<ArrowUp size={16} />
-					</button>
-					<button
-						type="button"
-						class="mob-small"
-						ontouchstart={(e) => {
-							e.stopPropagation();
-							e.preventDefault();
-							arena3d?.setCrouch(true);
-						}}
-						ontouchend={(e) => {
-							e.stopPropagation();
-							arena3d?.setCrouch(false);
-						}}
-						aria-label={t('hud.crouch', appState.lang)}
-					>
-						<ArrowDown size={16} />
-					</button>
-				</div>
-			</div>
+			<MobileControls
+				onJoystick={(x, y) => arena3d?.setJoystick(x, y)}
+				onLookDelta={(dx, dy) => arena3d?.addLookDelta(dx, dy)}
+				onTap={(cx, cy) => {
+					if (hud3d.incomingParryPrompt?.active) {
+						const targetX = (hud3d.incomingParryPrompt.screenX / 100) * window.innerWidth;
+						const targetY = (hud3d.incomingParryPrompt.screenY / 100) * window.innerHeight;
+						if (Math.hypot(cx - targetX, cy - targetY) < 96) {
+							arena3d?.triggerParry();
+						}
+					}
+				}}
+				onJump={() => arena3d?.triggerJump()}
+				onJumpHold={(held) => arena3d?.setJumpHeld(held)}
+				onSprintToggle={(active) => arena3d?.setSprint(active)}
+				onCrouchToggle={(active) => arena3d?.setCrouch(active)}
+				onCrouchHold={(held) => arena3d?.setCrouchHeld(held)}
+				onInteract={() => arena3d?.toggleMountCycle()}
+				onLandscape={() => {}}
+				onPracticeStart={() => arena3d?.startMobileCharge()}
+				onPracticeSwipe={(dx, dy) => arena3d?.updateMobileSwipe(dx, dy)}
+				onPracticeRelease={() => arena3d?.releaseMobileCharge()}
+				onParry={() => arena3d?.triggerParry()}
+				onToggleGyro={toggleGyro}
+				onToggleMount={() => arena3d?.toggleMountCycle()}
+				onToggleVehicleCam={() => arena3d?.toggleVehicleCamera()}
+				mountedVehicle={appState.mountedVehicle}
+				nearVehicle={appState.nearVehicle}
+				{gyroActive}
+				{gyroSupported}
+				hasNearest={false}
+			/>
 		{/if}
 	{:else}
 		<!-- Classic Neon Ricochet Prompts & Victory Overlay -->
@@ -1051,105 +997,6 @@
 		cursor: pointer;
 	}
 
-	/* Mobile 3D Arena Controls */
-	.arena-joy {
-		position: fixed;
-		left: max(18px, env(safe-area-inset-left));
-		bottom: max(68px, calc(env(safe-area-inset-bottom) + 56px));
-		width: 112px;
-		height: 112px;
-		border-radius: 999px;
-		border: 1.5px solid rgba(0, 240, 255, 0.5);
-		background: rgba(0, 18, 30, 0.45);
-		z-index: 450;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		touch-action: none;
-	}
-
-	.joy-knob {
-		width: 44px;
-		height: 44px;
-		border-radius: 999px;
-		background: rgba(0, 240, 255, 0.45);
-		border: 1.5px solid var(--neon-cyan);
-	}
-
-	.arena-mob-btns {
-		position: fixed;
-		right: max(14px, env(safe-area-inset-right));
-		bottom: max(68px, calc(env(safe-area-inset-bottom) + 56px));
-		z-index: 450;
-		display: flex;
-		align-items: flex-end;
-		gap: 10px;
-	}
-
-	.mob-circle {
-		border-radius: 999px;
-		border: 1.5px solid var(--neon-cyan);
-		background: rgba(0, 20, 34, 0.8);
-		color: #fff;
-		font-family: var(--font-mono);
-		font-size: 0.68rem;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 2px;
-		touch-action: none;
-	}
-
-	.throw-btn {
-		width: 72px;
-		height: 72px;
-		border-color: var(--neon-amber);
-		background: rgba(255, 158, 0, 0.22);
-	}
-
-	.throw-btn.charging {
-		transform: scale(1.08);
-		box-shadow: 0 0 24px rgba(255, 158, 0, 0.7);
-	}
-
-	.parry-btn {
-		width: 56px;
-		height: 56px;
-		opacity: 0.55;
-	}
-
-	.parry-btn.ready {
-		opacity: 1;
-		border-color: var(--neon-green);
-		background: rgba(0, 255, 157, 0.18);
-	}
-
-	.mob-parkour-col {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.mob-small {
-		width: 44px;
-		height: 44px;
-		border-radius: 10px;
-		border: 1px solid rgba(0, 240, 255, 0.5);
-		background: rgba(0, 20, 34, 0.8);
-		color: #fff;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		touch-action: none;
-	}
-
-	.mob-gyro.active {
-		border-color: var(--neon-green);
-		background: rgba(0, 255, 157, 0.22);
-		color: #b5ffe1;
-	}
-
 	.serve-banner {
 		position: fixed;
 		left: 50%;
@@ -1323,14 +1170,6 @@
 	@media (orientation: landscape) and (max-height: 540px) {
 		.arcade-hud-top {
 			top: 48px;
-		}
-		.arena-joy {
-			width: 94px;
-			height: 94px;
-			bottom: 52px;
-		}
-		.arena-mob-btns {
-			bottom: 52px;
 		}
 	}
 </style>

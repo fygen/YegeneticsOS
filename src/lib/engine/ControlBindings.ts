@@ -35,11 +35,51 @@ export const CONTROL_ACTION_ORDER: ControlAction[] = [
 	'undo'
 ];
 
+export type MobileButtonId = 'jump' | 'crouch' | 'sprint' | 'interact' | 'throw' | 'parry';
+
+export const MOBILE_BUTTON_ORDER: MobileButtonId[] = [
+	'jump',
+	'crouch',
+	'sprint',
+	'interact',
+	'throw',
+	'parry'
+];
+
+export interface MobileSlotPos {
+	xPct: number;
+	yPct: number;
+	scale: number;
+}
+
+export const DEFAULT_MOBILE_LAYOUT: Record<MobileButtonId, MobileSlotPos> = {
+	jump: { xPct: 88, yPct: 81, scale: 1.08 },
+	crouch: { xPct: 74, yPct: 85, scale: 0.96 },
+	sprint: { xPct: 90, yPct: 64, scale: 0.96 },
+	interact: { xPct: 75, yPct: 68, scale: 0.98 },
+	throw: { xPct: 87, yPct: 48, scale: 1.0 },
+	parry: { xPct: 73, yPct: 52, scale: 0.94 }
+};
+
+export function clampMobileSlot(slot: Partial<MobileSlotPos>, fallback: MobileSlotPos): MobileSlotPos {
+	const x = Number(slot.xPct);
+	const y = Number(slot.yPct);
+	const s = Number(slot.scale);
+	return {
+		xPct: Number.isFinite(x) ? Math.max(6, Math.min(94, Math.round(x * 10) / 10)) : fallback.xPct,
+		yPct: Number.isFinite(y) ? Math.max(14, Math.min(92, Math.round(y * 10) / 10)) : fallback.yPct,
+		scale: Number.isFinite(s) ? Math.max(0.75, Math.min(1.35, Math.round(s * 100) / 100)) : fallback.scale
+	};
+}
+
 export interface ControlConfig {
 	keys: Record<ControlAction, string>;
 	mouseSensitivity: number;
 	touchSensitivity: number;
 	invertY: boolean;
+	floatingJoystick: boolean;
+	mobileHudScale: number;
+	mobileLayout: Record<MobileButtonId, MobileSlotPos>;
 }
 
 export const DEFAULT_CONTROL_KEYS: Record<ControlAction, string> = {
@@ -68,13 +108,33 @@ export interface ControlStorageAdapter {
 
 const STORAGE_KEY = 'yg_controls_v1';
 
+function cloneMobileLayout(
+	raw?: Partial<Record<MobileButtonId, Partial<MobileSlotPos>>>
+): Record<MobileButtonId, MobileSlotPos> {
+	const out = {} as Record<MobileButtonId, MobileSlotPos>;
+	for (const id of MOBILE_BUTTON_ORDER) {
+		const def = DEFAULT_MOBILE_LAYOUT[id];
+		out[id] = raw && raw[id] ? clampMobileSlot(raw[id]!, def) : { ...def };
+	}
+	return out;
+}
+
 function createDefaultConfig(): ControlConfig {
 	return {
 		keys: { ...DEFAULT_CONTROL_KEYS },
 		mouseSensitivity: 1.0,
 		touchSensitivity: 1.0,
-		invertY: false
+		invertY: false,
+		floatingJoystick: true,
+		mobileHudScale: 1.0,
+		mobileLayout: cloneMobileLayout()
 	};
+}
+
+function clampHudScale(v: unknown): number {
+	const n = Number(v);
+	if (!Number.isFinite(n)) return 1.0;
+	return Math.max(0.75, Math.min(1.35, Math.round(n * 100) / 100));
 }
 
 function clampSens(v: unknown): number {
@@ -130,6 +190,9 @@ export class ControlBindingsStore {
 			this.config.mouseSensitivity = clampSens(parsed.mouseSensitivity);
 			this.config.touchSensitivity = clampSens(parsed.touchSensitivity);
 			this.config.invertY = Boolean(parsed.invertY);
+			this.config.floatingJoystick = parsed.floatingJoystick !== false;
+			this.config.mobileHudScale = clampHudScale(parsed.mobileHudScale);
+			this.config.mobileLayout = cloneMobileLayout(parsed.mobileLayout);
 		} catch {
 			// Ignore invalid stored config
 		}
@@ -154,8 +217,34 @@ export class ControlBindingsStore {
 			keys: { ...this.config.keys },
 			mouseSensitivity: this.config.mouseSensitivity,
 			touchSensitivity: this.config.touchSensitivity,
-			invertY: this.config.invertY
+			invertY: this.config.invertY,
+			floatingJoystick: this.config.floatingJoystick,
+			mobileHudScale: this.config.mobileHudScale,
+			mobileLayout: cloneMobileLayout(this.config.mobileLayout)
 		};
+	}
+
+	setFloatingJoystick(on: boolean): void {
+		this.config.floatingJoystick = Boolean(on);
+		this.save();
+	}
+
+	setMobileHudScale(scale: number): void {
+		this.config.mobileHudScale = clampHudScale(scale);
+		this.save();
+	}
+
+	setMobileSlot(id: MobileButtonId, pos: Partial<MobileSlotPos>): void {
+		const cur = this.config.mobileLayout[id] ?? DEFAULT_MOBILE_LAYOUT[id];
+		this.config.mobileLayout[id] = clampMobileSlot(pos, cur);
+		this.save();
+	}
+
+	resetMobileLayout(): void {
+		this.config.mobileLayout = cloneMobileLayout();
+		this.config.mobileHudScale = 1.0;
+		this.config.floatingJoystick = true;
+		this.save();
 	}
 
 	getKey(action: ControlAction): string {

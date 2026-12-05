@@ -23,6 +23,7 @@
 	import SaveProfileModal from '$lib/components/SaveProfileModal.svelte';
 	import PortalSlotModal from '$lib/components/PortalSlotModal.svelte';
 	import GameMenuModal from '$lib/components/GameMenuModal.svelte';
+	import MobileHudEditor from '$lib/components/MobileHudEditor.svelte';
 
 	let worldRef: YegeneticsWorld | null = null;
 	let entering2dFrom3d = $state(false);
@@ -36,6 +37,15 @@
 		}
 		const unsubBridge = initCommandNetworkBridge();
 		const unsubMap = networkManager.onCustomMapReceived((ev) => {
+			if (appState.mode === 'custom' && !ev.autoPull && !appState.activeCustomIsHost) {
+				appState.openCustomMap(ev.map, {
+					slotIndex: appState.activeCustomSlotIndex,
+					builder: false,
+					isHost: false
+				});
+				appState.showToast(`[${ev.fromName}] ${ev.map.name} (SYNC)`, 2200);
+				return;
+			}
 			appState.pendingP2pMap = { fromName: ev.fromName, map: ev.map, receivedAt: Date.now() };
 			appState.showToast(`[${ev.fromName}] ${ev.map.name} (.json)`, 3400);
 		});
@@ -44,6 +54,10 @@
 			if (e.key !== 'Escape') return;
 			if (typeof document !== 'undefined' && document.pointerLockElement) return;
 			if (appState.readerItemId) return;
+			if (appState.mobileHudEditorOpen) {
+				appState.mobileHudEditorOpen = false;
+				return;
+			}
 			if (appState.terminalOpen) {
 				appState.terminalOpen = false;
 				return;
@@ -196,7 +210,7 @@
 				class="inv-btn join"
 				onclick={() => {
 					appState.pendingP2pMap = null;
-					appState.openCustomMap(invite.map, { slotIndex: null, builder: false });
+					appState.openCustomMap(invite.map, { slotIndex: null, builder: false, isHost: false });
 				}}
 			>
 				{t('builder.joinNow', appState.lang)}
@@ -210,7 +224,7 @@
 					mapSlotStore.setSlot(emptyIdx, invite.map);
 					appState.notifyPortalSlotsChanged();
 					appState.pendingP2pMap = null;
-					appState.openCustomMap(invite.map, { slotIndex: emptyIdx, builder: false });
+					appState.openCustomMap(invite.map, { slotIndex: emptyIdx, builder: false, isHost: false });
 				}}
 			>
 				{t('builder.saveAndJoin', appState.lang)}
@@ -238,6 +252,7 @@
 <SaveProfileModal />
 <PortalSlotModal />
 <GameMenuModal onSwitchMode={switchMode} />
+<MobileHudEditor />
 <HelpModal />
 <TerminalOverlay />
 <PwaManager />

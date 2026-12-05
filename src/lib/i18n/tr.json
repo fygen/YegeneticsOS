@@ -71,7 +71,11 @@
     "exitFps": "FPS Çıkış",
     "enterFps": "FPS Kilidi [F]",
     "morphTo2d": "2D NEON DEVRE TÜNELİNE GEÇİLİYOR...",
-    "morphTo3d": "YEGENETICS 3D BAŞLATILIYOR..."
+    "morphTo3d": "YEGENETICS 3D BAŞLATILIYOR...",
+    "climbUp": "YÜKSEL",
+    "climbDown": "ALÇAL",
+    "rotateShort": "DÖN 90°",
+    "gliding": "SÜZÜLÜYOR"
   },
   "arcade": {
     "title": "NEON RICOCHET",
@@ -282,6 +286,13 @@
     "invertY": "Dikey Eksen Ters (Invert Y)",
     "pressAnyKey": "Tuşa bas...",
     "reset": "Varsayılana Sıfırla",
+    "floatingJoystick": "Yüzen Sol-Ekran Joystick",
+    "mobileScale": "Mobil Tuş Ölçeği",
+    "editMobileHud": "Mobil Tuş Düzenini Özelleştir",
+    "hudEditorTitle": "Mobil Tuş Düzenleyici (Sürükle & Ölçekle)",
+    "floatZoneHint": "Yüzen Joystick: Sol ekrana dokunduğun yerden başlar",
+    "fixedJoyHint": "Sabit Joystick: Sol alt çemberden kontrol edilir",
+    "saveClose": "Kaydet & Kapat",
     "actions": {
       "forward": "İleri",
       "backward": "Geri",
@@ -327,6 +338,9 @@
     "regionSelect": "Kutu Seç",
     "copyCount": "Kopyala",
     "stamp": "Yapıştır",
+    "coopBuild": "Ortak İnşa",
+    "launchMode": "Modla Başlat",
+    "toolsDrawer": "Araçlar",
     "factions": {
       "enemy": "Düşman",
       "friendly": "Dost",
@@ -342,6 +356,7 @@
       "slope": "Motor Eğimi",
       "jump-pad": "Zıplama Pedi",
       "cycle": "Neon Motor",
+      "copter": "NeoCopter",
       "energy-node": "Enerji Küresi",
       "bot": "AI Bot",
       "player-spawn": "Oyuncu Spawn",

@@ -17,6 +17,7 @@ export interface VehicleEntity {
 	color: string;
 	group: THREE.Group;
 	wheelMeshes: THREE.Mesh[];
+	rotorMeshes?: THREE.Mesh[];
 }
 
 export interface VehicleInputState {
@@ -24,6 +25,7 @@ export interface VehicleInputState {
 	turn: number;
 	boost: boolean;
 	jumpPressed: boolean;
+	climb?: number;
 }
 
 export interface VehicleHudState {
@@ -62,6 +64,11 @@ export class PulseCycleManager {
 	private canopyGeo = new THREE.BoxGeometry(0.56, 0.34, 0.92);
 	private wheelGeo = new THREE.TorusGeometry(0.38, 0.1, 8, 18);
 	private visorGeo = new THREE.BoxGeometry(0.62, 0.1, 0.12);
+	private copterBodyGeo = new THREE.BoxGeometry(1.15, 0.85, 2.1);
+	private copterBodyEdgesGeo = new THREE.EdgesGeometry(this.copterBodyGeo);
+	private copterBoomGeo = new THREE.BoxGeometry(0.24, 0.24, 1.85);
+	private copterBladeGeo = new THREE.BoxGeometry(3.4, 0.04, 0.18);
+	private copterSkidGeo = new THREE.BoxGeometry(0.1, 0.1, 2.2);
 	private darkHullMat = new THREE.MeshBasicMaterial({ color: 0x050e18 });
 	private disposables: Array<{ dispose: () => void }> = [];
 
@@ -128,6 +135,75 @@ export class PulseCycleManager {
 			color,
 			group,
 			wheelMeshes: [frontWheel, rearWheel]
+		};
+		this.cycles.push(entity);
+		return entity;
+	}
+
+	spawnCopter(x: number, y: number, z: number, yaw = 0, color = '#00f0ff'): VehicleEntity {
+		if (this.cycles.length >= MAX_CYCLES) {
+			const oldest = this.cycles.find((c) => c.id !== this.activeCycleId) ?? this.cycles[0];
+			this.removeCycle(oldest.id);
+		}
+
+		this.idSeq += 1;
+		const id = `copter-${this.idSeq}`;
+		const group = new THREE.Group();
+		group.position.set(x, y, z);
+		group.rotation.y = yaw;
+
+		const edgeMat = new THREE.LineBasicMaterial({ color });
+		const glowMat = new THREE.MeshBasicMaterial({ color });
+		this.disposables.push(edgeMat, glowMat);
+
+		const cabin = new THREE.Mesh(this.copterBodyGeo, this.darkHullMat);
+		cabin.position.y = 0.72;
+		const cabinLines = new THREE.LineSegments(this.copterBodyEdgesGeo, edgeMat);
+		cabinLines.position.copy(cabin.position);
+		group.add(cabin, cabinLines);
+
+		const boom = new THREE.Mesh(this.copterBoomGeo, this.darkHullMat);
+		boom.position.set(0, 0.78, 1.45);
+		const boomEdge = new THREE.LineSegments(new THREE.EdgesGeometry(this.copterBoomGeo), edgeMat);
+		boomEdge.position.copy(boom.position);
+		group.add(boom, boomEdge);
+		this.disposables.push(boomEdge.geometry);
+
+		const skidL = new THREE.Mesh(this.copterSkidGeo, glowMat);
+		skidL.position.set(-0.62, 0.08, 0);
+		const skidR = new THREE.Mesh(this.copterSkidGeo, glowMat);
+		skidR.position.set(0.62, 0.08, 0);
+		group.add(skidL, skidR);
+
+		const mainRotor1 = new THREE.Mesh(this.copterBladeGeo, glowMat);
+		mainRotor1.position.set(0, 1.32, 0);
+		const mainRotor2 = new THREE.Mesh(this.copterBladeGeo, glowMat);
+		mainRotor2.position.set(0, 1.32, 0);
+		mainRotor2.rotation.y = Math.PI / 2;
+		const rotorHub = new THREE.Group();
+		rotorHub.position.set(0, 1.32, 0);
+		mainRotor1.position.set(0, 0, 0);
+		mainRotor2.position.set(0, 0, 0);
+		rotorHub.add(mainRotor1, mainRotor2);
+		group.add(rotorHub);
+
+		this.scene.add(group);
+
+		const entity: VehicleEntity = {
+			id,
+			kind: 'copter',
+			pos: group.position,
+			yaw,
+			velY: 0,
+			speed: 0,
+			roll: 0,
+			wasOnSlope: false,
+			lastSlopeRatio: 0.45,
+			lastSlopeTopY: 0,
+			color,
+			group,
+			wheelMeshes: [],
+			rotorMeshes: [mainRotor1, mainRotor2]
 		};
 		this.cycles.push(entity);
 		return entity;
@@ -245,7 +321,12 @@ export class PulseCycleManager {
 
 		if (this.boostSoundCooldown > 0) this.boostSoundCooldown -= clampedDt;
 
-		// Steering & acceleration
+		// Spin rotors idly on grounded copters too? Keep spinning faster when flown
+		if (active.kind === 'copter') {
+			return this.updateCopterFlight(clampedDt, active, input, camera, obstacles, bounds, energyOpts);
+		}
+
+		// Steering & acceleration (Neon Motor)
 		let canBoost = false;
 		if (input.boost && Math.abs(input.forward) > 0.05) {
 			canBoost = energyOpts.hasInfiniteEnergy || energyOpts.consumeEnergy(22 * clampedDt);
@@ -383,6 +464,95 @@ export class PulseCycleManager {
 		};
 	}
 
+	private updateCopterFlight(
+		clampedDt: number,
+		active: VehicleEntity,
+		input: VehicleInputState,
+		camera: THREE.PerspectiveCamera,
+		obstacles: BoxObstacle[],
+		bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+		energyOpts: VehicleEnergyOptions
+	): { boosting: boolean; speedKmh: number } {
+		let canBoost = false;
+		if (input.boost && (Math.abs(input.forward) > 0.05 || (input.climb ?? 0) !== 0)) {
+			canBoost = energyOpts.hasInfiniteEnergy || energyOpts.consumeEnergy(20 * clampedDt);
+			if (canBoost && this.boostSoundCooldown <= 0) {
+				soundEngine.playBoostPulse();
+				this.boostSoundCooldown = 0.45;
+			}
+		}
+
+		const topSpeed = (canBoost ? 30 : 20) * energyOpts.speedMul;
+		const targetSpeed = input.forward > 0 ? topSpeed * input.forward : input.forward < 0 ? 12 * input.forward : 0;
+		active.speed += (targetSpeed - active.speed) * Math.min(1, clampedDt * 8);
+
+		active.yaw -= input.turn * 2.2 * clampedDt;
+		const targetRoll = THREE.MathUtils.clamp(input.turn * 0.28, -0.32, 0.32);
+		active.roll += (targetRoll - active.roll) * Math.min(1, clampedDt * 9);
+
+		const climbDir = input.climb ?? (input.jumpPressed ? 1 : 0);
+		const climbTarget = climbDir * (canBoost ? 13 : 9.5) * energyOpts.jumpMul;
+		active.velY += (climbTarget - active.velY) * Math.min(1, clampedDt * 8);
+
+		const fwdX = -Math.sin(active.yaw);
+		const fwdZ = -Math.cos(active.yaw);
+		const dx = fwdX * active.speed * clampedDt;
+		const dz = fwdZ * active.speed * clampedDt;
+
+		const radius = 1.05;
+		const nextX = active.pos.x + dx;
+		if (!this.collidesBox(nextX, active.pos.z, active.pos.y, radius, obstacles)) {
+			active.pos.x = THREE.MathUtils.clamp(nextX, bounds.minX, bounds.maxX);
+		} else {
+			active.speed *= 0.25;
+		}
+		const nextZ = active.pos.z + dz;
+		if (!this.collidesBox(active.pos.x, nextZ, active.pos.y, radius, obstacles)) {
+			active.pos.z = THREE.MathUtils.clamp(nextZ, bounds.minZ, bounds.maxZ);
+		} else {
+			active.speed *= 0.25;
+		}
+
+		const support = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles).y;
+		active.pos.y = THREE.MathUtils.clamp(active.pos.y + active.velY * clampedDt, support, 44);
+		if (active.pos.y <= support + 0.01 && active.velY < 0) active.velY = 0;
+
+		active.group.rotation.y = active.yaw;
+		active.group.rotation.z = active.roll;
+		const targetPitch = -THREE.MathUtils.clamp((active.speed / 22) * 0.22, -0.22, 0.22);
+		active.group.rotation.x += (targetPitch - active.group.rotation.x) * Math.min(1, clampedDt * 10);
+
+		if (active.rotorMeshes) {
+			for (let i = 0; i < active.rotorMeshes.length; i++) {
+				active.rotorMeshes[i].rotation.y += clampedDt * (canBoost ? 34 : 24);
+			}
+		}
+
+		if (this.cameraMode === 'first') {
+			this._camTarget.set(active.pos.x + fwdX * 0.45, active.pos.y + 0.95, active.pos.z + fwdZ * 0.45);
+			camera.position.lerp(this._camTarget, Math.min(1, clampedDt * 16));
+			this._camLook.set(active.pos.x + fwdX * 14, active.pos.y + 0.72, active.pos.z + fwdZ * 14);
+			camera.lookAt(this._camLook);
+		} else {
+			const chaseDist = canBoost ? 7.2 : 6.2;
+			this._camTarget.set(active.pos.x - fwdX * chaseDist, active.pos.y + 3.1, active.pos.z - fwdZ * chaseDist);
+			camera.position.lerp(this._camTarget, Math.min(1, clampedDt * 10));
+			this._camLook.set(active.pos.x + fwdX * 5, active.pos.y + 0.9, active.pos.z + fwdZ * 5);
+			camera.lookAt(this._camLook);
+		}
+
+		const targetFov = canBoost ? 82 : 70;
+		if (Math.abs(camera.fov - targetFov) > 0.1) {
+			camera.fov += (targetFov - camera.fov) * Math.min(1, clampedDt * 8);
+			camera.updateProjectionMatrix();
+		}
+
+		return {
+			boosting: canBoost,
+			speedKmh: Math.round(Math.hypot(active.speed, active.velY) * 4.2)
+		};
+	}
+
 	private collidesBox(x: number, z: number, y: number, r: number, obstacles: BoxObstacle[]): boolean {
 		const vehicleHeight = 1.45;
 		for (let i = 0; i < obstacles.length; i++) {
@@ -443,6 +613,11 @@ export class PulseCycleManager {
 		this.canopyGeo.dispose();
 		this.wheelGeo.dispose();
 		this.visorGeo.dispose();
+		this.copterBodyGeo.dispose();
+		this.copterBodyEdgesGeo.dispose();
+		this.copterBoomGeo.dispose();
+		this.copterBladeGeo.dispose();
+		this.copterSkidGeo.dispose();
 		this.darkHullMat.dispose();
 	}
 }

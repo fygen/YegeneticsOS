@@ -21,6 +21,7 @@ import {
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -40,6 +41,7 @@ import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig }
 import { networkManager } from '$lib/net/NetworkManager';
 import { appState } from '$lib/stores/appState.svelte';
 import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
+import { GliderRig } from '$lib/three/GliderRig';
 import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
 import type {
@@ -57,6 +59,7 @@ import type {
 export type BuilderToolKind =
 	| MapObjectKind
 	| 'cycle'
+	| 'copter'
 	| 'energy-node'
 	| 'bot'
 	| 'player-spawn'
@@ -73,6 +76,7 @@ export const BUILDER_TOOL_ORDER: BuilderToolKind[] = [
 	'slope',
 	'jump-pad',
 	'cycle',
+	'copter',
 	'energy-node',
 	'bot',
 	'player-spawn',
@@ -134,6 +138,9 @@ export interface BuilderHudState {
 	totalCheckpoints: number;
 	hasFinish: boolean;
 	bestRaceSec: number | null;
+	isHost: boolean;
+	allowGuestBuild: boolean;
+	gliding: boolean;
 }
 
 export interface CustomWorldCallbacks {
@@ -174,6 +181,7 @@ const DEFAULT_TOOL_SPECS: Record<BuilderToolKind, { sx: number; sy: number; sz: 
 	slope: { sx: 4, sy: 4, sz: 8, color: '#ffe600' },
 	'jump-pad': { sx: 2, sy: 0.3, sz: 2, color: '#ff3366' },
 	cycle: { sx: 1.4, sy: 1.3, sz: 2.5, color: '#00f0ff' },
+	copter: { sx: 2.2, sy: 1.8, sz: 3.4, color: '#00f0ff' },
 	'energy-node': { sx: 1.2, sy: 1.2, sz: 1.2, color: '#00ff9d' },
 	bot: { sx: 1.2, sy: 2.0, sz: 1.2, color: '#ff3355' },
 	'player-spawn': { sx: 2.0, sy: 0.5, sz: 2.0, color: '#00f0ff' },
@@ -364,6 +372,12 @@ export class CustomMapWorld implements SceneRuntime {
 	private lastVehicleHudAt = 0;
 	private lastBuilderHudAt = 0;
 	private unsubThrow: () => void;
+	private unsubMapOp: () => void;
+	private unsubMapReq: () => void;
+	private gliderRig = new GliderRig(appState.netColor || '#00f0ff');
+	private isHost: boolean;
+	private allowGuestBuild = false;
+	private mapRev = 0;
 
 	private readonly _fwd = new THREE.Vector3();
 	private readonly _right = new THREE.Vector3();
@@ -378,13 +392,15 @@ export class CustomMapWorld implements SceneRuntime {
 		container: HTMLElement,
 		initialMap: WorldMapSchema,
 		callbacks: CustomWorldCallbacks,
-		options?: { startInBuilder?: boolean; quality?: QualityLevel; isTouch?: boolean }
+		options?: { startInBuilder?: boolean; quality?: QualityLevel; isTouch?: boolean; isHost?: boolean }
 	) {
 		this.container = container;
 		this.callbacks = callbacks;
 		this.qualityMode = options?.quality ?? 'auto';
 		this.isTouch = options?.isTouch ?? false;
 		this.buildMode = options?.startInBuilder ?? true;
+		this.isHost = options?.isHost ?? true;
+		appState.customCoopBuild = this.allowGuestBuild;
 
 		this.toolSizes = Object.fromEntries(
 			BUILDER_TOOL_ORDER.map((k) => [k, { sx: DEFAULT_TOOL_SPECS[k].sx, sy: DEFAULT_TOOL_SPECS[k].sy, sz: DEFAULT_TOOL_SPECS[k].sz }])
@@ -422,6 +438,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.scene.fog = new THREE.FogExp2(0x010409, this.rules.fog);
 		this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 240);
 		this.scene.add(this.camera);
+		this.camera.add(this.gliderRig.group);
 		this.scene.add(this.mapRenderer.group);
 		this.scene.add(this.builderMarkersGroup);
 		this.scene.add(this.interactableVisualGroup);
@@ -484,6 +501,10 @@ export class CustomMapWorld implements SceneRuntime {
 			onLand: (imp) => soundEngine.playLand(imp),
 			onSlide: () => soundEngine.playSlide(),
 			onMantle: () => soundEngine.playMantle(),
+			onGlideChange: (gliding) => {
+				appState.gliding = gliding;
+			},
+			consumeGlideEnergy: (amt) => appState.hasInfiniteEnergy() || appState.consumeEnergy(amt),
 			isPaused: () => appState.isInputBlocked() || this.callbacks.isModalOpen() || (this.buildMode && this.skyCamera)
 		});
 		this.controls.setFlyMode(this.buildMode);
@@ -567,6 +588,47 @@ export class CustomMapWorld implements SceneRuntime {
 		this.unsubThrow = networkManager.onThrow((ev) => {
 			if (ev.scene === 'custom') this.spawnCustomDisc(ev);
 		});
+		this.unsubMapOp = networkManager.onMapOp((pkt) => {
+			const senderIsHost = !this.isHost;
+			if (
+				!canPeerApplyLiveOp({
+					isHost: this.isHost,
+					allowGuestBuild: this.allowGuestBuild,
+					isSenderHost: senderIsHost,
+					op: pkt.payload.op
+				})
+			) {
+				return;
+			}
+			if ((pkt.payload.op === 'add-obj' || pkt.payload.op === 'del-obj') && pkt.mapId !== this.map.id) {
+				return;
+			}
+			const res = applyMapLiveOp(this.map, pkt.payload);
+			if (res.coopBuildChanged !== undefined) {
+				this.allowGuestBuild = res.coopBuildChanged;
+				appState.customCoopBuild = this.allowGuestBuild;
+				if (!this.allowGuestBuild && !this.isHost && this.buildMode) {
+					this.setBuildMode(false);
+				} else {
+					this.emitBuilderHud(true);
+				}
+			}
+			if (res.changed) {
+				this.map = this.cloneMap(res.map);
+				this.rebuildFromSchema();
+				this.emitBuilderHud(true);
+			}
+		});
+		this.unsubMapReq = networkManager.onMapSyncRequest(() => {
+			if (!this.isHost) return;
+			networkManager.broadcastCustomMap(this.getMapSnapshot(), false);
+			if (this.allowGuestBuild) {
+				this.emitLiveOp({ op: 'coop-perm', allowGuestBuild: true });
+			}
+		});
+		if (!this.isHost) {
+			networkManager.requestActiveMapSync();
+		}
 
 		this.container.addEventListener('mousedown', this.onMouseDown);
 		this.container.addEventListener('mousemove', this.onMouseMove);
@@ -707,13 +769,24 @@ export class CustomMapWorld implements SceneRuntime {
 		const vehicles = this.map.vehicles ?? [];
 		for (let i = 0; i < vehicles.length; i++) {
 			const v = vehicles[i];
-			this.vehicles.spawnCycle(v.x, v.y, v.z, v.ry ?? 0, v.c ?? this.map.theme ?? '#00f0ff');
-			this.addPickBox(
-				'vehicle',
-				i,
-				{ x: v.x, y: v.y, z: v.z, sx: 1.4, sy: 1.3, sz: 2.5, ry: v.ry ?? 0 },
-				'NEON MOTOR'
-			);
+			const col = v.c ?? this.map.theme ?? '#00f0ff';
+			if (v.t === 'copter') {
+				this.vehicles.spawnCopter(v.x, v.y, v.z, v.ry ?? 0, col);
+				this.addPickBox(
+					'vehicle',
+					i,
+					{ x: v.x, y: v.y, z: v.z, sx: 2.2, sy: 1.8, sz: 3.4, ry: v.ry ?? 0 },
+					'NEOCOPTER'
+				);
+			} else {
+				this.vehicles.spawnCycle(v.x, v.y, v.z, v.ry ?? 0, col);
+				this.addPickBox(
+					'vehicle',
+					i,
+					{ x: v.x, y: v.y, z: v.z, sx: 1.4, sy: 1.3, sz: 2.5, ry: v.ry ?? 0 },
+					'NEON MOTOR'
+				);
+			}
 		}
 
 		// Energy nodes + pick boxes
@@ -1087,6 +1160,7 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	setBuildMode(enabled: boolean) {
+		if (enabled && !this.isHost && !this.allowGuestBuild) return;
 		this.buildMode = enabled;
 		this.controls.setFlyMode(enabled);
 		this.dragFillStart = null;
@@ -1268,6 +1342,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.rebuildFromSchema();
 		this.updateGhostVisual();
 		this.updateRegionVisuals();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 		return true;
@@ -1290,11 +1365,102 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitBuilderHud(true);
 	}
 
+	private emitLiveOp(payload: MapLiveOp) {
+		if (!this.isHost && !this.allowGuestBuild) return;
+		this.mapRev += 1;
+		networkManager.broadcastMapOp({
+			mapId: this.map.id,
+			rev: this.mapRev,
+			payload
+		});
+	}
+
+	setAllowGuestBuild(on: boolean) {
+		if (!this.isHost) return;
+		this.allowGuestBuild = on;
+		appState.customCoopBuild = on;
+		this.emitLiveOp({ op: 'coop-perm', allowGuestBuild: on });
+		this.emitBuilderHud(true);
+	}
+
+	loadMap(nextMap: WorldMapSchema, opts?: { builder?: boolean; isHost?: boolean }) {
+		if (typeof opts?.isHost === 'boolean') {
+			this.isHost = opts.isHost;
+		}
+		this.map = this.cloneMap(nextMap);
+		const presetId: WorldPresetId =
+			this.map.mode === 'disc'
+				? 'arena'
+				: this.map.mode === 'moto'
+					? 'moto'
+					: this.map.mode === 'purge'
+						? 'purge'
+						: 'sandbox';
+		this.rules = createWorldRules(presetId);
+		if (this.map.rules) {
+			Object.assign(this.rules, this.map.rules);
+		}
+		this.setGravityMode(this.rules.gravity);
+		if (this.scene.fog instanceof THREE.FogExp2) {
+			this.scene.fog.density = this.rules.fog;
+		}
+		this.arenaBounds = {
+			minX: this.map.bounds.minX,
+			maxX: this.map.bounds.maxX,
+			minY: 0,
+			maxY: this.map.bounds.maxY,
+			minZ: this.map.bounds.minZ,
+			maxZ: this.map.bounds.maxZ
+		};
+		this.controls.setBounds(
+			this.map.bounds.minX + 0.8,
+			this.map.bounds.maxX - 0.8,
+			this.map.bounds.minZ + 0.8,
+			this.map.bounds.maxZ - 0.8
+		);
+		this.undoStack = [];
+		this.redoStack = [];
+		this.hoveredTarget = null;
+		this.hoverWireMesh.visible = false;
+		this.setupFloorAndBorder();
+		if (typeof opts?.builder === 'boolean') {
+			const canBuild = opts.builder && (this.isHost || this.allowGuestBuild);
+			this.setBuildMode(canBuild);
+		} else {
+			this.rebuildFromSchema();
+		}
+		const sp = this.pickPlaySpawn(false);
+		this.controls.setPose(
+			sp.x,
+			this.buildMode ? Math.max(3.5, sp.y + 3.5) : Math.max(1.75, sp.y + 1.75),
+			sp.z,
+			sp.ry ?? 0,
+			-0.04
+		);
+		this.emitBuilderHud(true);
+		this.emitCombatHud(true);
+		this.emitVehicleHud(0, false, true);
+	}
+
+	launchPlayInPreset(preset: WorldPresetId) {
+		this.map.mode =
+			preset === 'arena' ? 'disc' : preset === 'moto' ? 'moto' : preset === 'purge' ? 'purge' : 'sandbox';
+		this.applyPreset(preset);
+		this.setBuildMode(false);
+		const sp = this.pickPlaySpawn(false);
+		this.controls.setPose(sp.x, Math.max(1.75, sp.y + 1.75), sp.z, sp.ry ?? 0, -0.04);
+		if (this.isHost) {
+			this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
+		}
+		soundEngine.playUiClick();
+	}
+
 	setMapMode(mode: WorldMapSchema['mode']) {
 		this.map.mode = mode;
 		const presetId: WorldPresetId =
 			mode === 'disc' ? 'arena' : mode === 'moto' ? 'moto' : mode === 'purge' ? 'purge' : 'sandbox';
 		this.applyPreset(presetId);
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitBuilderHud(true);
 	}
 
@@ -1304,10 +1470,11 @@ export class CustomMapWorld implements SceneRuntime {
 		this.arenaBounds = { minX: -h, maxX: h, minY: 0, maxY: this.map.bounds.maxY, minZ: -h, maxZ: h };
 		this.controls.setBounds(-h + 0.8, h - 0.8, -h + 0.8, h - 0.8);
 		this.setupFloorAndBorder();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitBuilderHud(true);
 	}
 
-	private handlePrimaryBuildAction(): boolean {
+	handlePrimaryBuildAction(): boolean {
 		if (!this.buildMode) return false;
 		if (this.regionMode === 'cornerA') {
 			this.regionCornerA = { x: this.ghostPos.x, y: this.ghostPos.y, z: this.ghostPos.z };
@@ -1342,6 +1509,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.pushUndoSnapshot();
 		this.map.objects.push(...stamped);
 		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		soundEngine.playEnergyPickup();
 		this.emitBuilderHud(true);
 		return true;
@@ -1355,12 +1523,13 @@ export class CustomMapWorld implements SceneRuntime {
 		const ry = (this.rotationDeg * Math.PI) / 180;
 		const spec = this.toolSizes[this.currentTool];
 		const color = this.toolColors[this.currentTool];
+		let placedObj: MapObjectDef | null = null;
 
-		if (this.currentTool === 'cycle') {
+		if (this.currentTool === 'cycle' || this.currentTool === 'copter') {
 			if (!this.map.vehicles) this.map.vehicles = [];
 			if (this.map.vehicles.length >= 12) return false;
 			if (!skipSnapshot) this.pushUndoSnapshot();
-			const v: MapVehicleDef = { t: 'cycle', x: gx, y: gy, z: gz, ry, c: color };
+			const v: MapVehicleDef = { t: this.currentTool, x: gx, y: gy, z: gz, ry, c: color };
 			this.map.vehicles.push(v);
 		} else if (this.currentTool === 'energy-node') {
 			if (!this.map.energyNodes) this.map.energyNodes = [];
@@ -1431,10 +1600,16 @@ export class CustomMapWorld implements SceneRuntime {
 				c: color
 			};
 			this.map.objects.push(obj);
+			placedObj = obj;
 		}
 
 		this.rebuildFromSchema();
 		if (!skipSnapshot) {
+			if (placedObj) {
+				this.emitLiveOp({ op: 'add-obj', obj: placedObj });
+			} else {
+				this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
+			}
 			soundEngine.playEnergyPickup();
 			this.emitBuilderHud(true);
 		}
@@ -1456,6 +1631,11 @@ export class CustomMapWorld implements SceneRuntime {
 			this.hoveredTarget = null;
 			this.hoverWireMesh.visible = false;
 			this.rebuildFromSchema();
+			if (h.category === 'object') {
+				this.emitLiveOp({ op: 'del-obj', index: h.index });
+			} else {
+				this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
+			}
 			soundEngine.playUiClick();
 			this.emitBuilderHud(true);
 			return true;
@@ -1479,6 +1659,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.pushUndoSnapshot();
 		this.map.objects.splice(bestIdx, 1);
 		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'del-obj', index: bestIdx });
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 		return true;
@@ -1490,6 +1671,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.redoStack.push(this.cloneMap(this.map));
 		this.map = this.cloneMap(prev);
 		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 		return true;
@@ -1501,6 +1683,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.undoStack.push(this.cloneMap(this.map));
 		this.map = this.cloneMap(next);
 		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 		return true;
@@ -1515,6 +1698,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.map.playerSpawns = [];
 		this.map.interactables = [];
 		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitBuilderHud(true);
 	}
 
@@ -1620,6 +1804,7 @@ export class CustomMapWorld implements SceneRuntime {
 						this.ghostPos.set(pt.x, pt.y, pt.z);
 						this.placeAtGhost(true);
 					}
+					this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 					soundEngine.playEnergyPickup();
 					this.emitBuilderHud(true);
 				}
@@ -1697,18 +1882,55 @@ export class CustomMapWorld implements SceneRuntime {
 		} else {
 			if (controlBindings.matchesAction('camera', e) && this.vehicles.isMounted()) {
 				e.preventDefault();
-				this.vehicles.toggleCameraMode();
-				this.emitVehicleHud(appState.vehicleSpeedKmh, false, true);
+				this.toggleVehicleCamera();
 			} else if (controlBindings.matchesAction('parry', e) && this.rules.combat) {
-				if (this.parryCooldown <= 0 && this.parryTimer <= 0) {
-					e.preventDefault();
-					this.parryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
-					this.parryCooldown = 0.78;
-					soundEngine.playParryDeflect();
-				}
+				e.preventDefault();
+				this.triggerParry();
 			}
 		}
 	};
+
+	setTouchJumpHeld(held: boolean) {
+		this.controls.setTouchJumpHeld(held);
+	}
+
+	setTouchCrouchHeld(held: boolean) {
+		this.controls.setTouchCrouchHeld(held);
+	}
+
+	toggleVehicleCamera() {
+		if (!this.vehicles.isMounted()) return;
+		this.vehicles.toggleCameraMode();
+		this.emitVehicleHud(appState.vehicleSpeedKmh, false, true);
+	}
+
+	triggerParry() {
+		if (this.buildMode || !this.rules.combat) return;
+		if (this.parryCooldown <= 0 && this.parryTimer <= 0) {
+			this.parryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
+			this.parryCooldown = 0.78;
+			soundEngine.playParryDeflect();
+		}
+	}
+
+	startTouchCharge() {
+		if (this.buildMode || !this.rules.discs || this.hasActiveDisc(networkManager.getLocalId()) || this.desyncTimer > 0) {
+			return;
+		}
+		this.startCharge();
+	}
+
+	updateTouchSwipe(dx: number, dy: number) {
+		if (this.charging) {
+			this.accumulateSwipe(dx, dy);
+		}
+	}
+
+	releaseTouchCharge() {
+		if (this.charging) {
+			this.releaseCharge();
+		}
+	}
 
 	// ---- Play Mode Disc, Teleporters, Race & Combat ----
 	private hasActiveDisc(ownerId: string): boolean {
@@ -2168,13 +2390,15 @@ export class CustomMapWorld implements SceneRuntime {
 					if (!this.buildMode && this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 						const moveIn = this.controls.getMoveInput();
 						const jumpPressed = this.controls.consumeJumpPress();
+						const climb = this.controls.getFlyVerticalInput();
 						const stepRes = this.vehicles.update(
 							dt,
 							{
 								forward: moveIn.forward,
 								turn: moveIn.turn,
 								boost: moveIn.boost,
-								jumpPressed
+								jumpPressed,
+								climb
 							},
 							this.camera,
 							this.allObstacles,
@@ -2258,6 +2482,9 @@ export class CustomMapWorld implements SceneRuntime {
 				});
 			}
 
+			const isGlidingNow = !this.buildMode && !this.vehicles.isMounted() && this.controls.isGliding();
+			this.gliderRig.update(dt, isGlidingNow, 0);
+
 			this.mapRenderer.updateCulling(this.camera, 140);
 
 			const activeCycle = this.vehicles.getActiveCycle();
@@ -2327,7 +2554,8 @@ export class CustomMapWorld implements SceneRuntime {
 
 			networkManager.publishPose('custom', {
 				...pose,
-				vehicle: activeCycle ? 'cycle' : 'none',
+				vehicle: activeCycle ? activeCycle.kind : 'none',
+				gliding: isGlidingNow,
 				hasDisc: !this.hasActiveDisc(networkManager.getLocalId()),
 				parryActive: this.parryTimer > 0,
 				desynced: this.desyncTimer > 0
@@ -2455,7 +2683,10 @@ export class CustomMapWorld implements SceneRuntime {
 			checkpointsPassed: this.passedCheckpoints.size,
 			totalCheckpoints,
 			hasFinish,
-			bestRaceSec: this.bestRaceSec
+			bestRaceSec: this.bestRaceSec,
+			isHost: this.isHost,
+			allowGuestBuild: this.allowGuestBuild,
+			gliding: this.controls.isGliding()
 		});
 	}
 
@@ -2484,11 +2715,12 @@ export class CustomMapWorld implements SceneRuntime {
 		if (!force && now - this.lastVehicleHudAt < 100) return;
 		this.lastVehicleHudAt = now;
 		const mounted = this.vehicles.isMounted();
+		const active = this.vehicles.getActiveCycle();
 		const pos = this.getPlayerPosition();
 		const near = !this.buildMode && !mounted && Boolean(this.vehicles.findNearestCycle(pos.x, pos.z));
 		this.callbacks.onVehicleHud?.({
 			mounted,
-			vehicleKind: mounted ? 'cycle' : 'none',
+			vehicleKind: active ? active.kind : 'none',
 			speedKmh,
 			boosting,
 			cameraMode: this.vehicles.getCameraMode(),
@@ -2528,6 +2760,7 @@ export class CustomMapWorld implements SceneRuntime {
 		}
 		this.handMat.color.set(hex);
 		this.previewMat.color.set(hex);
+		this.gliderRig.setColor(hex);
 		this.emitBuilderHud(true);
 	}
 
@@ -2574,6 +2807,10 @@ export class CustomMapWorld implements SceneRuntime {
 			const c = this.vehicles.spawnCycle(sx, sy, sz, yaw, color);
 			return { ok: true, label: 'Pulse Cycle', pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z, yaw: c.yaw } };
 		}
+		if (kind === 'copter') {
+			const c = this.vehicles.spawnCopter(sx, sy, sz, yaw, color);
+			return { ok: true, label: 'NeoCopter', pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z, yaw: c.yaw } };
+		}
 		const placed = this.spawner.spawn(kind as DynamicPropKind, sx, sy, sz, yaw, color);
 		this.syncObstacles();
 		return { ok: true, label: kind, pos: { x: placed.x, y: placed.y, z: placed.z, yaw } };
@@ -2598,6 +2835,7 @@ export class CustomMapWorld implements SceneRuntime {
 		if (patch.fog !== undefined && this.scene.fog instanceof THREE.FogExp2) {
 			this.scene.fog.density = this.rules.fog;
 		}
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitCombatHud(true);
 		this.emitBuilderHud(true);
 		return { ...this.rules };
@@ -2658,8 +2896,12 @@ export class CustomMapWorld implements SceneRuntime {
 		commandBus.unregisterActiveScene(this.sceneId);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
+		appState.gliding = false;
+		appState.customCoopBuild = false;
 		cancelAnimationFrame(this.rafId);
 		this.unsubThrow();
+		this.unsubMapOp();
+		this.unsubMapReq();
 		this.container.removeEventListener('mousedown', this.onMouseDown);
 		this.container.removeEventListener('mousemove', this.onMouseMove);
 		this.container.removeEventListener('wheel', this.onWheel);
@@ -2670,6 +2912,7 @@ export class CustomMapWorld implements SceneRuntime {
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
+		this.gliderRig.dispose();
 		this.vehicles.dispose();
 		this.spawner.dispose();
 		this.remoteAvatars.dispose();

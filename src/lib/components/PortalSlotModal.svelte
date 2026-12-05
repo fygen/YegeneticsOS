@@ -19,11 +19,28 @@
 		PORTAL_SLOT_COUNT
 	} from '$lib/engine/MapSlotStore';
 	import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
+	import type { WorldPresetId } from '$lib/types';
 
 	let slots = $state<Array<WorldMapSchema | null>>(mapSlotStore.getSlots());
 	let statusMsg = $state<string | null>(null);
 	let uploadTargetSlot = $state<number>(0);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
+	let slotPlayMode = $state<Record<number, WorldPresetId>>({});
+
+	const PLAY_PRESETS: Array<{ id: WorldPresetId; label: string }> = [
+		{ id: 'sandbox', label: 'SANDBOX' },
+		{ id: 'arena', label: 'ARENA' },
+		{ id: 'coop', label: 'CO-OP' },
+		{ id: 'moto', label: 'MOTO' }
+	];
+
+	function getPlayPreset(idx: number, map: WorldMapSchema): WorldPresetId {
+		if (slotPlayMode[idx]) return slotPlayMode[idx];
+		if (map.mode === 'disc') return 'arena';
+		if (map.mode === 'moto') return 'moto';
+		if (map.mode === 'purge') return 'purge';
+		return 'sandbox';
+	}
 
 	$effect(() => {
 		// Re-read whenever modal opens or slot version bumps
@@ -47,9 +64,10 @@
 	function playSlot(idx: number) {
 		const map = slots[idx];
 		if (!map) return;
+		const rulePreset = getPlayPreset(idx, map);
 		soundEngine.playUiClick();
 		appState.portalModalOpen = false;
-		appState.openCustomMap(map, { slotIndex: idx, builder: false });
+		appState.openCustomMap(map, { slotIndex: idx, builder: false, rulePreset, isHost: true });
 	}
 
 	function editSlot(idx: number) {
@@ -60,7 +78,7 @@
 		}
 		soundEngine.playUiClick();
 		appState.portalModalOpen = false;
-		appState.openCustomMap(map, { slotIndex: idx, builder: true });
+		appState.openCustomMap(map, { slotIndex: idx, builder: true, isHost: true });
 	}
 
 	function assignTemplate(idx: number, template: 'empty' | 'stunt' | 'arena') {
@@ -190,6 +208,22 @@
 
 						<div class="slot-actions">
 							{#if slotMap}
+								{@const selectedPreset = getPlayPreset(idx, slotMap)}
+								<div class="slot-mode-bar" role="group" aria-label={t('builder.launchMode', appState.lang)}>
+									{#each PLAY_PRESETS as mp}
+										<button
+											type="button"
+											class="mode-chip"
+											class:active={selectedPreset === mp.id}
+											onclick={() => {
+												soundEngine.playUiClick();
+												slotPlayMode = { ...slotPlayMode, [idx]: mp.id };
+											}}
+										>
+											{mp.label}
+										</button>
+									{/each}
+								</div>
 								<button type="button" class="act-btn play" onclick={() => playSlot(idx)}>
 									<Play size={13} />
 									<span>{t('portals.play', appState.lang)}</span>
@@ -438,5 +472,32 @@
 	.act-btn.danger {
 		border-color: rgba(255, 100, 100, 0.45);
 		color: #ffb0b0;
+	}
+
+	.slot-mode-bar {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		padding: 2px;
+		border-radius: 6px;
+		background: rgba(0, 14, 28, 0.9);
+		border: 1px solid rgba(0, 240, 255, 0.25);
+	}
+
+	.mode-chip {
+		padding: 4px 7px;
+		border-radius: 4px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: #8cc2d8;
+		font-family: var(--font-mono);
+		font-size: 0.66rem;
+		cursor: pointer;
+	}
+
+	.mode-chip.active {
+		border-color: rgba(0, 255, 157, 0.7);
+		background: rgba(0, 255, 157, 0.16);
+		color: #b5ffe1;
 	}
 </style>

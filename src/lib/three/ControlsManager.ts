@@ -24,6 +24,8 @@ export interface ControlsCallbacks {
 	onSlide?: () => void;
 	onMantle?: () => void;
 	onToggleTerminal?: () => void;
+	onGlideChange?: (gliding: boolean) => void;
+	consumeGlideEnergy?: (amount: number) => boolean;
 	isPaused?: () => boolean;
 }
 
@@ -41,6 +43,10 @@ export class ControlsManager {
 	private keys = new Set<string>();
 	private shiftHeld = false;
 	private crouchHeld = false;
+	private jumpHeld = false;
+	private touchJumpHeld = false;
+	private touchCrouchHeld = false;
+	private gliding = false;
 	private doubleWTapSprint = false;
 	private lastWTapTime = 0;
 	private mobileSprintToggle = false;
@@ -142,6 +148,24 @@ export class ControlsManager {
 
 	isFlyMode(): boolean {
 		return this.flyMode;
+	}
+
+	isGliding(): boolean {
+		return this.gliding;
+	}
+
+	setTouchJumpHeld(held: boolean) {
+		this.touchJumpHeld = held;
+	}
+
+	setTouchCrouchHeld(held: boolean) {
+		this.touchCrouchHeld = held;
+	}
+
+	getFlyVerticalInput(): number {
+		const up = this.keys.has('up') || this.jumpHeld || this.touchJumpHeld ? 1 : 0;
+		const down = this.crouchHeld || this.touchCrouchHeld ? 1 : 0;
+		return up - down;
 	}
 
 	consumeJumpPress(): boolean {
@@ -366,7 +390,8 @@ export class ControlsManager {
 		} else if (controlBindings.matchesAction('jump', e)) {
 			e.preventDefault();
 			this.keys.add('up');
-			if (!this.flyMode) this.triggerJump();
+			this.jumpHeld = true;
+			if (!this.flyMode && !e.repeat) this.triggerJump();
 		} else if (controlBindings.matchesAction('interact', e)) {
 			e.preventDefault();
 			this.callbacks.onInteract?.();
@@ -385,6 +410,7 @@ export class ControlsManager {
 		}
 		if (controlBindings.matchesAction('jump', e)) {
 			this.keys.delete('up');
+			this.jumpHeld = false;
 		}
 		if (controlBindings.matchesAction('forward', e)) {
 			this.keys.delete('forward');
@@ -546,6 +572,15 @@ export class ControlsManager {
 			const slideSpeed = 6.0 + (this.slideTimer / 0.52) * 11.0;
 			dx = this.slideDirX * slideSpeed * clampedDt;
 			dz = this.slideDirZ * slideSpeed * clampedDt;
+		} else if (this.gliding) {
+			const glideFwd = moving ? Math.max(0.45, moveForward) : 0.88;
+			const forwardX = -Math.sin(this.yaw);
+			const forwardZ = -Math.cos(this.yaw);
+			const rightX = Math.cos(this.yaw);
+			const rightZ = -Math.sin(this.yaw);
+			const glideSpeed = 12.2 * this.speedMul;
+			dx = (forwardX * glideFwd + rightX * moveRight * 0.7) * glideSpeed * clampedDt;
+			dz = (forwardZ * glideFwd + rightZ * moveRight * 0.7) * glideSpeed * clampedDt;
 		} else if (moving) {
 			const baseSpeed = wantsCrouch ? this.crouchSpeed : wantsSprint ? this.sprintSpeed : this.walkSpeed;
 			const speed = baseSpeed * this.speedMul;
@@ -577,7 +612,11 @@ export class ControlsManager {
 		}
 
 		if (this.flyMode) {
-			const climb = (this.keys.has('up') ? 1 : 0) - (this.crouchHeld ? 1 : 0);
+			if (this.gliding) {
+				this.gliding = false;
+				this.callbacks.onGlideChange?.(false);
+			}
+			const climb = this.getFlyVerticalInput();
 			this.feetY = Math.max(0, Math.min(64, this.feetY + climb * 12.5 * clampedDt));
 			this.velY = 0;
 			this.grounded = false;
@@ -585,7 +624,8 @@ export class ControlsManager {
 			return;
 		}
 
-		// Vertical physics + 3D roof/slope platform support & floating block underside clearance
+		// Vertical physics + 3D roof/slope platform support, ceiling clamp & Energy Glider
+		const prevGliding = this.gliding;
 		const actorHeight = this.crouchHeld ? 1.18 : 1.82;
 		const supportY = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
 		if (!this.grounded || this.feetY > supportY + 0.01 || this.velY > 0) {
@@ -594,6 +634,18 @@ export class ControlsManager {
 			if (this.gravityMode === 'zero') {
 				this.velY *= Math.pow(0.88, clampedDt * 10);
 			}
+
+			const wantsGlide = (this.jumpHeld || this.touchJumpHeld) && this.velY < -0.5;
+			if (wantsGlide) {
+				const canAfford = !this.callbacks.consumeGlideEnergy || this.callbacks.consumeGlideEnergy(12 * clampedDt);
+				this.gliding = canAfford;
+				if (canAfford) {
+					this.velY = Math.max(this.velY, -2.1);
+				}
+			} else {
+				this.gliding = false;
+			}
+
 			this.feetY += this.velY * clampedDt;
 
 			if (this.velY > 0) {
@@ -623,6 +675,7 @@ export class ControlsManager {
 				}
 				this.grounded = true;
 				this.jumpsUsed = 0;
+				this.gliding = false;
 			} else {
 				this.grounded = false;
 			}
@@ -630,6 +683,11 @@ export class ControlsManager {
 			this.feetY = supportY;
 			this.grounded = true;
 			this.jumpsUsed = 0;
+			this.gliding = false;
+		}
+
+		if (this.gliding !== prevGliding) {
+			this.callbacks.onGlideChange?.(this.gliding);
 		}
 
 		this.camera.position.y = this.feetY + this.currentEyeHeight;

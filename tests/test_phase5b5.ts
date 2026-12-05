@@ -140,15 +140,17 @@ test('AiBotManager spawns friendly/companion bots on exact pads, respawns there 
 	}
 	assert.ok(bot.desyncTimer > 0);
 
-	// Advance past respawn timer -> bot returns to its exact authored spawn pad
-	mgr.update(3.2, {
-		scene: 'custom',
-		rules,
-		bounds: { minX: -48, maxX: 48, minZ: -48, maxZ: 48 },
-		localPlayer: { id: 'p1', name: 'Me', x: 0, y: 1.75, z: 16, desynced: false },
-		humanPeers: [],
-		onThrowDisc: () => {}
-	});
+	// Advance past respawn timer in 0.05s clamped steps -> bot returns to its exact authored spawn pad
+	for (let step = 0; step < 80 && bot.desyncTimer > 0; step++) {
+		mgr.update(0.05, {
+			scene: 'custom',
+			rules,
+			bounds: { minX: -48, maxX: 48, minZ: -48, maxZ: 48 },
+			localPlayer: { id: 'p1', name: 'Me', x: 0, y: 1.75, z: 16, desynced: false },
+			humanPeers: [],
+			onThrowDisc: () => {}
+		});
+	}
 	assert.equal(bot.desyncTimer, 0);
 	assert.equal(bot.x, -14);
 	assert.equal(bot.y, 4);

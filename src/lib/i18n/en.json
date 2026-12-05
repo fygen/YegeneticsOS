@@ -71,7 +71,11 @@
     "exitFps": "Exit FPS",
     "enterFps": "FPS Lock [F]",
     "morphTo2d": "TRANSITIONING TO 2D NEON CIRCUIT...",
-    "morphTo3d": "INITIALIZING YEGENETICS 3D..."
+    "morphTo3d": "INITIALIZING YEGENETICS 3D...",
+    "climbUp": "CLIMB",
+    "climbDown": "DESCEND",
+    "rotateShort": "ROT 90°",
+    "gliding": "GLIDING"
   },
   "arcade": {
     "title": "NEON RICOCHET",
@@ -282,6 +286,13 @@
     "invertY": "Invert Vertical Look",
     "pressAnyKey": "Press key...",
     "reset": "Reset Defaults",
+    "floatingJoystick": "Floating Left-Screen Joystick",
+    "mobileScale": "Mobile HUD Scale",
+    "editMobileHud": "Customize Mobile HUD Layout",
+    "hudEditorTitle": "Mobile HUD Editor (Drag & Scale)",
+    "floatZoneHint": "Floating Joystick: Starts wherever you touch left half",
+    "fixedJoyHint": "Fixed Joystick: Anchored at bottom-left ring",
+    "saveClose": "Save & Close",
     "actions": {
       "forward": "Move Forward",
       "backward": "Move Backward",
@@ -327,6 +338,9 @@
     "regionSelect": "Box Select",
     "copyCount": "Copy",
     "stamp": "Stamp",
+    "coopBuild": "Co-op Build",
+    "launchMode": "Launch Mode",
+    "toolsDrawer": "Tools",
     "factions": {
       "enemy": "Enemy",
       "friendly": "Friendly",
@@ -342,6 +356,7 @@
       "slope": "Motor Slope",
       "jump-pad": "Jump Pad",
       "cycle": "Neon Motor",
+      "copter": "NeoCopter",
       "energy-node": "Energy Node",
       "bot": "AI Bot",
       "player-spawn": "Player Spawn",

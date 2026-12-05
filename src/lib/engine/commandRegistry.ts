@@ -32,7 +32,7 @@ import {
 } from './WorldRules';
 
 const THEME_PRESETS: ThemePreset[] = ['cyan', 'amber', 'violet', 'red', 'emerald'];
-const SPAWN_KINDS: SpawnableEntityKind[] = ['cycle', 'energy-node', 'cube', 'pillar', 'ramp', 'jump-pad'];
+const SPAWN_KINDS: SpawnableEntityKind[] = ['cycle', 'copter', 'energy-node', 'cube', 'pillar', 'ramp', 'jump-pad'];
 
 const appCommandHost: CommandHost = {
 	getRole: () => appState.effectiveRole,
@@ -60,6 +60,7 @@ export const commandBus = new CommandBus(appCommandHost);
 function normalizeSpawnKind(raw: string): SpawnableEntityKind | null {
 	const k = raw.toLowerCase();
 	if (k === 'cycle' || k === 'motor') return 'cycle';
+	if (k === 'copter' || k === 'heli' || k === 'helicopter' || k === 'neocopter') return 'copter';
 	if (k === 'energy-node' || k === 'node' || k === 'energy') return 'energy-node';
 	if (k === 'cube' || k === 'box' || k === 'block') return 'cube';
 	if (k === 'pillar' || k === 'column') return 'pillar';
@@ -330,7 +331,7 @@ const coreDefinitions: CommandDefinition[] = [
 			if (!kind) {
 				return { ok: false, error: `Usage: spawn bot [faction] [name] [kit=...] | spawn ${SPAWN_KINDS.join(' | ')}` };
 			}
-			const cost = kind === 'cycle' ? 30 : 10;
+			const cost = kind === 'copter' ? 40 : kind === 'cycle' ? 30 : 10;
 			if (!ctx.chargeCredits(cost)) {
 				return { ok: false, error: `Need ${cost} CR (you have ${ctx.host.getCredits()} CR). Collect Energy Nodes!` };
 			}
