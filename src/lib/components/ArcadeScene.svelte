@@ -128,6 +128,15 @@
 					onTelemetry: (stats) => {
 						appState.telemetry = stats;
 					},
+					onToggleTerminal: () => {
+						appState.terminalOpen = !appState.terminalOpen;
+					},
+					onVehicleHud: (vh) => {
+						appState.mountedVehicle = vh.mounted ? vh.vehicleKind : 'none';
+						appState.nearVehicle = vh.nearVehicle;
+						appState.vehicleSpeedKmh = vh.speedKmh;
+						appState.vehicleCamMode = vh.cameraMode;
+					},
 					onWebGLError: (err) => {
 						const msg = err instanceof Error ? err.message : String(err);
 						appState.webglDiagnostic = msg;
@@ -146,10 +155,7 @@
 						)
 				});
 				arena3d.setGravityMode(appState.gravityMode);
-				arena3d.setBuffMultipliers(
-					appState.buffs.speedBoost ? 1.55 : 1,
-					appState.buffs.superJump ? 1.45 : 1
-				);
+				arena3d.setBuffMultipliers(appState.effectiveSpeedMul, appState.effectiveJumpMul);
 				onArenaReady?.(arena3d);
 			} catch {
 				// Error already handled in onWebGLError
@@ -558,6 +564,23 @@
 					{/if}
 					<p>{t('arena3d.respawnIn', appState.lang)} {hud3d.desyncTimer}s</p>
 				</div>
+			</div>
+		{/if}
+
+		<!-- Arena Vehicle Pill (if Neon Motor spawned inside Arena) -->
+		{#if appState.mountedVehicle !== 'none' || appState.nearVehicle}
+			<div class="arena-vehicle-pill" role="status" ontouchstart={stopTouch}>
+				{#if appState.mountedVehicle !== 'none'}
+					<span>⚡ {appState.vehicleSpeedKmh} km/h</span>
+					<button type="button" class="veh-mini-btn" onclick={() => arena3d?.toggleVehicleCamera()}>
+						[V] {appState.vehicleCamMode === 'third' ? '3P' : '1P'}
+					</button>
+					<button type="button" class="veh-mini-btn" onclick={() => arena3d?.toggleMountCycle()}>[E]</button>
+				{:else}
+					<button type="button" class="veh-mini-btn" onclick={() => arena3d?.toggleMountCycle()}>
+						{t('hud.mountCycle', appState.lang)}
+					</button>
+				{/if}
 			</div>
 		{/if}
 
@@ -1045,6 +1068,35 @@
 		max-width: 92vw;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	.arena-vehicle-pill {
+		position: fixed;
+		left: 50%;
+		bottom: 88px;
+		transform: translateX(-50%);
+		z-index: 430;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(2, 14, 24, 0.9);
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		color: var(--neon-cyan);
+	}
+
+	.veh-mini-btn {
+		padding: 3px 8px;
+		border-radius: 6px;
+		background: rgba(0, 240, 255, 0.14);
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		color: #fff;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		cursor: pointer;
 	}
 
 	/* Mobile 3D Arena Controls */

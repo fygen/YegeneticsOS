@@ -140,6 +140,27 @@ export class PulseCycleManager {
 		return this.activeCycleId !== null;
 	}
 
+	getCycleCount(): number {
+		return this.cycles.length;
+	}
+
+	clearAll(): number {
+		const count = this.cycles.length;
+		this.activeCycleId = null;
+		for (let i = 0; i < this.cycles.length; i++) {
+			this.scene.remove(this.cycles[i].group);
+		}
+		this.cycles.length = 0;
+		return count;
+	}
+
+	applyVerticalImpulse(vy: number) {
+		const active = this.getActiveCycle();
+		if (!active) return;
+		active.velY = Math.max(active.velY, vy);
+		soundEngine.playDoubleJump();
+	}
+
 	getActiveCycle(): VehicleEntity | null {
 		if (!this.activeCycleId) return null;
 		return this.cycles.find((c) => c.id === this.activeCycleId) ?? null;

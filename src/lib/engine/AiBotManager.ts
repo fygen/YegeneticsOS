@@ -1,0 +1,503 @@
+import type { BotFaction, RemotePeerState, SkillKitId, SwingStyle, ViewMode } from '../types.ts';
+import { FACTION_COLORS, SKILL_KITS, type BotSpawnSpec } from './ActorSkillKit.ts';
+import type { WorldRuleConfig } from './WorldRules.ts';
+
+export const MAX_BOTS = 6;
+
+export interface BotAgent {
+	id: string;
+	name: string;
+	faction: BotFaction;
+	kit: SkillKitId;
+	immortal: boolean;
+	autoTask: boolean;
+	ownerId?: string;
+	ownerName?: string;
+	color: string;
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+	velY: number;
+	strafeAngle: number;
+	throwCooldown: number;
+	parryTimer: number;
+	desyncTimer: number;
+	interactCooldown: number;
+	score: number;
+	deaths: number;
+	hasDisc: boolean;
+}
+
+export interface BotActorTarget {
+	id: string;
+	name: string;
+	x: number;
+	y: number;
+	z: number;
+	desynced: boolean;
+}
+
+export interface BotInteractableNode {
+	id: string;
+	x: number;
+	y: number;
+	z: number;
+	available: boolean;
+}
+
+export interface BotUpdateContext {
+	scene: ViewMode;
+	rules: WorldRuleConfig;
+	bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+	localPlayer: BotActorTarget;
+	humanPeers: BotActorTarget[];
+	obstacles?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; topY: number }>;
+	interactables?: BotInteractableNode[];
+	onThrowDisc: (
+		bot: BotAgent,
+		targetX: number,
+		targetY: number,
+		targetZ: number,
+		style: SwingStyle,
+		speedMul: number
+	) => void;
+	onCompanionInteract?: (bot: BotAgent, interactableId: string) => void;
+}
+
+const SWING_STYLES: SwingStyle[] = ['forehand', 'backhand', 'straight', 'vertical'];
+const FACTION_PREFIXES: Record<BotFaction, string> = {
+	enemy: 'ARES',
+	friendly: 'ALLY',
+	companion: 'NOVA',
+	neutral: 'NODE'
+};
+
+function clampVal(v: number, min: number, max: number): number {
+	return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Shared multi-faction AI & Companion manager used identically across all 3D maps
+ * (3D CV Lobby, 3D Disc Arena, and future Builder/MotoArena/Purge worlds).
+ */
+export class AiBotManager {
+	private bots: BotAgent[] = [];
+	private idSeq = 1;
+	private cachedPeers: RemotePeerState[] = [];
+
+	spawnBot(spec: BotSpawnSpec = {}): BotAgent {
+		if (this.bots.length >= MAX_BOTS) {
+			const victimIdx = this.bots.findIndex((b) => b.faction !== 'companion');
+			this.bots.splice(victimIdx >= 0 ? victimIdx : 0, 1);
+		}
+
+		const faction: BotFaction = spec.faction ?? 'enemy';
+		const kit: SkillKitId = spec.kit ?? (faction === 'companion' ? 'hacker' : 'disc');
+		const seq = this.idSeq++;
+		const id = spec.id?.trim() || `__bot_${seq}__`;
+		const cleanName = (spec.name || `${FACTION_PREFIXES[faction]}-${seq}`).trim().slice(0, 16);
+		const color = spec.color || FACTION_COLORS[faction];
+
+		const agent: BotAgent = {
+			id,
+			name: cleanName,
+			faction,
+			kit,
+			immortal: Boolean(spec.immortal),
+			autoTask: spec.autoTask ?? (faction === 'companion' && kit === 'hacker'),
+			ownerId: spec.ownerId,
+			ownerName: spec.ownerName,
+			color,
+			x: spec.x ?? 0,
+			y: spec.y ?? 0,
+			z: spec.z ?? -8,
+			yaw: 0,
+			velY: 0,
+			strafeAngle: (seq * 1.35) % (Math.PI * 2),
+			throwCooldown: 1.2,
+			parryTimer: 0,
+			desyncTimer: 0,
+			interactCooldown: 0,
+			score: 0,
+			deaths: 0,
+			hasDisc: true
+		};
+		this.bots.push(agent);
+		return agent;
+	}
+
+	findBot(nameOrId: string): BotAgent | null {
+		const q = nameOrId.trim().toLowerCase();
+		if (!q) return null;
+		return this.bots.find((b) => b.id.toLowerCase() === q || b.name.toLowerCase() === q) ?? null;
+	}
+
+	updateBot(nameOrId: string, patch: Partial<BotSpawnSpec>): BotAgent | null {
+		const bot = this.findBot(nameOrId);
+		if (!bot) return null;
+		if (patch.faction) {
+			bot.faction = patch.faction;
+			if (!patch.color) bot.color = FACTION_COLORS[patch.faction];
+		}
+		if (patch.kit) bot.kit = patch.kit;
+		if (typeof patch.immortal === 'boolean') bot.immortal = patch.immortal;
+		if (typeof patch.autoTask === 'boolean') bot.autoTask = patch.autoTask;
+		if (patch.name?.trim()) bot.name = patch.name.trim().slice(0, 16);
+		if (patch.color) bot.color = patch.color;
+		if (typeof patch.ownerId === 'string') bot.ownerId = patch.ownerId;
+		return bot;
+	}
+
+	removeBot(nameOrId: string): BotAgent | null {
+		const bot = this.findBot(nameOrId);
+		if (!bot) return null;
+		const idx = this.bots.indexOf(bot);
+		if (idx >= 0) this.bots.splice(idx, 1);
+		return bot;
+	}
+
+	clearBots(faction?: BotFaction): number {
+		if (!faction) {
+			const count = this.bots.length;
+			this.bots.length = 0;
+			return count;
+		}
+		const before = this.bots.length;
+		this.bots = this.bots.filter((b) => b.faction !== faction);
+		return before - this.bots.length;
+	}
+
+	listBots(): BotAgent[] {
+		return this.bots;
+	}
+
+	resetAll(): void {
+		for (let i = 0; i < this.bots.length; i++) {
+			const b = this.bots[i];
+			b.score = 0;
+			b.deaths = 0;
+			b.desyncTimer = 0;
+			b.parryTimer = 0;
+			b.throwCooldown = 1.2;
+		}
+	}
+
+	update(dt: number, ctx: BotUpdateContext): void {
+		const clampedDt = Math.min(dt, 0.05);
+		const diff = ctx.rules.botDifficulty;
+		const baseInterval = diff === 'pro' ? 1.35 : diff === 'normal' ? 1.85 : 2.55;
+		const baseMoveSpeed = diff === 'pro' ? 7.2 : diff === 'normal' ? 5.4 : 3.9;
+
+		for (let i = 0; i < this.bots.length; i++) {
+			const bot = this.bots[i];
+			const kitProfile = SKILL_KITS[bot.kit];
+
+			if (bot.parryTimer > 0) bot.parryTimer = Math.max(0, bot.parryTimer - clampedDt);
+			if (bot.interactCooldown > 0) bot.interactCooldown = Math.max(0, bot.interactCooldown - clampedDt);
+
+			if (bot.desyncTimer > 0) {
+				bot.desyncTimer = Math.max(0, bot.desyncTimer - clampedDt);
+				if (bot.desyncTimer <= 0) {
+					const cx = (ctx.bounds.minX + ctx.bounds.maxX) * 0.5;
+					const cz = (ctx.bounds.minZ + ctx.bounds.maxZ) * 0.5;
+					bot.x = clampVal(cx + (i % 2 === 0 ? -5 : 5), ctx.bounds.minX + 1.5, ctx.bounds.maxX - 1.5);
+					bot.z = clampVal(cz - 6, ctx.bounds.minZ + 1.5, ctx.bounds.maxZ - 1.5);
+					bot.y = 0;
+				}
+				continue;
+			}
+
+			bot.strafeAngle += clampedDt * (diff === 'pro' ? 1.7 : 1.15);
+
+			if (bot.faction === 'companion') {
+				this.updateCompanion(bot, kitProfile.speedMul, baseMoveSpeed, clampedDt, ctx, baseInterval);
+			} else if (bot.faction === 'enemy') {
+				this.updateEnemy(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
+			} else if (bot.faction === 'friendly') {
+				this.updateFriendly(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
+			} else {
+				// neutral patrol
+				bot.x = clampVal(bot.x + Math.cos(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minX + 1.2, ctx.bounds.maxX - 1.2);
+				bot.z = clampVal(bot.z + Math.sin(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minZ + 1.2, ctx.bounds.maxZ - 1.2);
+				bot.yaw = bot.strafeAngle + Math.PI * 0.5;
+			}
+
+			if (ctx.obstacles) {
+				this.pushOutOfObstacles(bot, ctx.obstacles);
+			}
+			bot.x = clampVal(bot.x, ctx.bounds.minX + 1.0, ctx.bounds.maxX - 1.0);
+			bot.z = clampVal(bot.z, ctx.bounds.minZ + 1.0, ctx.bounds.maxZ - 1.0);
+		}
+	}
+
+	private updateCompanion(
+		bot: BotAgent,
+		speedMul: number,
+		baseSpeed: number,
+		dt: number,
+		ctx: BotUpdateContext,
+		baseInterval: number
+	) {
+		const owner =
+			(bot.ownerId && ctx.humanPeers.find((p) => p.id === bot.ownerId)) || ctx.localPlayer;
+		const canAutoTask = (bot.autoTask || SKILL_KITS[bot.kit].autoInteract) && ctx.interactables;
+
+		let taskNode: BotInteractableNode | null = null;
+		if (canAutoTask && bot.interactCooldown <= 0 && ctx.interactables) {
+			let bestD = 7.0;
+			for (let j = 0; j < ctx.interactables.length; j++) {
+				const n = ctx.interactables[j];
+				if (!n.available) continue;
+				const d = Math.hypot(n.x - bot.x, n.z - bot.z);
+				if (d < bestD) {
+					bestD = d;
+					taskNode = n;
+				}
+			}
+			if (taskNode && bestD < 2.4) {
+				bot.interactCooldown = 2.0;
+				ctx.onCompanionInteract?.(bot, taskNode.id);
+				taskNode = null;
+			}
+		}
+
+		// Move toward interactable task if present, else orbit behind/beside owner
+		const targetX = taskNode ? taskNode.x : owner.x + Math.cos(bot.strafeAngle * 0.5) * 3.1;
+		const targetZ = taskNode ? taskNode.z : owner.z + Math.sin(bot.strafeAngle * 0.5) * 3.1;
+		this.moveToward(bot, targetX, targetZ, baseSpeed * speedMul, taskNode ? 0.5 : 1.0, dt);
+		bot.yaw = Math.atan2(-(owner.x - bot.x), -(owner.z - bot.z));
+
+		// Protect owner from nearby enemies when combat is active
+		if (ctx.rules.combat && ctx.rules.discs) {
+			const enemy = this.findClosestBotTarget(bot, 'enemy', 22);
+			if (enemy) {
+				bot.yaw = Math.atan2(-(enemy.x - bot.x), -(enemy.z - bot.z));
+				bot.throwCooldown -= dt;
+				if (bot.throwCooldown <= 0) {
+					bot.throwCooldown = baseInterval * SKILL_KITS[bot.kit].throwCooldownMul;
+					const style = SWING_STYLES[Math.floor(Math.random() * SWING_STYLES.length)];
+					ctx.onThrowDisc(bot, enemy.x, enemy.y + 1.3, enemy.z, style, SKILL_KITS[bot.kit].launchSpeedMul);
+				}
+			}
+		}
+	}
+
+	private updateEnemy(
+		bot: BotAgent,
+		speedMul: number,
+		cdMul: number,
+		launchMul: number,
+		baseSpeed: number,
+		baseInterval: number,
+		dt: number,
+		ctx: BotUpdateContext
+	) {
+		if (!ctx.rules.combat) {
+			// Peaceful orbit around start/player when combat is disabled
+			const anchor = ctx.localPlayer;
+			const tx = anchor.x + Math.cos(bot.strafeAngle) * 7.5;
+			const tz = anchor.z + Math.sin(bot.strafeAngle) * 7.5;
+			this.moveToward(bot, tx, tz, baseSpeed * 0.75 * speedMul, 0.5, dt);
+			bot.yaw = Math.atan2(-(anchor.x - bot.x), -(anchor.z - bot.z));
+			return;
+		}
+
+		// Pick closest hostile target: living player, living human peer, or living friendly/companion bot
+		let tx = ctx.localPlayer.x;
+		let ty = ctx.localPlayer.y;
+		let tz = ctx.localPlayer.z;
+		let bestD = ctx.localPlayer.desynced ? Infinity : Math.hypot(tx - bot.x, tz - bot.z);
+
+		for (let p = 0; p < ctx.humanPeers.length; p++) {
+			const peer = ctx.humanPeers[p];
+			if (peer.desynced) continue;
+			const d = Math.hypot(peer.x - bot.x, peer.z - bot.z);
+			if (d < bestD) {
+				bestD = d;
+				tx = peer.x;
+				ty = peer.y;
+				tz = peer.z;
+			}
+		}
+
+		for (let b = 0; b < this.bots.length; b++) {
+			const other = this.bots[b];
+			if (other.desyncTimer > 0) continue;
+			if (other.faction !== 'friendly' && other.faction !== 'companion') continue;
+			const d = Math.hypot(other.x - bot.x, other.z - bot.z);
+			if (d < bestD) {
+				bestD = d;
+				tx = other.x;
+				ty = other.y + 1.35;
+				tz = other.z;
+			}
+		}
+
+		if (!Number.isFinite(bestD)) return;
+
+		const goalX = tx + Math.cos(bot.strafeAngle) * 8.2;
+		const goalZ = tz + Math.sin(bot.strafeAngle) * 8.2;
+		this.moveToward(bot, goalX, goalZ, baseSpeed * speedMul, 0.8, dt);
+		bot.yaw = Math.atan2(-(tx - bot.x), -(tz - bot.z));
+
+		if (ctx.rules.discs) {
+			bot.throwCooldown -= dt;
+			if (bot.throwCooldown <= 0 && bestD < 26) {
+				bot.throwCooldown = baseInterval * cdMul;
+				const style = SWING_STYLES[Math.floor(Math.random() * SWING_STYLES.length)];
+				ctx.onThrowDisc(bot, tx, ty, tz, style, launchMul);
+			}
+		}
+	}
+
+	private updateFriendly(
+		bot: BotAgent,
+		speedMul: number,
+		cdMul: number,
+		launchMul: number,
+		baseSpeed: number,
+		baseInterval: number,
+		dt: number,
+		ctx: BotUpdateContext
+	) {
+		const enemy = ctx.rules.combat ? this.findClosestBotTarget(bot, 'enemy', 26) : null;
+		if (enemy && ctx.rules.discs) {
+			const gx = enemy.x + Math.cos(bot.strafeAngle) * 6.5;
+			const gz = enemy.z + Math.sin(bot.strafeAngle) * 6.5;
+			this.moveToward(bot, gx, gz, baseSpeed * speedMul, 0.8, dt);
+			bot.yaw = Math.atan2(-(enemy.x - bot.x), -(enemy.z - bot.z));
+			bot.throwCooldown -= dt;
+			if (bot.throwCooldown <= 0) {
+				bot.throwCooldown = baseInterval * cdMul;
+				const style = SWING_STYLES[Math.floor(Math.random() * SWING_STYLES.length)];
+				ctx.onThrowDisc(bot, enemy.x, enemy.y + 1.3, enemy.z, style, launchMul);
+			}
+		} else {
+			const anchor = ctx.localPlayer;
+			const gx = anchor.x + Math.cos(bot.strafeAngle * 0.7) * 5.2;
+			const gz = anchor.z + Math.sin(bot.strafeAngle * 0.7) * 5.2;
+			this.moveToward(bot, gx, gz, baseSpeed * 0.8 * speedMul, 0.6, dt);
+			bot.yaw = Math.atan2(-(anchor.x - bot.x), -(anchor.z - bot.z));
+		}
+	}
+
+	private findClosestBotTarget(source: BotAgent, faction: BotFaction, maxDist: number): BotAgent | null {
+		let best: BotAgent | null = null;
+		let bestD = maxDist;
+		for (let i = 0; i < this.bots.length; i++) {
+			const cand = this.bots[i];
+			if (cand.id === source.id || cand.faction !== faction || cand.desyncTimer > 0) continue;
+			const d = Math.hypot(cand.x - source.x, cand.z - source.z);
+			if (d < bestD) {
+				bestD = d;
+				best = cand;
+			}
+		}
+		return best;
+	}
+
+	private moveToward(bot: BotAgent, gx: number, gz: number, speed: number, minDist: number, dt: number) {
+		const dx = gx - bot.x;
+		const dz = gz - bot.z;
+		const dist = Math.hypot(dx, dz) || 1;
+		if (dist > minDist) {
+			const step = Math.min(dist - minDist, speed * dt);
+			bot.x += (dx / dist) * step;
+			bot.z += (dz / dist) * step;
+		}
+	}
+
+	private pushOutOfObstacles(
+		bot: BotAgent,
+		obstacles: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; topY: number }>
+	) {
+		const r = 0.75;
+		for (let i = 0; i < obstacles.length; i++) {
+			const o = obstacles[i];
+			if (bot.y >= o.topY - 0.3) continue;
+			if (bot.x + r > o.minX && bot.x - r < o.maxX && bot.z + r > o.minZ && bot.z - r < o.maxZ) {
+				const cx = (o.minX + o.maxX) * 0.5;
+				const cz = (o.minZ + o.maxZ) * 0.5;
+				const dx = bot.x - cx;
+				const dz = bot.z - cz;
+				if (Math.abs(dx) > Math.abs(dz)) {
+					bot.x = dx >= 0 ? o.maxX + r : o.minX - r;
+				} else {
+					bot.z = dz >= 0 ? o.maxZ + r : o.minZ - r;
+				}
+			}
+		}
+	}
+
+	handleDiscHit(
+		bot: BotAgent,
+		_attackerId: string,
+		_attackerName: string,
+		rules: WorldRuleConfig
+	): 'ignored' | 'immortal' | 'parried' | 'desynced' {
+		if (!rules.combat || bot.desyncTimer > 0) return 'ignored';
+		if (bot.immortal) {
+			bot.parryTimer = 0.45;
+			return 'immortal';
+		}
+
+		const kitMul = SKILL_KITS[bot.kit].parryRadiusMul;
+		const baseParry = rules.botDifficulty === 'pro' ? 0.42 : rules.botDifficulty === 'normal' ? 0.24 : 0.1;
+		if (Math.random() < Math.min(0.72, baseParry * kitMul)) {
+			bot.parryTimer = 0.35;
+			return 'parried';
+		}
+
+		bot.deaths += 1;
+		bot.desyncTimer = rules.desyncRespawnSec;
+		return 'desynced';
+	}
+
+	getRemotePeerStates(scene: ViewMode): RemotePeerState[] {
+		const now = Date.now();
+		this.cachedPeers.length = this.bots.length;
+		for (let i = 0; i < this.bots.length; i++) {
+			const b = this.bots[i];
+			const tag = b.faction.slice(0, 3).toUpperCase();
+			const label = `${b.name} [${tag}${b.immortal ? '★' : ''}]`;
+			let entry = this.cachedPeers[i];
+			if (!entry) {
+				entry = {
+					id: b.id,
+					name: label,
+					color: b.color,
+					scene,
+					x: b.x,
+					y: b.y,
+					z: b.z,
+					yaw: b.yaw,
+					pitch: 0,
+					crouching: false,
+					sprinting: b.faction !== 'neutral',
+					hasDisc: b.hasDisc,
+					parryActive: b.parryTimer > 0,
+					desynced: b.desyncTimer > 0,
+					score: b.score,
+					pingMs: 0,
+					lastSeen: now
+				};
+				this.cachedPeers[i] = entry;
+			} else {
+				entry.id = b.id;
+				entry.name = label;
+				entry.color = b.color;
+				entry.scene = scene;
+				entry.x = b.x;
+				entry.y = b.y;
+				entry.z = b.z;
+				entry.yaw = b.yaw;
+				entry.parryActive = b.parryTimer > 0;
+				entry.desynced = b.desyncTimer > 0;
+				entry.score = b.score;
+				entry.lastSeen = now;
+			}
+		}
+		return this.cachedPeers;
+	}
+}

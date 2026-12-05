@@ -1,4 +1,8 @@
+import type { BotSpawnSpec } from './ActorSkillKit.ts';
+import type { WorldRuleConfig } from './WorldRules.ts';
+
 export const MAX_MAP_OBJECTS = 2000;
+export const MAX_MAP_BOTS = 6;
 
 export type MapObjectKind = 'cube' | 'pillar' | 'wall' | 'platform' | 'ramp' | 'jump-pad';
 
@@ -65,6 +69,8 @@ export interface WorldMapSchema {
 	vehicles?: MapVehicleDef[];
 	energyNodes?: MapEnergyNodeDef[];
 	interactables?: MapInteractableDef[];
+	rules?: Partial<WorldRuleConfig>;
+	bots?: BotSpawnSpec[];
 }
 
 const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'jump-pad']);
@@ -193,6 +199,17 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 				.slice(0, 64)
 		: [];
 
+	const rules =
+		obj.rules && typeof obj.rules === 'object' && !Array.isArray(obj.rules)
+			? (obj.rules as Partial<WorldRuleConfig>)
+			: undefined;
+
+	const bots: BotSpawnSpec[] = Array.isArray(obj.bots)
+		? obj.bots
+				.filter((b): b is BotSpawnSpec => Boolean(b && typeof b === 'object'))
+				.slice(0, MAX_MAP_BOTS)
+		: [];
+
 	return {
 		ok: true,
 		map: {
@@ -211,7 +228,9 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			objects: sanitizedObjects,
 			vehicles,
 			energyNodes,
-			interactables
+			interactables,
+			...(rules ? { rules } : {}),
+			...(bots.length ? { bots } : {})
 		}
 	};
 }

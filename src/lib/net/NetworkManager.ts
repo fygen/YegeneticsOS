@@ -1,12 +1,20 @@
 import type {
 	AdminRoomCommand,
+	BotFaction,
+	BotSyncPacket,
 	DiscThrowEvent,
+	EntitySpawnPacket,
 	NetMode,
 	NetStatus,
+	RemoteCommandPacket,
 	RemotePeerState,
+	SkillKitId,
+	SpawnableEntityKind,
 	SwingStyle,
 	VehicleKind,
-	ViewMode
+	ViewMode,
+	WorldPresetId,
+	WorldRulePacket
 } from '$lib/types';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
 import { resolveAutoWifiRoomId, TrysteroTransport } from './TrysteroTransport';
@@ -89,6 +97,10 @@ class NetworkManager {
 	private hitListeners = new Set<(ev: HitEvent) => void>();
 	private clashListeners = new Set<(ev: ClashEvent) => void>();
 	private adminListeners = new Set<(cmd: AdminRoomCommand) => void>();
+	private remoteCmdListeners = new Set<(pkt: RemoteCommandPacket) => void>();
+	private entitySpawnListeners = new Set<(pkt: EntitySpawnPacket) => void>();
+	private ruleListeners = new Set<(pkt: WorldRulePacket) => void>();
+	private botListeners = new Set<(pkt: BotSyncPacket) => void>();
 
 	constructor() {
 		if (typeof window !== 'undefined') {
@@ -210,6 +222,99 @@ class NetworkManager {
 	onAdminCommand(cb: (cmd: AdminRoomCommand) => void): () => void {
 		this.adminListeners.add(cb);
 		return () => this.adminListeners.delete(cb);
+	}
+
+	onRemoteCommand(cb: (pkt: RemoteCommandPacket) => void): () => void {
+		this.remoteCmdListeners.add(cb);
+		return () => this.remoteCmdListeners.delete(cb);
+	}
+
+	onEntitySpawn(cb: (pkt: EntitySpawnPacket) => void): () => void {
+		this.entitySpawnListeners.add(cb);
+		return () => this.entitySpawnListeners.delete(cb);
+	}
+
+	onWorldRule(cb: (pkt: WorldRulePacket) => void): () => void {
+		this.ruleListeners.add(cb);
+		return () => this.ruleListeners.delete(cb);
+	}
+
+	onBotSync(cb: (pkt: BotSyncPacket) => void): () => void {
+		this.botListeners.add(cb);
+		return () => this.botListeners.delete(cb);
+	}
+
+	broadcastWorldRule(pkt: Omit<WorldRulePacket, 'fromName'>): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'wrule',
+				id: this.localId,
+				fn: this.nickname,
+				sc: pkt.sceneId,
+				pr: pkt.preset || '',
+				pt: pkt.patch ? JSON.stringify(pkt.patch) : ''
+			},
+			false
+		);
+	}
+
+	broadcastBotSync(pkt: Omit<BotSyncPacket, 'fromName'>): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'ebot',
+				id: this.localId,
+				fn: this.nickname,
+				sc: pkt.sceneId,
+				act: pkt.action,
+				nm: pkt.name || '',
+				fc: pkt.faction || '',
+				kt: pkt.kit || '',
+				im: pkt.immortal,
+				at: pkt.autoTask,
+				ow: pkt.ownerId || '',
+				x: pkt.x,
+				y: pkt.y,
+				z: pkt.z,
+				cl: pkt.color || ''
+			},
+			false
+		);
+	}
+
+	broadcastRemoteCommand(target: string, rawCommand: string): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'rcmd',
+				id: this.localId,
+				fn: this.nickname,
+				tg: target,
+				cmd: rawCommand
+			},
+			false
+		);
+	}
+
+	broadcastEntitySpawn(pkt: Omit<EntitySpawnPacket, 'fromName'>): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'espawn',
+				id: this.localId,
+				fn: this.nickname,
+				sc: pkt.sceneId,
+				act: pkt.action,
+				ek: pkt.entityKind || '',
+				x: typeof pkt.x === 'number' ? Math.round(pkt.x * 100) / 100 : 0,
+				y: typeof pkt.y === 'number' ? Math.round(pkt.y * 100) / 100 : 0,
+				z: typeof pkt.z === 'number' ? Math.round(pkt.z * 100) / 100 : 0,
+				yw: typeof pkt.yaw === 'number' ? Math.round(pkt.yaw * 1000) / 1000 : 0,
+				cl: pkt.color || '#00f0ff'
+			},
+			false
+		);
 	}
 
 	broadcastAdminCommand(cmd: Omit<AdminRoomCommand, 'fromName'>): void {
@@ -661,6 +766,77 @@ class NetworkManager {
 				z: typeof packet.az === 'number' ? packet.az : undefined
 			};
 			for (const cb of this.adminListeners) cb(cmd);
+			return;
+		}
+
+		if (kind === 'rcmd') {
+			const pkt: RemoteCommandPacket = {
+				id: senderId,
+				fromName: String(packet.fn || 'Admin'),
+				target: String(packet.tg || 'all'),
+				rawCommand: String(packet.cmd || '')
+			};
+			if (pkt.rawCommand) {
+				for (const cb of this.remoteCmdListeners) cb(pkt);
+			}
+			return;
+		}
+
+		if (kind === 'espawn') {
+			const act = packet.act === 'clear' ? 'clear' : 'spawn';
+			const pkt: EntitySpawnPacket = {
+				sceneId: String(packet.sc || ''),
+				fromName: String(packet.fn || 'Admin'),
+				action: act,
+				entityKind: typeof packet.ek === 'string' && packet.ek ? (packet.ek as SpawnableEntityKind) : undefined,
+				x: typeof packet.x === 'number' ? packet.x : undefined,
+				y: typeof packet.y === 'number' ? packet.y : undefined,
+				z: typeof packet.z === 'number' ? packet.z : undefined,
+				yaw: typeof packet.yw === 'number' ? packet.yw : undefined,
+				color: typeof packet.cl === 'string' && packet.cl ? packet.cl : undefined
+			};
+			for (const cb of this.entitySpawnListeners) cb(pkt);
+			return;
+		}
+
+		if (kind === 'wrule') {
+			let patch: Record<string, string | number | boolean> | undefined;
+			if (typeof packet.pt === 'string' && packet.pt) {
+				try {
+					patch = JSON.parse(packet.pt) as Record<string, string | number | boolean>;
+				} catch {
+					patch = undefined;
+				}
+			}
+			const pkt: WorldRulePacket = {
+				sceneId: String(packet.sc || ''),
+				fromName: String(packet.fn || 'Admin'),
+				preset: typeof packet.pr === 'string' && packet.pr ? (packet.pr as WorldPresetId) : undefined,
+				patch
+			};
+			for (const cb of this.ruleListeners) cb(pkt);
+			return;
+		}
+
+		if (kind === 'ebot') {
+			const act =
+				packet.act === 'update' || packet.act === 'remove' || packet.act === 'clear' ? packet.act : 'spawn';
+			const pkt: BotSyncPacket = {
+				sceneId: String(packet.sc || ''),
+				fromName: String(packet.fn || 'Admin'),
+				action: act,
+				name: typeof packet.nm === 'string' && packet.nm ? packet.nm : undefined,
+				faction: typeof packet.fc === 'string' && packet.fc ? (packet.fc as BotFaction) : undefined,
+				kit: typeof packet.kt === 'string' && packet.kt ? (packet.kt as SkillKitId) : undefined,
+				immortal: typeof packet.im === 'boolean' ? packet.im : undefined,
+				autoTask: typeof packet.at === 'boolean' ? packet.at : undefined,
+				ownerId: typeof packet.ow === 'string' && packet.ow ? packet.ow : undefined,
+				x: typeof packet.x === 'number' ? packet.x : undefined,
+				y: typeof packet.y === 'number' ? packet.y : undefined,
+				z: typeof packet.z === 'number' ? packet.z : undefined,
+				color: typeof packet.cl === 'string' && packet.cl ? packet.cl : undefined
+			};
+			for (const cb of this.botListeners) cb(pkt);
 		}
 	}
 

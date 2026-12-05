@@ -12,6 +12,53 @@ export type NetStatus = 'idle' | 'connecting' | 'connected' | 'error';
 export type SwingStyle = 'straight' | 'forehand' | 'backhand' | 'vertical';
 export type VehicleKind = 'none' | 'cycle' | 'copter';
 export type AdminBuffKey = 'speed' | 'jump' | 'energy' | 'vip';
+export type UserRole = 'user' | 'vip' | 'admin';
+export type SpawnableEntityKind = 'cycle' | 'energy-node' | 'cube' | 'pillar' | 'ramp' | 'jump-pad';
+export type SkillKitId = 'disc' | 'blade' | 'pulse' | 'hacker';
+export type BotFaction = 'enemy' | 'friendly' | 'companion' | 'neutral';
+export type WorldPresetId = 'lobby' | 'arena' | 'coop' | 'moto' | 'purge' | 'sandbox';
+
+export interface WorldRulePacket {
+	sceneId: string;
+	fromName: string;
+	preset?: WorldPresetId;
+	patch?: Record<string, string | number | boolean>;
+}
+
+export interface BotSyncPacket {
+	sceneId: string;
+	fromName: string;
+	action: 'spawn' | 'update' | 'remove' | 'clear';
+	name?: string;
+	faction?: BotFaction;
+	kit?: SkillKitId;
+	immortal?: boolean;
+	autoTask?: boolean;
+	ownerId?: string;
+	x?: number;
+	y?: number;
+	z?: number;
+	color?: string;
+}
+
+export interface RemoteCommandPacket {
+	id: string;
+	fromName: string;
+	target: string;
+	rawCommand: string;
+}
+
+export interface EntitySpawnPacket {
+	sceneId: string;
+	fromName: string;
+	action: 'spawn' | 'clear';
+	entityKind?: SpawnableEntityKind;
+	x?: number;
+	y?: number;
+	z?: number;
+	yaw?: number;
+	color?: string;
+}
 
 export interface PlayerVitals {
 	hp: number;

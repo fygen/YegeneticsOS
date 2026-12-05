@@ -253,6 +253,13 @@ export class ControlsManager {
 		}
 	}
 
+	applyVerticalImpulse(vy: number) {
+		this.velY = Math.max(this.velY, vy * this.jumpMul);
+		this.grounded = false;
+		this.jumpsUsed = Math.min(this.jumpsUsed, 1);
+		this.callbacks.onJump?.(true);
+	}
+
 	private tryTriggerSlide() {
 		if (this.currentlySprinting && this.grounded && this.slideCooldown <= 0) {
 			this.slideTimer = 0.52;

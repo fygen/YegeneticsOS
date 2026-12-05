@@ -1,5 +1,13 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
+import { AiBotManager, type BotAgent } from '$lib/engine/AiBotManager';
+import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { createWorldRules, formatWorldRules, type WorldRuleConfig } from '$lib/engine/WorldRules';
+import { commandBus } from '$lib/engine/commandRegistry';
+import type { CommandDefinition } from '$lib/engine/CommandBus';
+import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
+import { PulseCycleManager, type VehicleHudState } from '$lib/engine/VehicleSystem';
 import { networkManager } from '$lib/net/NetworkManager';
 import { appState } from '$lib/stores/appState.svelte';
 import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
@@ -8,13 +16,16 @@ import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl'
 import type {
 	ArcadeDifficulty,
 	Arena3DHudState,
+	BotFaction,
 	CvItem,
 	DiscThrowEvent,
 	GravityMode,
 	PerfTelemetry,
 	QualityLevel,
 	RemotePeerState,
-	SwingStyle
+	SpawnableEntityKind,
+	SwingStyle,
+	WorldPresetId
 } from '$lib/types';
 import {
 	computeLaunchVectors,
@@ -36,6 +47,8 @@ export interface DiscArena3DOptions {
 	onUnlockItem: (item: CvItem) => void;
 	onTelemetry?: (stats: PerfTelemetry) => void;
 	onWebGLError?: (err: unknown) => void;
+	onToggleTerminal?: () => void;
+	onVehicleHud?: (hud: VehicleHudState) => void;
 	isModalOpen?: () => boolean;
 }
 
@@ -86,7 +99,10 @@ const SPAWN_POINTS: Array<[number, number, number, number]> = [
 	[11.2, 1.75, 0, Math.PI / 2]
 ];
 
-export class DiscArena3D {
+export class DiscArena3D implements SceneRuntime {
+	readonly sceneId = 'arena3d';
+	readonly sceneLabel = '3D Disc Arena';
+
 	private container: HTMLElement;
 	private options: DiscArena3DOptions;
 
@@ -116,10 +132,28 @@ export class DiscArena3D {
 	private disposables: Array<{ dispose: () => void }> = [];
 
 	// Geometry obstacles (shared between ControlsManager & DiscPhysics)
+	private basePhysicsBoxes: ArenaBox[] = [];
+	private baseControlBoxes: BoxObstacle[] = [];
 	private physicsBoxes: ArenaBox[] = [];
 	private controlBoxes: BoxObstacle[] = [];
 	private crystals: CvCrystalTarget[] = [];
 	private unlockedIds: string[] = [];
+
+	// Dynamic vehicles, spawner, rules & AI/companion bots
+	private rules: WorldRuleConfig = createWorldRules('arena');
+	private botManager = new AiBotManager();
+	private autoSoloBot = true;
+	private vehicles: PulseCycleManager;
+	private spawner: DynamicSpawner;
+	private gravityMode: GravityMode = 'normal';
+	private arenaSpeedMul = 1;
+	private arenaJumpMul = 1;
+	private lastVehicleHudAt = 0;
+	private readonly _sparkVec = new THREE.Vector3();
+	private readonly _botOrigin = new THREE.Vector3();
+	private readonly _botFwd = new THREE.Vector3();
+	private readonly _botRight = new THREE.Vector3();
+	private readonly _botUp = new THREE.Vector3();
 
 	// First-person hand disc & M&B preview line
 	private handDiscGroup = new THREE.Group();
@@ -154,32 +188,6 @@ export class DiscArena3D {
 	private desyncTimer = 0;
 	private lastKiller = '';
 	private hurtCooldown = 0;
-
-	// Smart 3D Neon Bot (auto-active when no remote human peers are in Arena)
-	private botState: RemotePeerState = {
-		id: '__arena_bot__',
-		name: 'NEON-AI',
-		color: '#ff3366',
-		scene: 'arcade',
-		x: 0,
-		y: 0,
-		z: -10.5,
-		yaw: Math.PI,
-		pitch: 0,
-		crouching: false,
-		sprinting: false,
-		hasDisc: true,
-		parryActive: false,
-		desynced: false,
-		score: 0,
-		pingMs: 0,
-		lastSeen: Date.now()
-	};
-	private botThrowCooldown = 1.4;
-	private botStrafeAngle = 0;
-	private botParryTimer = 0;
-	private botDesyncTimer = 0;
-	private botVelY = 0;
 
 	private unsubThrow: () => void;
 	private unsubParry: () => void;
@@ -235,6 +243,11 @@ export class DiscArena3D {
 		container.appendChild(this.renderer.domElement);
 
 		this.controls = new ControlsManager(this.camera, container, {
+			onInteract: () => {
+				if (this.vehicles.isMounted() || this.vehicles.findNearestCycle(this.camera.position.x, this.camera.position.z)) {
+					this.toggleMountCycle();
+				}
+			},
 			onFpsClick: () => {
 				// LMB handled seamlessly via mousedown/mouseup for M&B hold+release
 			},
@@ -242,6 +255,9 @@ export class DiscArena3D {
 				if (this.charging) {
 					this.accumulateSwipe(dx, dy);
 				}
+			},
+			onToggleTerminal: () => {
+				this.options.onToggleTerminal?.();
 			},
 			onJump: (dbl) => (dbl ? soundEngine.playDoubleJump() : soundEngine.playJump()),
 			onLand: (imp) => soundEngine.playLand(imp),
@@ -252,6 +268,8 @@ export class DiscArena3D {
 		this.controls.setBounds(-ARENA_HALF + 0.75, ARENA_HALF - 0.75, -ARENA_HALF + 0.75, ARENA_HALF - 0.75);
 		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
 
+		this.vehicles = new PulseCycleManager(this.scene);
+		this.spawner = new DynamicSpawner(this.scene);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 
 		// First-person hand disc attached to camera
@@ -305,8 +323,26 @@ export class DiscArena3D {
 
 		this.resizeObserver = new ResizeObserver(() => this.handleResize());
 		this.resizeObserver.observe(container);
+		this.rules.botDifficulty = options.difficulty;
+		if (networkManager.getPeersForScene('arcade').length === 0) {
+			this.ensureSoloBot();
+		}
 		this.startLoop();
 		this.emitHud(true);
+		commandBus.registerActiveScene(this);
+	}
+
+	private ensureSoloBot() {
+		if (!this.autoSoloBot || this.botManager.listBots().length > 0) return;
+		this.botManager.spawnBot({
+			id: '__arena_bot__',
+			name: 'NEON-AI',
+			faction: 'enemy',
+			kit: 'disc',
+			x: 0,
+			y: 0,
+			z: -10.5
+		});
 	}
 
 	private isFrozen(): boolean {
@@ -336,17 +372,25 @@ export class DiscArena3D {
 
 	setDifficulty(diff: ArcadeDifficulty) {
 		this.options.difficulty = diff;
+		this.rules.botDifficulty = diff;
 	}
 
 	setGravityMode(mode: GravityMode) {
+		this.gravityMode = mode;
+		this.rules.gravity = mode;
 		this.controls.setGravityMode(mode);
 	}
 
 	setBuffMultipliers(speedMul: number, jumpMul: number) {
+		this.arenaSpeedMul = speedMul;
+		this.arenaJumpMul = jumpMul;
 		this.controls.setMultipliers(speedMul, jumpMul);
 	}
 
 	teleportToCoords(x: number, y: number, z: number) {
+		if (this.vehicles.isMounted()) {
+			this.toggleMountCycle();
+		}
 		this.controls.setPose(
 			THREE.MathUtils.clamp(x, -ARENA_HALF + 1, ARENA_HALF - 1),
 			Math.max(1.75, y),
@@ -356,12 +400,183 @@ export class DiscArena3D {
 		);
 	}
 
-	getPlayerPosition(): { x: number; y: number; z: number } {
+	getPlayerPosition(): { x: number; y: number; z: number; yaw: number } {
+		const active = this.vehicles.getActiveCycle();
+		if (active) {
+			return { x: active.pos.x, y: active.pos.y + 1.75, z: active.pos.z, yaw: active.yaw };
+		}
 		return {
 			x: this.camera.position.x,
 			y: this.camera.position.y,
-			z: this.camera.position.z
+			z: this.camera.position.z,
+			yaw: this.controls.getYaw()
 		};
+	}
+
+	spawnEntity(kind: SpawnableEntityKind, opts?: SpawnEntityOptions): SpawnEntityResult {
+		const pos = this.getPlayerPosition();
+		const yaw = opts?.yaw ?? pos.yaw;
+		const sx = THREE.MathUtils.clamp(opts?.x ?? pos.x - Math.sin(yaw) * 3.4, -ARENA_HALF + 1.5, ARENA_HALF - 1.5);
+		const sy = opts?.y ?? 0;
+		const sz = THREE.MathUtils.clamp(opts?.z ?? pos.z - Math.cos(yaw) * 3.4, -ARENA_HALF + 1.5, ARENA_HALF - 1.5);
+		const color = opts?.color || appState.netColor || '#00f0ff';
+
+		if (kind === 'cycle') {
+			this.vehicles.spawnCycle(sx, Math.max(0, sy), sz, yaw, color);
+			soundEngine.playVehicleMount(true);
+			this.emitVehicleHud(0, false, true);
+			return { ok: true, label: 'Neon Motor', pos: { x: sx, y: Math.max(0, sy), z: sz, yaw } };
+		}
+
+		const spawned = this.spawner.spawn(kind as DynamicPropKind, sx, sy, sz, yaw, color);
+		this.syncDynamicObstacles();
+		soundEngine.playUiClick();
+		return { ok: true, label: kind, pos: { x: spawned.x, y: spawned.y, z: spawned.z, yaw } };
+	}
+
+	clearSpawnedEntities(): number {
+		const count = this.spawner.clearAll() + this.vehicles.clearAll();
+		this.controls.setExternalDrive(false);
+		this.syncDynamicObstacles();
+		this.emitVehicleHud(0, false, true);
+		return count;
+	}
+
+	toggleMountCycle(): boolean {
+		if (this.vehicles.isMounted()) {
+			const exit = this.vehicles.dismount();
+			this.controls.setExternalDrive(false);
+			if (exit) {
+				this.controls.setPose(
+					THREE.MathUtils.clamp(exit.x, -ARENA_HALF + 1, ARENA_HALF - 1),
+					exit.y,
+					THREE.MathUtils.clamp(exit.z, -ARENA_HALF + 1, ARENA_HALF - 1),
+					exit.yaw,
+					-0.02
+				);
+			}
+			this.emitVehicleHud(0, false, true);
+			return false;
+		}
+		const pos = this.getPlayerPosition();
+		const mounted = this.vehicles.mountNearest(pos.x, pos.z);
+		if (mounted) {
+			this.controls.setExternalDrive(true);
+			this.emitVehicleHud(0, false, true);
+			return true;
+		}
+		return false;
+	}
+
+	dismountVehicle(): boolean {
+		if (!this.vehicles.isMounted()) return false;
+		this.toggleMountCycle();
+		return true;
+	}
+
+	toggleVehicleCamera(): 'third' | 'first' {
+		const mode = this.vehicles.toggleCameraMode();
+		this.emitVehicleHud(appState.vehicleSpeedKmh, false, true);
+		return mode;
+	}
+
+	getSceneCommands(): CommandDefinition[] {
+		return [
+			{
+				name: 'arena-reset',
+				usage: 'arena-reset',
+				description: 'Reset scores, discs & spawned arena objects',
+				minRole: 'admin',
+				remoteAllowed: true,
+				handler: () => {
+					this.clearSpawnedEntities();
+					this.restart();
+					return { ok: true, output: '3D Disc Arena reset.' };
+				}
+			}
+		];
+	}
+
+	getSceneSummary(): string {
+		const p = this.getPlayerPosition();
+		return `3D Disc Arena · pos=(${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}) · Score=${this.score}/${this.deaths} · Bots=${this.botManager.listBots().length} · Cycles=${this.vehicles.getCycleCount()} · Props=${this.spawner.getCount()}\n${formatWorldRules(this.rules)}`;
+	}
+
+	getRules(): WorldRuleConfig {
+		return this.rules;
+	}
+
+	applyRules(patch: Partial<WorldRuleConfig>): WorldRuleConfig {
+		this.rules = { ...this.rules, ...patch };
+		if (this.scene.fog instanceof THREE.FogExp2) {
+			this.scene.fog.density = this.rules.fog;
+		}
+		if (patch.gravity !== undefined) {
+			appState.setGravity(this.rules.gravity);
+			this.setGravityMode(this.rules.gravity);
+		}
+		if (patch.botDifficulty !== undefined) {
+			this.options.difficulty = this.rules.botDifficulty;
+		}
+		if (!this.rules.vehicles && this.vehicles.isMounted()) {
+			this.toggleMountCycle();
+		}
+		this.emitHud(true);
+		return this.rules;
+	}
+
+	applyPreset(preset: WorldPresetId): WorldRuleConfig {
+		this.rules = createWorldRules(preset);
+		if (this.scene.fog instanceof THREE.FogExp2) {
+			this.scene.fog.density = this.rules.fog;
+		}
+		appState.setGravity(this.rules.gravity);
+		this.setGravityMode(this.rules.gravity);
+		this.options.difficulty = this.rules.botDifficulty;
+		if (!this.rules.vehicles && this.vehicles.isMounted()) {
+			this.toggleMountCycle();
+		}
+		this.emitHud(true);
+		return this.rules;
+	}
+
+	spawnBot(spec: BotSpawnSpec): BotAgent {
+		const pos = this.getPlayerPosition();
+		const yaw = pos.yaw;
+		const bot = this.botManager.spawnBot({
+			...spec,
+			ownerId: spec.ownerId ?? networkManager.getLocalId(),
+			ownerName: spec.ownerName ?? networkManager.getNickname(),
+			x: THREE.MathUtils.clamp(spec.x ?? pos.x - Math.sin(yaw) * 6, -ARENA_HALF + 1.5, ARENA_HALF - 1.5),
+			y: spec.y ?? 0,
+			z: THREE.MathUtils.clamp(spec.z ?? pos.z - Math.cos(yaw) * 6, -ARENA_HALF + 1.5, ARENA_HALF - 1.5)
+		});
+		this.emitHud(true);
+		return bot;
+	}
+
+	updateBot(nameOrId: string, patch: Partial<BotSpawnSpec>): BotAgent | null {
+		const res = this.botManager.updateBot(nameOrId, patch);
+		this.emitHud(true);
+		return res;
+	}
+
+	removeBot(nameOrId: string): BotAgent | null {
+		const res = this.botManager.removeBot(nameOrId);
+		if (res) this.autoSoloBot = false;
+		this.emitHud(true);
+		return res;
+	}
+
+	clearBots(faction?: BotFaction): number {
+		const count = this.botManager.clearBots(faction);
+		if (!faction || faction === 'enemy') this.autoSoloBot = false;
+		this.emitHud(true);
+		return count;
+	}
+
+	listBots(): BotAgent[] {
+		return this.botManager.listBots();
 	}
 
 	setPaused(paused: boolean) {
@@ -402,9 +617,11 @@ export class DiscArena3D {
 		this.combo = 0;
 		this.desyncTimer = 0;
 		this.lastKiller = '';
-		this.botState.score = 0;
-		this.botState.desynced = false;
-		this.botDesyncTimer = 0;
+		this.autoSoloBot = true;
+		this.botManager.resetAll();
+		if (networkManager.getPeersForScene('arcade').length === 0) {
+			this.ensureSoloBot();
+		}
 		for (const d of this.discs.values()) {
 			this.removeDiscVisual(d);
 		}
@@ -432,7 +649,7 @@ export class DiscArena3D {
 		if (this.isFrozen() || this.desyncTimer > 0) return false;
 		if (this.parryCooldown > 0 || this.parryTimer > 0) return false;
 		soundEngine.unlock();
-		this.parryTimer = 0.36;
+		this.parryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
 		this.parryCooldown = 0.78;
 		this.tryImmediateParryDeflect();
 		this.emitHud(true);
@@ -440,7 +657,7 @@ export class DiscArena3D {
 	}
 
 	private startCharge() {
-		if (this.hasActiveOwnedDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
+		if (!this.rules.discs || this.hasActiveOwnedDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
 		soundEngine.unlock();
 		this.charging = true;
 		this.chargeTime = 0;
@@ -602,7 +819,36 @@ export class DiscArena3D {
 			});
 		}
 
+		this.basePhysicsBoxes = [...this.physicsBoxes];
+		this.baseControlBoxes = [...this.controlBoxes];
+		this.syncDynamicObstacles();
+	}
+
+	private syncDynamicObstacles() {
+		this.physicsBoxes = [...this.basePhysicsBoxes, ...this.spawner.getArenaBoxes()];
+		this.controlBoxes = [...this.baseControlBoxes, ...this.spawner.getBoxObstacles()];
 		this.controls.setObstacles(this.controlBoxes, -ARENA_HALF + 0.75);
+	}
+
+	private isBotActive(humanPeerCount: number): boolean {
+		return this.botManager.listBots().length > 0 || (this.autoSoloBot && humanPeerCount === 0);
+	}
+
+	private emitVehicleHud(speedKmh: number, boosting: boolean, force = false) {
+		const now = performance.now();
+		if (!force && now - this.lastVehicleHudAt < 80) return;
+		this.lastVehicleHudAt = now;
+		const mounted = this.vehicles.isMounted();
+		const pos = this.getPlayerPosition();
+		const near = !mounted && Boolean(this.vehicles.findNearestCycle(pos.x, pos.z));
+		this.options.onVehicleHud?.({
+			mounted,
+			vehicleKind: mounted ? 'cycle' : 'none',
+			speedKmh,
+			boosting,
+			cameraMode: this.vehicles.getCameraMode(),
+			nearVehicle: near
+		});
 	}
 
 	private buildCvCrystals(items: CvItem[]) {
@@ -716,11 +962,12 @@ export class DiscArena3D {
 		this.scene.add(trailLine);
 
 		const peer = networkManager.getPeersForScene('arcade').find((p) => p.id === ev.ownerId);
+		const botOwner = this.botManager.findBot(ev.ownerId);
 		const ownerName =
 			ev.ownerId === networkManager.getLocalId()
 				? networkManager.getNickname()
-				: ev.ownerId === this.botState.id
-					? this.botState.name
+				: botOwner
+					? botOwner.name
 					: peer?.name || 'Node';
 
 		this.discs.set(ev.discId, {
@@ -772,11 +1019,12 @@ export class DiscArena3D {
 		const playerPos = this.camera.position;
 		this.camera.getWorldDirection(this._fwd);
 
+		const parryRadius = 2.95 * SKILL_KITS[appState.playerKit].parryRadiusMul;
 		for (const d of this.discs.values()) {
 			const s = d.state;
 			if (!s.active || s.ownerId === localId || s.returning) continue;
 			const dist = s.pos.distanceTo(playerPos);
-			if (dist <= 2.95) {
+			if (dist <= parryRadius) {
 				// Deflect directly back along player crosshair at 1.25x speed!
 				const speed = Math.min(44, Math.max(30, s.vel.length() * 1.25));
 				s.vel.copy(this._fwd).multiplyScalar(speed);
@@ -811,8 +1059,9 @@ export class DiscArena3D {
 		if (ownerId === networkManager.getLocalId()) {
 			return this.camera.position;
 		}
-		if (ownerId === this.botState.id) {
-			return new THREE.Vector3(this.botState.x, this.botState.y + 1.35, this.botState.z);
+		const botOwner = this.botManager.findBot(ownerId);
+		if (botOwner) {
+			return new THREE.Vector3(botOwner.x, botOwner.y + 1.35, botOwner.z);
 		}
 		const p = networkManager.getPeersForScene('arcade').find((x) => x.id === ownerId);
 		if (p) return new THREE.Vector3(p.x, p.y + 1.35, p.z);
@@ -821,6 +1070,7 @@ export class DiscArena3D {
 
 	private pickFarthestSpawn(): [number, number, number, number] {
 		const threats = networkManager.getPeersForScene('arcade');
+		const bots = this.botManager.listBots();
 		let best = SPAWN_POINTS[0];
 		let bestMinDist = -1;
 		for (const sp of SPAWN_POINTS) {
@@ -828,8 +1078,10 @@ export class DiscArena3D {
 			for (const t of threats) {
 				minDist = Math.min(minDist, Math.hypot(sp[0] - t.x, sp[2] - t.z));
 			}
-			if (threats.length === 0) {
-				minDist = Math.hypot(sp[0] - this.botState.x, sp[2] - this.botState.z);
+			for (const b of bots) {
+				if (b.faction === 'enemy') {
+					minDist = Math.min(minDist, Math.hypot(sp[0] - b.x, sp[2] - b.z));
+				}
 			}
 			if (minDist > bestMinDist) {
 				bestMinDist = minDist;
@@ -839,80 +1091,38 @@ export class DiscArena3D {
 		return best;
 	}
 
-	private updateBot(dt: number) {
-		if (this.botDesyncTimer > 0) {
-			this.botDesyncTimer -= dt;
-			this.botState.desynced = true;
-			if (this.botDesyncTimer <= 0) {
-				this.botState.desynced = false;
-				this.botState.x = (Math.random() > 0.5 ? 1 : -1) * 9.5;
-				this.botState.z = -10.5;
-				this.botState.y = 0;
-			}
-			return;
-		}
+	private throwArenaBotDisc(
+		bot: BotAgent,
+		tx: number,
+		ty: number,
+		tz: number,
+		style: SwingStyle,
+		speedMul: number
+	) {
+		this._botOrigin.set(bot.x, bot.y + 1.45, bot.z);
+		this._botFwd.set(tx - this._botOrigin.x, ty - this._botOrigin.y, tz - this._botOrigin.z).normalize();
+		this._botUp.set(0, 1, 0);
+		this._botRight.crossVectors(this._botFwd, this._botUp).normalize();
+		const { vel, spin } = computeLaunchVectors(this._botFwd, this._botRight, this._botUp, style, 0.55);
+		vel.multiplyScalar(speedMul);
 
-		const speed =
-			this.options.difficulty === 'pro' ? 6.8 : this.options.difficulty === 'normal' ? 4.8 : 3.2;
-		this.botStrafeAngle += dt * (this.options.difficulty === 'pro' ? 1.55 : 0.95);
-		const targetX = Math.sin(this.botStrafeAngle) * 8.5;
-		const targetZ = -9.5 + Math.cos(this.botStrafeAngle * 0.7) * 3.5;
-
-		this.botState.x += (targetX - this.botState.x) * Math.min(1, dt * speed * 0.35);
-		this.botState.z += (targetZ - this.botState.z) * Math.min(1, dt * speed * 0.35);
-
-		// Occasional bot hop
-		if (this.botState.y <= 0.01 && Math.random() < dt * 0.35) {
-			this.botVelY = 7.2;
-		}
-		if (this.botState.y > 0 || this.botVelY > 0) {
-			this.botVelY -= 18.5 * dt;
-			this.botState.y = Math.max(0, this.botState.y + this.botVelY * dt);
-			if (this.botState.y === 0) this.botVelY = 0;
-		}
-
-		const dx = this.camera.position.x - this.botState.x;
-		const dz = this.camera.position.z - this.botState.z;
-		this.botState.yaw = Math.atan2(-dx, -dz);
-		this.botState.hasDisc = !this.hasActiveOwnedDisc(this.botState.id);
-
-		if (this.botParryTimer > 0) {
-			this.botParryTimer -= dt;
-			this.botState.parryActive = this.botParryTimer > 0;
-		} else {
-			this.botState.parryActive = false;
-		}
-
-		// Bot throw AI
-		this.botThrowCooldown -= dt;
-		if (this.botThrowCooldown <= 0 && this.botState.hasDisc && this.desyncTimer <= 0) {
-			this.botThrowCooldown =
-				this.options.difficulty === 'pro' ? 1.35 : this.options.difficulty === 'normal' ? 1.85 : 2.45;
-			const styles: SwingStyle[] = ['forehand', 'backhand', 'straight', 'vertical'];
-			const style = styles[Math.floor(Math.random() * styles.length)];
-			const origin = new THREE.Vector3(this.botState.x, this.botState.y + 1.45, this.botState.z);
-			const fwd = this.camera.position.clone().sub(origin).normalize();
-			const up = new THREE.Vector3(0, 1, 0);
-			const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-			const { vel, spin } = computeLaunchVectors(fwd, right, up, style, 0.55);
-
-			this.discCounter += 1;
-			this.spawnDiscFromEvent({
-				discId: `bot-${this.discCounter}`,
-				ownerId: this.botState.id,
-				ownerColor: this.botState.color,
-				px: origin.x + fwd.x * 0.9,
-				py: origin.y,
-				pz: origin.z + fwd.z * 0.9,
-				vx: vel.x,
-				vy: vel.y,
-				vz: vel.z,
-				sx: spin.x,
-				sy: spin.y,
-				sz: spin.z,
-				style
-			});
-		}
+		this.discCounter += 1;
+		this.spawnDiscFromEvent({
+			discId: `bot-${bot.id}-${this.discCounter}`,
+			ownerId: bot.id,
+			ownerColor: bot.color,
+			px: this._botOrigin.x + this._botFwd.x * 0.9,
+			py: this._botOrigin.y,
+			pz: this._botOrigin.z + this._botFwd.z * 0.9,
+			vx: vel.x,
+			vy: vel.y,
+			vz: vel.z,
+			sx: spin.x,
+			sy: spin.y,
+			sz: spin.z,
+			style
+		});
+		soundEngine.playDiscThrow(style !== 'straight');
 	}
 
 	private updateDiscsAndCollisions(dt: number, humanPeers: RemotePeerState[]) {
@@ -981,41 +1191,58 @@ export class DiscArena3D {
 			}
 		}
 
-		// Solo Bot hit / parry checks when bot is active
-		if (humanPeers.length === 0 && this.botDesyncTimer <= 0) {
+		// Shared Multi-Faction AI Bot hit / parry checks governed by WorldRuleConfig
+		const bots = this.botManager.listBots();
+		for (let bIdx = 0; bIdx < bots.length; bIdx++) {
+			const bot = bots[bIdx];
+			if (bot.desyncTimer > 0) continue;
+			const botCenterY = bot.y + 1.0;
 			for (const d of activeList) {
-				if (d.ownerId !== localId || d.returning) continue;
-				const botCenterY = this.botState.y + 1.0;
-				const horiz = Math.hypot(d.pos.x - this.botState.x, d.pos.z - this.botState.z);
-				if (horiz < 0.85 && Math.abs(d.pos.y - botCenterY) < 1.05) {
-					const parryChance =
-						this.options.difficulty === 'pro' ? 0.48 : this.options.difficulty === 'normal' ? 0.28 : 0.12;
-					if (Math.random() < parryChance) {
-						this.botParryTimer = 0.35;
-						const back = this.camera.position.clone().sub(d.pos).normalize();
+				if (d.ownerId === bot.id || d.returning) continue;
+				const horiz = Math.hypot(d.pos.x - bot.x, d.pos.z - bot.z);
+				if (horiz < 0.85 && Math.abs(d.pos.y - botCenterY) < 1.1) {
+					const hitRes = this.botManager.handleDiscHit(bot, d.ownerId, d.ownerName, this.rules);
+					if (hitRes === 'parried') {
+						const back = this.findOwnerPosition(d.ownerId).sub(d.pos).normalize();
 						d.vel.copy(back).multiplyScalar(33);
 						d.spin.set(0, 0, 0);
-						d.ownerId = this.botState.id;
-						d.ownerName = this.botState.name;
-						d.color = this.botState.color;
+						d.ownerId = bot.id;
+						d.ownerName = bot.name;
+						d.color = bot.color;
 						const vis = this.discs.get(d.id);
-						if (vis) vis.ringMat.color.set(this.botState.color);
+						if (vis) vis.ringMat.color.set(bot.color);
 						soundEngine.playParryDeflect();
-						this.emitSparks(d.pos, this.botState.color, 10);
-					} else {
-						this.botDesyncTimer = 2.4;
-						this.score += 1;
-						this.combo += 1;
+						this.emitSparks(d.pos, bot.color, 10);
+					} else if (hitRes === 'immortal') {
+						d.returning = true;
+						soundEngine.playParryDeflect();
+						this.emitSparks(d.pos, '#00f0ff', 12);
+						appState.showToast(`[IMMORTAL] ${bot.name} blocked hit!`, 1600);
+					} else if (hitRes === 'desynced') {
+						if (d.ownerId === localId) {
+							this.score += 1;
+							this.combo += 1;
+						} else {
+							const atkBot = this.botManager.findBot(d.ownerId);
+							if (atkBot) atkBot.score += 1;
+						}
 						d.returning = true;
 						soundEngine.playGoal(true);
-						this.emitSparks(new THREE.Vector3(this.botState.x, botCenterY, this.botState.z), '#ff3366', 16);
+						this._sparkVec.set(bot.x, botCenterY, bot.z);
+						this.emitSparks(this._sparkVec, bot.color, 16);
+						appState.showToast(`${bot.name} [${bot.faction.toUpperCase()}] DE-SYNCED — ${d.ownerName}`, 2400);
+					} else {
+						// combat: false -> peaceful friendly boomerang bounce
+						d.returning = true;
+						soundEngine.playParryDeflect();
+						this.emitSparks(d.pos, d.color, 10);
 					}
 					break;
 				}
 			}
 		}
 
-		// Local defender-fair hit check + Parry + Incoming Disc Ring projection
+		// Local defender-fair hit check + Parry + WorldRuleConfig combat/pvp symmetry
 		const pose = this.controls.getPoseSnapshot();
 		const playerFootY = pose.feetY;
 		const playerHeadY = this.camera.position.y + 0.18;
@@ -1027,16 +1254,31 @@ export class DiscArena3D {
 				if (d.ownerId === localId || d.returning) continue;
 				const horiz = Math.hypot(d.pos.x - this.camera.position.x, d.pos.z - this.camera.position.z);
 				if (horiz < 0.72 && d.pos.y >= playerFootY - 0.1 && d.pos.y <= playerHeadY) {
+					const botOwner = this.botManager.findBot(d.ownerId);
+					const isFriendlyBot = botOwner && (botOwner.faction === 'friendly' || botOwner.faction === 'companion');
+					const isHostile =
+						this.rules.combat &&
+						!appState.godMode &&
+						!isFriendlyBot &&
+						(Boolean(botOwner) || this.rules.pvp);
+
+					if (!isHostile) {
+						d.returning = true;
+						this.emitSparks(d.pos, d.color, 10);
+						soundEngine.playParryDeflect();
+						break;
+					}
+
 					// Hit confirmed on defender's own client!
 					this.deaths += 1;
 					this.combo = 0;
-					this.desyncTimer = 2.8;
-					this.hurtCooldown = 3.2;
+					this.desyncTimer = this.rules.desyncRespawnSec;
+					this.hurtCooldown = this.rules.desyncRespawnSec + 0.4;
 					this.lastKiller = d.ownerName;
 					this.charging = false;
 					this.previewLine.visible = false;
-					if (d.ownerId === this.botState.id) {
-						this.botState.score += 1;
+					if (botOwner) {
+						botOwner.score += 1;
 					}
 					d.returning = true;
 					soundEngine.playDesyncShatter();
@@ -1084,7 +1326,7 @@ export class DiscArena3D {
 
 	private updateViewModelAndPreview(dt: number) {
 		const localId = networkManager.getLocalId();
-		const hasReady = !this.hasActiveOwnedDisc(localId) && this.desyncTimer <= 0;
+		const hasReady = !this.hasActiveOwnedDisc(localId) && this.desyncTimer <= 0 && !this.vehicles.isMounted();
 		this.handDiscGroup.visible = hasReady;
 
 		if (hasReady) {
@@ -1193,6 +1435,9 @@ export class DiscArena3D {
 		if (e.code === 'KeyQ' || e.key.toLowerCase() === 'q') {
 			e.preventDefault();
 			this.triggerParry();
+		} else if ((e.code === 'KeyV' || e.key.toLowerCase() === 'v') && this.vehicles.isMounted()) {
+			e.preventDefault();
+			this.toggleVehicleCamera();
 		}
 	};
 
@@ -1230,7 +1475,8 @@ export class DiscArena3D {
 		this.lastHudEmit = now;
 
 		const peers = networkManager.getPeersForScene('arcade');
-		const botActive = peers.length === 0;
+		const bots = this.botManager.listBots();
+		const botActive = this.isBotActive(peers.length);
 		const peerScores = [
 			{
 				id: networkManager.getLocalId(),
@@ -1244,16 +1490,14 @@ export class DiscArena3D {
 				name: p.name,
 				color: p.color,
 				score: p.score
+			})),
+			...bots.map((b) => ({
+				id: b.id,
+				name: `${b.name}`,
+				color: b.color,
+				score: b.score
 			}))
 		];
-		if (botActive) {
-			peerScores.push({
-				id: this.botState.id,
-				name: this.botState.name,
-				color: this.botState.color,
-				score: this.botState.score
-			});
-		}
 
 		const localId = networkManager.getLocalId();
 		let discReady = true;
@@ -1339,13 +1583,50 @@ export class DiscArena3D {
 				if (this.parryCooldown > 0) this.parryCooldown = Math.max(0, this.parryCooldown - dt);
 				if (this.hurtCooldown > 0) this.hurtCooldown = Math.max(0, this.hurtCooldown - dt);
 
+				let ridingBoosting = false;
+				let ridingSpeedKmh = 0;
+
 				if (this.desyncTimer > 0) {
 					this.desyncTimer = Math.max(0, this.desyncTimer - dt);
 					if (this.desyncTimer <= 0) {
+						if (this.vehicles.isMounted()) {
+							this.vehicles.dismount();
+							this.controls.setExternalDrive(false);
+						}
 						const [sx, sy, sz, yaw] = this.pickFarthestSpawn();
 						this.controls.setPose(sx, sy, sz, yaw, -0.02);
 						soundEngine.playRespawn();
 					}
+				} else if (this.vehicles.isMounted()) {
+					const moveIn = this.controls.getMoveInput();
+					const jumpPressed = this.controls.consumeJumpPress();
+					const stepRes = this.vehicles.update(
+						dt,
+						{
+							forward: moveIn.forward,
+							turn: moveIn.turn,
+							boost: moveIn.boost,
+							jumpPressed
+						},
+						this.camera,
+						this.controlBoxes,
+						{
+							minX: -ARENA_HALF + 1.0,
+							maxX: ARENA_HALF - 1.0,
+							minZ: -ARENA_HALF + 1.0,
+							maxZ: ARENA_HALF - 1.0
+						},
+						this.gravityMode,
+						{
+							hasInfiniteEnergy: appState.hasInfiniteEnergy(),
+							consumeEnergy: (amt) => appState.consumeEnergy(amt),
+							speedMul: this.arenaSpeedMul,
+							jumpMul: this.arenaJumpMul
+						}
+					);
+					ridingBoosting = stepRes.boosting;
+					ridingSpeedKmh = stepRes.speedKmh;
+					if (this.charging) this.chargeTime += dt;
 				} else {
 					this.controls.update(dt);
 					appState.addEnergy(dt * 8);
@@ -1354,22 +1635,85 @@ export class DiscArena3D {
 					}
 				}
 
-				const humanPeers = networkManager.getPeersForScene('arcade');
-				if (humanPeers.length === 0) {
-					this.updateBot(dt);
-					this.remoteAvatars.update(dt, [this.botState]);
-				} else {
-					this.remoteAvatars.update(dt, humanPeers);
+				if (!ridingBoosting && this.vehicles.isMounted()) {
+					appState.addEnergy(dt * 6);
 				}
 
-				const pose = this.controls.getPoseSnapshot();
+				this.spawner.update(dt, this.getPlayerPosition(), {
+					onJumpPad: (vy) => {
+						if (this.vehicles.isMounted()) {
+							this.vehicles.applyVerticalImpulse(vy);
+						} else {
+							this.controls.applyVerticalImpulse(vy);
+						}
+					},
+					onEnergyPickup: (x, y, z) => {
+						appState.addEnergy(35);
+						appState.addCredits(15);
+						soundEngine.playEnergyPickup();
+						this._sparkVec.set(x, y, z);
+						this.emitSparks(this._sparkVec, '#00ff9d', 10);
+					}
+				});
+
+				const humanPeers = networkManager.getPeersForScene('arcade');
+				if (this.autoSoloBot && humanPeers.length === 0 && this.botManager.listBots().length === 0) {
+					this.ensureSoloBot();
+				}
+				const activeCycle = this.vehicles.getActiveCycle();
+				const pose = activeCycle
+					? {
+							x: activeCycle.pos.x,
+							y: activeCycle.pos.y,
+							z: activeCycle.pos.z,
+							yaw: activeCycle.yaw,
+							pitch: 0,
+							crouching: false,
+							sprinting: ridingBoosting
+						}
+					: this.controls.getPoseSnapshot();
+
+				this.botManager.update(dt, {
+					scene: 'arcade',
+					rules: this.rules,
+					bounds: {
+						minX: -ARENA_HALF + 0.8,
+						maxX: ARENA_HALF - 0.8,
+						minZ: -ARENA_HALF + 0.8,
+						maxZ: ARENA_HALF - 0.8
+					},
+					localPlayer: {
+						id: networkManager.getLocalId(),
+						name: networkManager.getNickname(),
+						x: pose.x,
+						y: this.camera.position.y,
+						z: pose.z,
+						desynced: this.desyncTimer > 0
+					},
+					humanPeers: humanPeers.map((p) => ({
+						id: p.id,
+						name: p.name,
+						x: p.x,
+						y: p.y + 1.35,
+						z: p.z,
+						desynced: p.desynced
+					})),
+					obstacles: this.controlBoxes,
+					onThrowDisc: (bot, tx, ty, tz, style, speedMul) => this.throwArenaBotDisc(bot, tx, ty, tz, style, speedMul)
+				});
+
+				const botPeers = this.botManager.getRemotePeerStates('arcade');
+				this.remoteAvatars.update(dt, botPeers.length > 0 ? [...humanPeers, ...botPeers] : humanPeers);
+
 				networkManager.publishPose('arcade', {
 					...pose,
+					vehicle: activeCycle ? 'cycle' : 'none',
 					hasDisc: !this.hasActiveOwnedDisc(networkManager.getLocalId()),
 					parryActive: this.parryTimer > 0,
 					desynced: this.desyncTimer > 0,
 					score: this.score
 				});
+				this.emitVehicleHud(ridingSpeedKmh, ridingBoosting);
 
 				this.updateDiscsAndCollisions(dt, humanPeers);
 				this.updateViewModelAndPreview(dt);
@@ -1384,6 +1728,8 @@ export class DiscArena3D {
 	}
 
 	dispose() {
+		commandBus.unregisterActiveScene(this.sceneId);
+		appState.mountedVehicle = 'none';
 		cancelAnimationFrame(this.rafId);
 		this.unsubThrow();
 		this.unsubParry();
@@ -1398,6 +1744,8 @@ export class DiscArena3D {
 
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
+		this.vehicles.dispose();
+		this.spawner.dispose();
 		this.remoteAvatars.dispose();
 
 		for (const d of this.discs.values()) {

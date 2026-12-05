@@ -1,6 +1,7 @@
 import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { SKILL_KITS } from '$lib/engine/ActorSkillKit';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
@@ -22,8 +23,10 @@ import type {
 	PlayerVitals,
 	QualityLevel,
 	RemotePeerState,
+	SkillKitId,
 	ThemePreset,
 	TransitionDirection,
+	UserRole,
 	VehicleKind,
 	ViewMode
 } from '$lib/types';
@@ -144,6 +147,11 @@ class AppState {
 		credits: loadInitialCredits()
 	});
 	isAdmin = $state<boolean>(false);
+	godMode = $state<boolean>(false);
+	playerKit = $state<SkillKitId>('disc');
+	speedMultiplierOverride = $state<number | null>(null);
+	jumpMultiplierOverride = $state<number | null>(null);
+	grantedCommands = $state<string[]>([]);
 	buffs = $state<PlayerBuffs>({
 		speedBoost: false,
 		superJump: false,
@@ -370,12 +378,50 @@ class AppState {
 		}
 	}
 
+	get effectiveRole(): UserRole {
+		if (this.isAdmin) return 'admin';
+		if (this.buffs.vipConsole) return 'vip';
+		return 'user';
+	}
+
+	get effectiveSpeedMul(): number {
+		const base = this.speedMultiplierOverride ?? (this.buffs.speedBoost ? 1.55 : 1);
+		return base * SKILL_KITS[this.playerKit].speedMul;
+	}
+
+	setPlayerKit(kit: SkillKitId) {
+		this.playerKit = kit;
+	}
+
+	get effectiveJumpMul(): number {
+		return this.jumpMultiplierOverride ?? (this.buffs.superJump ? 1.45 : 1);
+	}
+
 	hasInfiniteEnergy(): boolean {
-		return this.isAdmin || this.buffs.infiniteEnergy;
+		return this.isAdmin || this.godMode || this.buffs.infiniteEnergy;
 	}
 
 	canUseFreeCommands(): boolean {
 		return this.isAdmin || this.buffs.vipConsole;
+	}
+
+	grantCommand(cmd: string) {
+		const clean = cmd.trim().toLowerCase();
+		if (!clean || this.grantedCommands.includes(clean)) return;
+		this.grantedCommands = [...this.grantedCommands, clean];
+	}
+
+	revokeCommand(cmd: string) {
+		const clean = cmd.trim().toLowerCase();
+		this.grantedCommands = this.grantedCommands.filter((c) => c !== clean);
+	}
+
+	revokeAllGrantedCommands() {
+		this.grantedCommands = [];
+	}
+
+	hasGrantedCommand(cmd: string): boolean {
+		return this.grantedCommands.includes(cmd.trim().toLowerCase());
 	}
 
 	consumeEnergy(amount: number): boolean {
@@ -419,6 +465,10 @@ class AppState {
 	}
 
 	clearBuffs() {
+		this.godMode = false;
+		this.speedMultiplierOverride = null;
+		this.jumpMultiplierOverride = null;
+		this.grantedCommands = [];
 		this.buffs = {
 			speedBoost: false,
 			superJump: false,
