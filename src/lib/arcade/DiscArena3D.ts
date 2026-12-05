@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { networkManager } from '$lib/net/NetworkManager';
+import { appState } from '$lib/stores/appState.svelte';
 import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
 import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
@@ -9,6 +10,7 @@ import type {
 	Arena3DHudState,
 	CvItem,
 	DiscThrowEvent,
+	GravityMode,
 	PerfTelemetry,
 	QualityLevel,
 	RemotePeerState,
@@ -334,6 +336,32 @@ export class DiscArena3D {
 
 	setDifficulty(diff: ArcadeDifficulty) {
 		this.options.difficulty = diff;
+	}
+
+	setGravityMode(mode: GravityMode) {
+		this.controls.setGravityMode(mode);
+	}
+
+	setBuffMultipliers(speedMul: number, jumpMul: number) {
+		this.controls.setMultipliers(speedMul, jumpMul);
+	}
+
+	teleportToCoords(x: number, y: number, z: number) {
+		this.controls.setPose(
+			THREE.MathUtils.clamp(x, -ARENA_HALF + 1, ARENA_HALF - 1),
+			Math.max(1.75, y),
+			THREE.MathUtils.clamp(z, -ARENA_HALF + 1, ARENA_HALF - 1),
+			this.controls.getYaw(),
+			-0.02
+		);
+	}
+
+	getPlayerPosition(): { x: number; y: number; z: number } {
+		return {
+			x: this.camera.position.x,
+			y: this.camera.position.y,
+			z: this.camera.position.z
+		};
 	}
 
 	setPaused(paused: boolean) {
@@ -1320,6 +1348,7 @@ export class DiscArena3D {
 					}
 				} else {
 					this.controls.update(dt);
+					appState.addEnergy(dt * 8);
 					if (this.charging) {
 						this.chargeTime += dt;
 					}

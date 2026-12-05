@@ -1,9 +1,11 @@
 import type {
+	AdminRoomCommand,
 	DiscThrowEvent,
 	NetMode,
 	NetStatus,
 	RemotePeerState,
 	SwingStyle,
+	VehicleKind,
 	ViewMode
 } from '$lib/types';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
@@ -29,6 +31,7 @@ export interface PlayerPoseInput {
 	hasDisc?: boolean;
 	parryActive?: boolean;
 	desynced?: boolean;
+	vehicle?: VehicleKind;
 	score?: number;
 }
 
@@ -85,6 +88,7 @@ class NetworkManager {
 	private parryListeners = new Set<(ev: ParryEvent) => void>();
 	private hitListeners = new Set<(ev: HitEvent) => void>();
 	private clashListeners = new Set<(ev: ClashEvent) => void>();
+	private adminListeners = new Set<(cmd: AdminRoomCommand) => void>();
 
 	constructor() {
 		if (typeof window !== 'undefined') {
@@ -201,6 +205,30 @@ class NetworkManager {
 	onClash(cb: (ev: ClashEvent) => void): () => void {
 		this.clashListeners.add(cb);
 		return () => this.clashListeners.delete(cb);
+	}
+
+	onAdminCommand(cb: (cmd: AdminRoomCommand) => void): () => void {
+		this.adminListeners.add(cb);
+		return () => this.adminListeners.delete(cb);
+	}
+
+	broadcastAdminCommand(cmd: Omit<AdminRoomCommand, 'fromName'>): void {
+		if (this.mode === 'offline' || this.peers.size === 0) return;
+		this.sendPacket(
+			{
+				k: 'admin',
+				id: this.localId,
+				fn: this.nickname,
+				act: cmd.action,
+				tg: cmd.target,
+				vl: cmd.value || '',
+				am: cmd.amount ?? 0,
+				ax: cmd.x ?? 0,
+				ay: cmd.y ?? 1.75,
+				az: cmd.z ?? 0
+			},
+			false
+		);
 	}
 
 	getSnapshot(): NetworkSnapshot {
@@ -387,6 +415,7 @@ class NetworkManager {
 			hd: pose.hasDisc === false ? 0 : 1,
 			pa: pose.parryActive ? 1 : 0,
 			dz: pose.desynced ? 1 : 0,
+			vh: pose.vehicle || 'none',
 			sr: this.localScore
 		};
 
@@ -557,6 +586,7 @@ class NetworkManager {
 				existing.hasDisc = packet.hd !== 0 && packet.hd !== false;
 				existing.parryActive = Boolean(packet.pa);
 				existing.desynced = Boolean(packet.dz);
+				existing.vehicle = (packet.vh as VehicleKind) || 'none';
 			}
 			existing.lastSeen = now;
 			const isNew = !this.peers.has(senderId);
@@ -616,6 +646,21 @@ class NetworkManager {
 				z: Number(packet.z || 0)
 			};
 			for (const cb of this.clashListeners) cb(ev);
+			return;
+		}
+
+		if (kind === 'admin') {
+			const cmd: AdminRoomCommand = {
+				action: packet.act as AdminRoomCommand['action'],
+				fromName: String(packet.fn || 'Admin'),
+				target: String(packet.tg || 'all'),
+				value: typeof packet.vl === 'string' && packet.vl ? packet.vl : undefined,
+				amount: typeof packet.am === 'number' ? packet.am : undefined,
+				x: typeof packet.ax === 'number' ? packet.ax : undefined,
+				y: typeof packet.ay === 'number' ? packet.ay : undefined,
+				z: typeof packet.az === 'number' ? packet.az : undefined
+			};
+			for (const cb of this.adminListeners) cb(cmd);
 		}
 	}
 

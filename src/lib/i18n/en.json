@@ -13,7 +13,9 @@
     "musicOn": "Ambient: ON",
     "musicOff": "Ambient: OFF",
     "fpsOn": "FPS Lock: ON",
-    "fpsOff": "FPS Lock: OFF"
+    "fpsOff": "FPS Lock: OFF",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit Fullscreen"
   },
   "quality": {
     "label": "Quality",
@@ -57,6 +59,11 @@
     "gyroHint": "Gyro requires HTTPS (GitHub Pages) and motion sensor permission.",
     "practiceThrow": "THROW",
     "lobbyDiscHint": "Hold LMB in FPS or hold RMB to test curved practice discs!",
+    "mountCycle": "[E] RIDE NEON MOTOR",
+    "dismountCycle": "[E] DISMOUNT · [V] CAM",
+    "mountBtn": "RIDE",
+    "dismountBtn": "EXIT",
+    "camBtn": "CAM",
     "rotateHint": "Rotate your phone horizontally for the widest landscape view.",
     "webglFallback": "WebGL failed to initialize — switched safely to 2D Circuit mode.",
     "dragLook": "Drag to look · Click any wall directly",

@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
+	import { soundEngine } from '$lib/audio/SoundEngine';
 	import { networkManager } from '$lib/net/NetworkManager';
+	import type { DiscArena3D } from '$lib/arcade/DiscArena3D';
+	import type { GravityMode } from '$lib/types';
 	import type { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
 	import ModePortal from '$lib/components/ModePortal.svelte';
 	import TopNavbar from '$lib/components/TopNavbar.svelte';
@@ -17,12 +20,56 @@
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 
 	let worldRef: YegeneticsWorld | null = null;
+	let arenaRef: DiscArena3D | null = null;
 	let entering2dFrom3d = $state(false);
 	let entering3dFrom2d = $state(false);
 	let exiting2dTo3d = $state(false);
 
 	onMount(() => {
 		void networkManager.bootstrapFromUrlOrAutoWifi();
+		const unsubAdmin = networkManager.onAdminCommand((cmd) => {
+			const targetLow = cmd.target.trim().toLowerCase();
+			const selfLow = appState.netNickname.trim().toLowerCase();
+			if (targetLow !== 'all' && targetLow !== selfLow) return;
+
+			if (cmd.action === 'gravity' && cmd.value) {
+				const gm = cmd.value as GravityMode;
+				appState.setGravity(gm);
+				worldRef?.setGravityMode(gm);
+				arenaRef?.setGravityMode(gm);
+				appState.showToast(`[ADMIN] Gravity -> ${gm.toUpperCase()}`, 2600);
+			} else if (cmd.action === 'summon' && typeof cmd.x === 'number' && typeof cmd.z === 'number') {
+				worldRef?.teleportToCoords(cmd.x, cmd.y ?? 1.75, cmd.z);
+				arenaRef?.teleportToCoords(cmd.x, cmd.y ?? 1.75, cmd.z);
+				soundEngine.playRespawn();
+				appState.showToast(`[ADMIN ${cmd.fromName}] Summoned`, 2400);
+			} else if (cmd.action === 'gift') {
+				const amt = cmd.amount ?? 100;
+				appState.addCredits(amt);
+				appState.addEnergy(100);
+				soundEngine.playEnergyPickup();
+				appState.showToast(`[ADMIN ${cmd.fromName}] +${amt} CR · Full Energy`, 3000);
+			} else if (cmd.action === 'grant' && cmd.value) {
+				const key = cmd.value as 'speed' | 'jump' | 'energy' | 'vip';
+				appState.setBuff(key, true);
+				soundEngine.playAdminChime();
+				appState.showToast(`[ADMIN ${cmd.fromName}] Buff -> ${key.toUpperCase()}`, 3000);
+			} else if (cmd.action === 'revoke') {
+				appState.clearBuffs();
+				appState.showToast(`[ADMIN ${cmd.fromName}] Buffs cleared`, 2400);
+			} else if (cmd.action === 'say' && cmd.value) {
+				soundEngine.playAdminChime();
+				appState.showToast(`[ADMIN ${cmd.fromName}] ${cmd.value}`, 4200);
+			}
+		});
+		return () => unsubAdmin();
+	});
+
+	$effect(() => {
+		const speedMul = appState.buffs.speedBoost ? 1.55 : 1;
+		const jumpMul = appState.buffs.superJump ? 1.45 : 1;
+		worldRef?.setBuffMultipliers(speedMul, jumpMul);
+		arenaRef?.setBuffMultipliers(speedMul, jumpMul);
 	});
 
 	$effect(() => {
@@ -105,7 +152,12 @@
 	{:else if appState.mode === '2d'}
 		<Timeline2D enteringFrom3d={entering2dFrom3d} exitingTo3d={exiting2dTo3d} />
 	{:else if appState.mode === 'arcade'}
-		<ArcadeScene onExitTo3d={() => switchMode('3d')} />
+		<ArcadeScene
+			onExitTo3d={() => switchMode('3d')}
+			onArenaReady={(a) => {
+				arenaRef = a;
+			}}
+		/>
 	{/if}
 {/if}
 
@@ -118,8 +170,24 @@
 <HelpModal />
 <TerminalOverlay
 	onTeleport={(q) => worldRef?.teleportToQuery(q) ?? null}
-	onThemeChange={(preset) => worldRef?.setThemeColor(THEME_HEX[preset])}
-	onGravityChange={(mode) => worldRef?.setGravityMode(mode)}
+	onThemeChange={(preset) => {
+		worldRef?.setThemeColor(THEME_HEX[preset]);
+		arenaRef?.setThemeColor(THEME_HEX[preset]);
+	}}
+	onGravityChange={(mode) => {
+		worldRef?.setGravityMode(mode);
+		arenaRef?.setGravityMode(mode);
+	}}
+	onSpawnCycle={() => worldRef?.spawnCycleNearPlayer() ?? false}
+	onDismount={() => {
+		if (appState.mountedVehicle !== 'none') worldRef?.toggleMountCycle();
+	}}
+	onGetPlayerPos={() =>
+		appState.mode === '3d'
+			? (worldRef?.getPlayerPosition() ?? null)
+			: appState.mode === 'arcade'
+				? (arenaRef?.getPlayerPosition() ?? null)
+				: null}
 />
 <PwaManager />
 <NetworkDrawer />

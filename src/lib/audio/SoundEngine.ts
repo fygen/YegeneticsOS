@@ -392,6 +392,76 @@ class SoundEngine {
 		});
 	}
 
+	playVehicleMount(mounted: boolean) {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'sawtooth';
+		osc.frequency.setValueAtTime(mounted ? 90 : 280, now);
+		osc.frequency.exponentialRampToValueAtTime(mounted ? 320 : 85, now + 0.22);
+		gain.gain.setValueAtTime(0.08, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.25);
+	}
+
+	playEnergyPickup() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const freqs = [587.33, 880];
+		freqs.forEach((f, idx) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'sine';
+			const t0 = now + idx * 0.05;
+			osc.frequency.setValueAtTime(f, t0);
+			gain.gain.setValueAtTime(0.065, t0);
+			gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.12);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(t0);
+			osc.stop(t0 + 0.13);
+		});
+	}
+
+	playBoostPulse() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(160, now);
+		osc.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+		gain.gain.setValueAtTime(0.055, now);
+		gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+		osc.connect(gain).connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + 0.16);
+	}
+
+	playAdminChime() {
+		const ctx = this.ensureReady();
+		if (!ctx) return;
+		const now = ctx.currentTime;
+		const freqs = [440, 659.25, 880, 1174.66];
+		freqs.forEach((f, idx) => {
+			const osc = ctx.createOscillator();
+			const gain = ctx.createGain();
+			osc.type = 'triangle';
+			const t0 = now + idx * 0.05;
+			osc.frequency.setValueAtTime(f, t0);
+			gain.gain.setValueAtTime(0.06, t0);
+			gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
+			osc.connect(gain).connect(ctx.destination);
+			osc.start(t0);
+			osc.stop(t0 + 0.15);
+		});
+	}
+
 	private startAmbient() {
 		if (!this.ctx || this.ctx.state !== 'running' || this.ambientNodes) return;
 		try {

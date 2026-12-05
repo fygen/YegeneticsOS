@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { ArrowUp, ArrowDown, Maximize2, Zap, Smartphone, Disc, Compass } from 'lucide-svelte';
+	import { ArrowUp, ArrowDown, Maximize2, Zap, Smartphone, Disc, Compass, Bike, Camera } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
+	import type { VehicleKind } from '$lib/types';
 
 	interface Props {
 		onJoystick: (x: number, y: number) => void;
@@ -16,6 +17,10 @@
 		onPracticeSwipe?: (dx: number, dy: number) => void;
 		onPracticeRelease?: () => void;
 		onToggleGyro?: () => void;
+		onToggleMount?: () => void;
+		onToggleVehicleCam?: () => void;
+		mountedVehicle?: VehicleKind;
+		nearVehicle?: boolean;
 		gyroActive?: boolean;
 		gyroSupported?: boolean;
 		hasNearest: boolean;
@@ -34,6 +39,10 @@
 		onPracticeSwipe,
 		onPracticeRelease,
 		onToggleGyro,
+		onToggleMount,
+		onToggleVehicleCam,
+		mountedVehicle = 'none',
+		nearVehicle = false,
 		gyroActive = false,
 		gyroSupported = false,
 		hasNearest
@@ -282,7 +291,31 @@
 		</button>
 	{/if}
 
-	{#if hasNearest}
+	{#if (nearVehicle || mountedVehicle !== 'none') && onToggleMount}
+		<button
+			type="button"
+			class="touch-act interact"
+			ontouchstart={(e) => handleMultiTouchAction(e, onToggleMount)}
+			onclick={() => handleClickFallback(onToggleMount)}
+		>
+			<Bike size={16} />
+			<span>{mountedVehicle !== 'none' ? t('hud.dismountBtn', appState.lang) : t('hud.mountBtn', appState.lang)}</span>
+		</button>
+	{/if}
+
+	{#if mountedVehicle !== 'none' && onToggleVehicleCam}
+		<button
+			type="button"
+			class="touch-act land"
+			ontouchstart={(e) => handleMultiTouchAction(e, onToggleVehicleCam)}
+			onclick={() => handleClickFallback(onToggleVehicleCam)}
+		>
+			<Camera size={15} />
+			<span>{t('hud.camBtn', appState.lang)}</span>
+		</button>
+	{/if}
+
+	{#if hasNearest && mountedVehicle === 'none'}
 		<button
 			type="button"
 			class="touch-act interact"

@@ -71,6 +71,12 @@
 					onLobbyDiscHud: (next) => {
 						lobbyDiscHud = next;
 					},
+					onVehicleHud: (vh) => {
+						appState.mountedVehicle = vh.mounted ? vh.vehicleKind : 'none';
+						appState.nearVehicle = vh.nearVehicle;
+						appState.vehicleSpeedKmh = vh.speedKmh;
+						appState.vehicleCamMode = vh.cameraMode;
+					},
 					onTelemetry: (stats) => {
 						appState.telemetry = stats;
 					},
@@ -120,6 +126,9 @@
 			appState.fpsLock = false;
 			appState.sprinting = false;
 			appState.crouching = false;
+			appState.mountedVehicle = 'none';
+			appState.nearVehicle = false;
+			appState.vehicleSpeedKmh = 0;
 		};
 	});
 
@@ -229,6 +238,33 @@
 		</div>
 	{/if}
 
+	<!-- Vitals Bar + Role Badge -->
+	<div class="vitals-pill" aria-label="Player Vitals">
+		<span class="v-item">HP <strong>{Math.round(appState.vitals.hp)}</strong></span>
+		<span class="v-bar-wrap">
+			<i class="v-bar-fill" style:width="{Math.round((appState.vitals.energy / appState.vitals.maxEnergy) * 100)}%"></i>
+		</span>
+		<span class="v-item">EN <strong>{appState.hasInfiniteEnergy() ? '∞' : Math.round(appState.vitals.energy)}</strong></span>
+		<span class="v-item cr">{appState.vitals.credits} CR</span>
+		{#if appState.isAdmin}
+			<span class="role-tag admin">ADMIN</span>
+		{:else if appState.buffs.vipConsole}
+			<span class="role-tag vip">VIP</span>
+		{/if}
+	</div>
+
+	<!-- Vehicle Mount / Speed HUD -->
+	{#if appState.mountedVehicle !== 'none'}
+		<button type="button" class="vehicle-banner riding" onclick={() => world?.toggleMountCycle()}>
+			<strong>{appState.vehicleSpeedKmh} km/h</strong>
+			<span>· {t('hud.dismountCycle', appState.lang)} ({appState.vehicleCamMode === 'first' ? '1P' : '3P'})</span>
+		</button>
+	{:else if appState.nearVehicle && !appState.readerItemId}
+		<button type="button" class="vehicle-banner" onclick={() => world?.toggleMountCycle()}>
+			<span>{t('hud.mountCycle', appState.lang)}</span>
+		</button>
+	{/if}
+
 	<!-- Proximity prompt to open Fullscreen Reader with [E] or click -->
 	{#if appState.nearestItemId && !appState.readerItemId && !appState.aimTarget}
 		<button
@@ -305,6 +341,10 @@
 			onPracticeSwipe={(dx, dy) => world?.updatePracticeSwipe(dx, dy)}
 			onPracticeRelease={() => world?.releasePracticeCharge()}
 			onToggleGyro={toggleGyro}
+			onToggleMount={() => world?.toggleMountCycle()}
+			onToggleVehicleCam={() => world?.toggleVehicleCamera()}
+			mountedVehicle={appState.mountedVehicle}
+			nearVehicle={appState.nearVehicle}
 			{gyroActive}
 			{gyroSupported}
 			hasNearest={Boolean(appState.nearestItemId)}
@@ -591,5 +631,92 @@
 		border-color: var(--neon-amber);
 		background: rgba(255, 158, 0, 0.45);
 		box-shadow: 0 0 10px var(--neon-amber);
+	}
+
+	.vitals-pill {
+		position: fixed;
+		top: 64px;
+		left: 14px;
+		z-index: 440;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		padding: 5px 10px;
+		border-radius: 9px;
+		background: rgba(2, 10, 18, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.4);
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		color: var(--neon-ice);
+		pointer-events: none;
+	}
+
+	.v-bar-wrap {
+		width: 46px;
+		height: 6px;
+		border-radius: 999px;
+		background: rgba(0, 240, 255, 0.16);
+		overflow: hidden;
+		display: inline-block;
+	}
+
+	.v-bar-fill {
+		display: block;
+		height: 100%;
+		background: var(--neon-green);
+	}
+
+	.v-item.cr {
+		color: #ffd38a;
+	}
+
+	.role-tag {
+		padding: 1px 6px;
+		border-radius: 4px;
+		font-size: 0.64rem;
+		font-weight: 700;
+	}
+
+	.role-tag.admin {
+		background: rgba(255, 51, 85, 0.25);
+		border: 1px solid #ff3355;
+		color: #ff99ab;
+	}
+
+	.role-tag.vip {
+		background: rgba(180, 76, 255, 0.25);
+		border: 1px solid var(--neon-violet);
+		color: #e4baff;
+	}
+
+	.vehicle-banner {
+		position: fixed;
+		left: 50%;
+		bottom: 122px;
+		transform: translateX(-50%);
+		z-index: 445;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 14px;
+		border-radius: 999px;
+		border: 1.5px solid var(--neon-cyan);
+		background: rgba(2, 12, 22, 0.92);
+		color: #fff;
+		font-family: var(--font-mono);
+		font-size: 0.76rem;
+		cursor: pointer;
+	}
+
+	.vehicle-banner.riding {
+		border-color: var(--neon-green);
+		color: #b5ffe1;
+		bottom: 66px;
+	}
+
+	@media (orientation: landscape) and (max-height: 540px) {
+		.vitals-pill {
+			top: 50px;
+		}
 	}
 </style>

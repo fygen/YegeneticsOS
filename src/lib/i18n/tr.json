@@ -13,7 +13,9 @@
     "musicOn": "Müzik: AÇIK",
     "musicOff": "Müzik: KAPALI",
     "fpsOn": "FPS Kilidi: AÇIK",
-    "fpsOff": "FPS Kilidi: KAPALI"
+    "fpsOff": "FPS Kilidi: KAPALI",
+    "fullscreen": "Tam Ekran",
+    "exitFullscreen": "Tam Ekrandan Çık"
   },
   "quality": {
     "label": "Kalite",
@@ -57,6 +59,11 @@
     "gyroHint": "Gyro sensörü HTTPS (GitHub Pages) ve hareket sensörü izni gerektirir.",
     "practiceThrow": "AT",
     "lobbyDiscHint": "FPS'te Sol Tık basılı tut veya Sağ Tıkla kavisli pratik diski at!",
+    "mountCycle": "[E] NEON MOTORA BİN",
+    "dismountCycle": "[E] İN · [V] KAMERA",
+    "mountBtn": "BİN",
+    "dismountBtn": "İN",
+    "camBtn": "KAM",
     "rotateHint": "En geniş oyun görünümü için telefonunuzu yatay çevirin.",
     "webglFallback": "WebGL başlatılamadı — güvenli şekilde 2D Devre moduna geçildi.",
     "dragLook": "Sürükleyerek bak · Herhangi bir yüzeye tıkla",

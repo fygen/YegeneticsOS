@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { soundEngine } from '$lib/audio/SoundEngine';
 	import {
 		Box,
 		GitBranch,
@@ -15,7 +17,9 @@
 		Download,
 		Gamepad2,
 		Wifi,
-		QrCode
+		QrCode,
+		Maximize2,
+		Minimize2
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -30,6 +34,33 @@
 	const showInstallBtn = $derived(
 		!appState.isStandalone && (appState.canInstallPwa || appState.isIosBrowser)
 	);
+	let isFullscreen = $state(false);
+
+	onMount(() => {
+		const onFsChange = () => {
+			isFullscreen = Boolean(document.fullscreenElement);
+		};
+		document.addEventListener('fullscreenchange', onFsChange);
+		return () => document.removeEventListener('fullscreenchange', onFsChange);
+	});
+
+	async function toggleFullscreen() {
+		soundEngine.playUiClick();
+		try {
+			if (document.fullscreenElement) {
+				await document.exitFullscreen();
+			} else {
+				const docEl = document.documentElement as unknown as {
+					requestFullscreen?: () => Promise<void>;
+					webkitRequestFullscreen?: () => Promise<void>;
+				};
+				const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+				if (req) await req.call(docEl);
+			}
+		} catch {
+			// Safe ignore if browser rejects fullscreen
+		}
+	}
 </script>
 
 <nav class="yg-nav" aria-label="Primary Navigation">
@@ -270,6 +301,20 @@
 
 		<button
 			type="button"
+			class="nav-btn icon-only"
+			onclick={toggleFullscreen}
+			title={isFullscreen ? t('nav.exitFullscreen', appState.lang) : t('nav.fullscreen', appState.lang)}
+			aria-label={t('nav.fullscreen', appState.lang)}
+		>
+			{#if isFullscreen}
+				<Minimize2 size={14} />
+			{:else}
+				<Maximize2 size={14} />
+			{/if}
+		</button>
+
+		<button
+			type="button"
 			class="nav-btn help-btn"
 			onclick={() => {
 				appState.helpOpen = true;
@@ -348,11 +393,27 @@
 		}
 	}
 
-	.nav-left,
+	.nav-left {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-shrink: 0;
+	}
+
 	.nav-right {
 		display: flex;
 		align-items: center;
 		gap: 6px;
+		flex: 1 1 auto;
+		justify-content: flex-end;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+		-webkit-overflow-scrolling: touch;
+	}
+
+	.nav-right::-webkit-scrollbar {
+		display: none;
 	}
 
 	.brand-btn {

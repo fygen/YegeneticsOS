@@ -1,0 +1,217 @@
+export const MAX_MAP_OBJECTS = 2000;
+
+export type MapObjectKind = 'cube' | 'pillar' | 'wall' | 'platform' | 'ramp' | 'jump-pad';
+
+export interface MapObjectDef {
+	id?: string;
+	t: MapObjectKind;
+	x: number;
+	y: number;
+	z: number;
+	sx: number;
+	sy: number;
+	sz: number;
+	ry?: number;
+	c?: string;
+}
+
+export interface MapVehicleDef {
+	t: 'cycle' | 'copter';
+	x: number;
+	y: number;
+	z: number;
+	ry?: number;
+	c?: string;
+}
+
+export interface MapEnergyNodeDef {
+	x: number;
+	y: number;
+	z: number;
+	energy?: number;
+	credits?: number;
+}
+
+export interface MapInteractableDef {
+	id: string;
+	t: 'portal' | 'hack-door' | 'crystal' | 'finish';
+	x: number;
+	y: number;
+	z: number;
+	label?: string;
+	targetMap?: string;
+	minGame?: string;
+	reward?: {
+		hp?: number;
+		energy?: number;
+		credits?: number;
+	};
+}
+
+export interface WorldMapSchema {
+	ygMapVersion: 1;
+	id: string;
+	name: string;
+	mode: 'sandbox' | 'disc' | 'moto' | 'purge';
+	theme?: string;
+	bounds: {
+		minX: number;
+		maxX: number;
+		minZ: number;
+		maxZ: number;
+		maxY: number;
+	};
+	objects: MapObjectDef[];
+	vehicles?: MapVehicleDef[];
+	energyNodes?: MapEnergyNodeDef[];
+	interactables?: MapInteractableDef[];
+}
+
+const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'jump-pad']);
+const VALID_MODES = new Set(['sandbox', 'disc', 'moto', 'purge']);
+
+function isFiniteNum(v: unknown): v is number {
+	return typeof v === 'number' && Number.isFinite(v);
+}
+
+/**
+ * Validates and sanitizes an untrusted JSON map (authored in-game, shared over P2P,
+ * or generated from future OSM city exporters).
+ */
+export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSchema; error?: string } {
+	if (!raw || typeof raw !== 'object') {
+		return { ok: false, error: 'Map payload must be a JSON object' };
+	}
+
+	const obj = raw as Record<string, unknown>;
+	if (obj.ygMapVersion !== 1) {
+		return { ok: false, error: 'Unsupported ygMapVersion (expected 1)' };
+	}
+
+	if (typeof obj.id !== 'string' || !obj.id.trim()) {
+		return { ok: false, error: 'Map requires a non-empty string id' };
+	}
+	if (typeof obj.name !== 'string' || !obj.name.trim()) {
+		return { ok: false, error: 'Map requires a non-empty string name' };
+	}
+	if (typeof obj.mode !== 'string' || !VALID_MODES.has(obj.mode)) {
+		return { ok: false, error: 'Invalid map mode' };
+	}
+
+	const b = obj.bounds as Record<string, unknown> | undefined;
+	if (
+		!b ||
+		!isFiniteNum(b.minX) ||
+		!isFiniteNum(b.maxX) ||
+		!isFiniteNum(b.minZ) ||
+		!isFiniteNum(b.maxZ) ||
+		!isFiniteNum(b.maxY) ||
+		b.minX >= b.maxX ||
+		b.minZ >= b.maxZ ||
+		b.maxY <= 2
+	) {
+		return { ok: false, error: 'Invalid map bounds' };
+	}
+
+	if (!Array.isArray(obj.objects)) {
+		return { ok: false, error: 'Map objects must be an array' };
+	}
+	if (obj.objects.length > MAX_MAP_OBJECTS) {
+		return { ok: false, error: `Map exceeds ${MAX_MAP_OBJECTS} object budget` };
+	}
+
+	const sanitizedObjects: MapObjectDef[] = [];
+	for (let i = 0; i < obj.objects.length; i++) {
+		const item = obj.objects[i] as Record<string, unknown> | null;
+		if (!item || typeof item.t !== 'string' || !VALID_KINDS.has(item.t as MapObjectKind)) {
+			return { ok: false, error: `Invalid object kind at index ${i}` };
+		}
+		if (
+			!isFiniteNum(item.x) ||
+			!isFiniteNum(item.y) ||
+			!isFiniteNum(item.z) ||
+			!isFiniteNum(item.sx) ||
+			!isFiniteNum(item.sy) ||
+			!isFiniteNum(item.sz) ||
+			item.sx <= 0 ||
+			item.sy <= 0 ||
+			item.sz <= 0
+		) {
+			return { ok: false, error: `Invalid coordinates/dimensions at index ${i}` };
+		}
+		sanitizedObjects.push({
+			id: typeof item.id === 'string' ? item.id.slice(0, 32) : undefined,
+			t: item.t as MapObjectKind,
+			x: item.x,
+			y: item.y,
+			z: item.z,
+			sx: item.sx,
+			sy: item.sy,
+			sz: item.sz,
+			ry: isFiniteNum(item.ry) ? item.ry : 0,
+			c: typeof item.c === 'string' ? item.c : undefined
+		});
+	}
+
+	const vehicles: MapVehicleDef[] = Array.isArray(obj.vehicles)
+		? obj.vehicles
+				.filter((v): v is MapVehicleDef => {
+					const r = v as Record<string, unknown> | null;
+					return Boolean(
+						r &&
+							(r.t === 'cycle' || r.t === 'copter') &&
+							isFiniteNum(r.x) &&
+							isFiniteNum(r.y) &&
+							isFiniteNum(r.z)
+					);
+				})
+				.slice(0, 24)
+		: [];
+
+	const energyNodes: MapEnergyNodeDef[] = Array.isArray(obj.energyNodes)
+		? obj.energyNodes
+				.filter((n): n is MapEnergyNodeDef => {
+					const r = n as Record<string, unknown> | null;
+					return Boolean(r && isFiniteNum(r.x) && isFiniteNum(r.y) && isFiniteNum(r.z));
+				})
+				.slice(0, 64)
+		: [];
+
+	const interactables: MapInteractableDef[] = Array.isArray(obj.interactables)
+		? obj.interactables
+				.filter((ia): ia is MapInteractableDef => {
+					const r = ia as Record<string, unknown> | null;
+					return Boolean(
+						r &&
+							typeof r.id === 'string' &&
+							(r.t === 'portal' || r.t === 'hack-door' || r.t === 'crystal' || r.t === 'finish') &&
+							isFiniteNum(r.x) &&
+							isFiniteNum(r.y) &&
+							isFiniteNum(r.z)
+					);
+				})
+				.slice(0, 64)
+		: [];
+
+	return {
+		ok: true,
+		map: {
+			ygMapVersion: 1,
+			id: obj.id.trim().slice(0, 48),
+			name: obj.name.trim().slice(0, 48),
+			mode: obj.mode as WorldMapSchema['mode'],
+			theme: typeof obj.theme === 'string' ? obj.theme : undefined,
+			bounds: {
+				minX: b.minX,
+				maxX: b.maxX,
+				minZ: b.minZ,
+				maxZ: b.maxZ,
+				maxY: b.maxY
+			},
+			objects: sanitizedObjects,
+			vehicles,
+			energyNodes,
+			interactables
+		}
+	};
+}

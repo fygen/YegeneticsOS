@@ -4,6 +4,7 @@ import { soundEngine } from '$lib/audio/SoundEngine';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
+	AdminBuffKey,
 	AimTarget,
 	ArcadeDifficulty,
 	ArcadeGameId,
@@ -17,10 +18,13 @@ import type {
 	NetStatus,
 	PdfEntry,
 	PerfTelemetry,
+	PlayerBuffs,
+	PlayerVitals,
 	QualityLevel,
 	RemotePeerState,
 	ThemePreset,
 	TransitionDirection,
+	VehicleKind,
 	ViewMode
 } from '$lib/types';
 
@@ -64,6 +68,12 @@ function detectInitialQuality(): QualityLevel {
 function detectDebugMode(): boolean {
 	if (typeof window === 'undefined') return false;
 	return new URLSearchParams(window.location.search).get('debug') === '1';
+}
+
+function loadInitialCredits(): number {
+	if (typeof window === 'undefined') return 50;
+	const raw = Number(window.localStorage.getItem('yg_credits'));
+	return Number.isFinite(raw) && raw >= 0 ? Math.min(99999, Math.floor(raw)) : 50;
 }
 
 const initialWebGLProbe = probeWebGL();
@@ -124,6 +134,26 @@ class AppState {
 	netNickname = $state<string>(networkManager.getNickname());
 	netColor = $state<string>(networkManager.getColor());
 	autoWifiEnabled = $state<boolean>(networkManager.isAutoWifiEnabled());
+
+	// Vitals, Economy, Vehicle & Admin state
+	vitals = $state<PlayerVitals>({
+		hp: 100,
+		maxHp: 100,
+		energy: 100,
+		maxEnergy: 100,
+		credits: loadInitialCredits()
+	});
+	isAdmin = $state<boolean>(false);
+	buffs = $state<PlayerBuffs>({
+		speedBoost: false,
+		superJump: false,
+		infiniteEnergy: false,
+		vipConsole: false
+	});
+	mountedVehicle = $state<VehicleKind>('none');
+	nearVehicle = $state<boolean>(false);
+	vehicleSpeedKmh = $state<number>(0);
+	vehicleCamMode = $state<'third' | 'first'>('third');
 
 	// PWA state
 	canInstallPwa = $state<boolean>(false);
@@ -338,6 +368,63 @@ class AppState {
 		if (!this.arcadeUnlockedIds.includes(id)) {
 			this.arcadeUnlockedIds = [...this.arcadeUnlockedIds, id];
 		}
+	}
+
+	hasInfiniteEnergy(): boolean {
+		return this.isAdmin || this.buffs.infiniteEnergy;
+	}
+
+	canUseFreeCommands(): boolean {
+		return this.isAdmin || this.buffs.vipConsole;
+	}
+
+	consumeEnergy(amount: number): boolean {
+		if (this.hasInfiniteEnergy()) return true;
+		if (this.vitals.energy < amount) return false;
+		this.vitals.energy = Math.max(0, this.vitals.energy - amount);
+		return true;
+	}
+
+	addEnergy(amount: number) {
+		this.vitals.energy = Math.min(this.vitals.maxEnergy, this.vitals.energy + amount);
+	}
+
+	heal(amount: number) {
+		this.vitals.hp = Math.min(this.vitals.maxHp, this.vitals.hp + amount);
+	}
+
+	addCredits(amount: number) {
+		if (amount <= 0) return;
+		this.vitals.credits = Math.min(99999, Math.round(this.vitals.credits + amount));
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_credits', String(this.vitals.credits));
+		}
+	}
+
+	spendCredits(cost: number): boolean {
+		if (this.canUseFreeCommands()) return true;
+		if (this.vitals.credits < cost) return false;
+		this.vitals.credits -= cost;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_credits', String(this.vitals.credits));
+		}
+		return true;
+	}
+
+	setBuff(key: AdminBuffKey, on: boolean) {
+		if (key === 'speed') this.buffs.speedBoost = on;
+		else if (key === 'jump') this.buffs.superJump = on;
+		else if (key === 'energy') this.buffs.infiniteEnergy = on;
+		else if (key === 'vip') this.buffs.vipConsole = on;
+	}
+
+	clearBuffs() {
+		this.buffs = {
+			speedBoost: false,
+			superJump: false,
+			infiniteEnergy: false,
+			vipConsole: false
+		};
 	}
 }
 

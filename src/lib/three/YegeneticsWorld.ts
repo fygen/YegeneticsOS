@@ -8,7 +8,9 @@ import {
 	type ArenaBox,
 	type DiscState
 } from '$lib/arcade/DiscPhysics';
+import { PulseCycleManager, type VehicleHudState } from '$lib/engine/VehicleSystem';
 import { networkManager } from '$lib/net/NetworkManager';
+import { appState } from '$lib/stores/appState.svelte';
 import type {
 	AimTarget,
 	CvItem,
@@ -52,6 +54,7 @@ export interface WorldCallbacks {
 	onToggleTerminal: () => void;
 	onEnterArcade?: () => void;
 	onLobbyDiscHud?: (hud: LobbyDiscHudState) => void;
+	onVehicleHud?: (hud: VehicleHudState) => void;
 	onTelemetry?: (stats: PerfTelemetry) => void;
 	onWebGLError?: (err: unknown) => void;
 	isModalOpen: () => boolean;
@@ -162,6 +165,14 @@ export class YegeneticsWorld {
 	private lastRmbY = 0;
 	private unsubLobbyThrow: () => void;
 
+	// Neon Motor (PulseCycle) + Corridor Energy Nodes
+	private vehicles: PulseCycleManager;
+	private energyNodes: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; pos: THREE.Vector3; cooldown: number }> = [];
+	private lobbyObstacles: BoxObstacle[] = [];
+	private lobbySpeedMul = 1;
+	private lobbyJumpMul = 1;
+	private lastVehicleHudAt = 0;
+
 	private readonly _fwd = new THREE.Vector3();
 	private readonly _right = new THREE.Vector3();
 	private readonly _up = new THREE.Vector3();
@@ -225,6 +236,15 @@ export class YegeneticsWorld {
 
 		this.controls = new ControlsManager(this.camera, container, {
 			onInteract: () => {
+				if (this.vehicles.isMounted()) {
+					this.toggleMountCycle();
+					return;
+				}
+				const pose = this.controls.getPoseSnapshot();
+				if (this.vehicles.findNearestCycle(pose.x, pose.z)) {
+					this.toggleMountCycle();
+					return;
+				}
 				if (this.controls.isPointerLocked()) {
 					const hit = this.raycastCenter();
 					if (hit) {
@@ -268,6 +288,9 @@ export class YegeneticsWorld {
 
 		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
+		this.vehicles = new PulseCycleManager(this.scene);
+		this.vehicles.spawnCycle(4.2, 0, 5.2, 0, '#00f0ff');
+		this.buildEnergyNodes();
 
 		// Safe-lobby practice hand disc (shown only while charging)
 		this.lobbyHandMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff, wireframe: true });
@@ -314,6 +337,7 @@ export class YegeneticsWorld {
 		this.container.addEventListener('contextmenu', this.onLobbyContextMenu);
 		window.addEventListener('mousemove', this.onLobbyMouseMove);
 		window.addEventListener('mouseup', this.onLobbyMouseUp);
+		window.addEventListener('keydown', this.onLobbyExtraKey);
 
 		this.setupLightsAndShaderFloor();
 
@@ -563,6 +587,7 @@ export class YegeneticsWorld {
 			maxZ: o.maxZ
 		}));
 		this.lobbyBounds = { minX: -16, maxX: 16, minY: 0, maxY: 14, minZ: minZBound, maxZ: 14 };
+		this.lobbyObstacles = obstacles;
 		this.createGroundPathRibbon(pathPoints);
 		this.createArcadeGate(lang);
 		this.controls.setObstacles(obstacles, minZBound);
@@ -970,6 +995,8 @@ export class YegeneticsWorld {
 				this.worldGroup.position.y = 0;
 			}
 
+			let ridingBoosting = false;
+			let ridingSpeedKmh = 0;
 			if (this.cameraAnim) {
 				const elapsed = performance.now() - this.cameraAnim.startTime;
 				const rawT = Math.min(1, elapsed / this.cameraAnim.duration);
@@ -983,18 +1010,65 @@ export class YegeneticsWorld {
 					this.cameraAnim = null;
 					done?.();
 				}
+			} else if (this.vehicles.isMounted() && !this.callbacks.isModalOpen()) {
+				const moveIn = this.controls.getMoveInput();
+				const jumpPressed = this.controls.consumeJumpPress();
+				const stepRes = this.vehicles.update(
+					dt,
+					{
+						forward: moveIn.forward,
+						turn: moveIn.turn,
+						boost: moveIn.boost,
+						jumpPressed
+					},
+					this.camera,
+					this.lobbyObstacles,
+					{
+						minX: this.lobbyBounds.minX,
+						maxX: this.lobbyBounds.maxX,
+						minZ: this.lobbyBounds.minZ,
+						maxZ: this.lobbyBounds.maxZ
+					},
+					this.gravityMode,
+					{
+						hasInfiniteEnergy: appState.hasInfiniteEnergy(),
+						consumeEnergy: (amt) => appState.consumeEnergy(amt),
+						speedMul: this.lobbySpeedMul,
+						jumpMul: this.lobbyJumpMul
+					}
+				);
+				ridingBoosting = stepRes.boosting;
+				ridingSpeedKmh = stepRes.speedKmh;
 			} else {
 				this.controls.update(dt);
 			}
 
+			if (!ridingBoosting) {
+				appState.addEnergy(dt * 7);
+			}
+
+			this.updateEnergyNodes(dt);
 			this.updateProximityPoolAndLights();
 
-			// Sync Safe-Lobby Neon Cyber Avatars & Practice Discs over WebRTC / Offline QR
-			const pose = this.controls.getPoseSnapshot();
+			// Sync Safe-Lobby Neon Cyber Avatars, Vehicles & Practice Discs over WebRTC / Offline QR
+			const activeCycle = this.vehicles.getActiveCycle();
+			const pose = activeCycle
+				? {
+						x: activeCycle.pos.x,
+						y: activeCycle.pos.y,
+						z: activeCycle.pos.z,
+						yaw: activeCycle.yaw,
+						pitch: 0,
+						crouching: false,
+						sprinting: ridingBoosting
+					}
+				: this.controls.getPoseSnapshot();
 			networkManager.publishPose('3d', {
 				...pose,
+				vehicle: activeCycle ? 'cycle' : 'none',
 				hasDisc: !this.hasActiveLobbyDisc(networkManager.getLocalId())
 			});
+			this.emitVehicleHud(ridingSpeedKmh, ridingBoosting);
 			this.remoteAvatars.update(dt, networkManager.getPeersForScene('3d'));
 			if (!this.callbacks.isModalOpen()) {
 				if (this.lobbyCharging) this.lobbyChargeTime += dt;
@@ -1043,6 +1117,10 @@ export class YegeneticsWorld {
 		let builtThisFrame = false;
 		for (let i = 0; i < this.columns.length; i++) {
 			const col = this.columns[i];
+			const inFogRange = col.dist <= 95;
+			for (let m = 0; m < col.faceMeshes.length; m++) {
+				col.faceMeshes[m].visible = inFogRange;
+			}
 			if (i < MAX_ACTIVE_TEX_COLS) {
 				if (!col.textureSet && !builtThisFrame) {
 					this.ensureColumnTextures(col);
@@ -1450,6 +1528,140 @@ export class YegeneticsWorld {
 		}
 	}
 
+	spawnCycleNearPlayer(): boolean {
+		const pos = this.getPlayerPosition();
+		const yaw = this.controls.getYaw();
+		const sx = pos.x - Math.sin(yaw) * 3.2;
+		const sz = pos.z - Math.cos(yaw) * 3.2;
+		this.vehicles.spawnCycle(sx, 0, sz, yaw, appState.netColor || '#00f0ff');
+		soundEngine.playVehicleMount(true);
+		this.emitVehicleHud(0, false, true);
+		return true;
+	}
+
+	toggleMountCycle(): boolean {
+		if (this.vehicles.isMounted()) {
+			const exit = this.vehicles.dismount();
+			this.controls.setExternalDrive(false);
+			if (exit) {
+				this.controls.setPose(exit.x, exit.y, exit.z, exit.yaw, -0.02);
+			}
+			this.emitVehicleHud(0, false, true);
+			return false;
+		}
+		const pos = this.getPlayerPosition();
+		const mounted = this.vehicles.mountNearest(pos.x, pos.z);
+		if (mounted) {
+			this.controls.setExternalDrive(true);
+			this.emitVehicleHud(0, false, true);
+			return true;
+		}
+		return false;
+	}
+
+	toggleVehicleCamera(): 'third' | 'first' {
+		const mode = this.vehicles.toggleCameraMode();
+		this.emitVehicleHud(appState.vehicleSpeedKmh, false, true);
+		return mode;
+	}
+
+	teleportToCoords(x: number, y: number, z: number) {
+		if (this.vehicles.isMounted()) {
+			this.toggleMountCycle();
+		}
+		this.controls.setPose(x, Math.max(1.75, y), z, this.controls.getYaw(), -0.02);
+	}
+
+	setBuffMultipliers(speedMul: number, jumpMul: number) {
+		this.lobbySpeedMul = speedMul;
+		this.lobbyJumpMul = jumpMul;
+		this.controls.setMultipliers(speedMul, jumpMul);
+	}
+
+	getPlayerPosition(): { x: number; y: number; z: number } {
+		const active = this.vehicles.getActiveCycle();
+		if (active) {
+			return { x: active.pos.x, y: active.pos.y + 1.75, z: active.pos.z };
+		}
+		return {
+			x: this.camera.position.x,
+			y: this.camera.position.y,
+			z: this.camera.position.z
+		};
+	}
+
+	private buildEnergyNodes() {
+		const zPositions = [-12, -35, -60, -90, -125, -160];
+		const geo = new THREE.OctahedronGeometry(0.45, 0);
+		this.disposables.push(geo);
+		zPositions.forEach((z, idx) => {
+			const x = idx % 2 === 0 ? 2.1 : -2.1;
+			const mat = new THREE.MeshBasicMaterial({ color: '#00ff9d', wireframe: true });
+			const mesh = new THREE.Mesh(geo, mat);
+			mesh.position.set(x, 1.2, z);
+			this.worldGroup.add(mesh);
+			this.disposables.push(mat);
+			this.energyNodes.push({
+				mesh,
+				mat,
+				pos: new THREE.Vector3(x, 1.2, z),
+				cooldown: 0
+			});
+		});
+	}
+
+	private updateEnergyNodes(dt: number) {
+		const p = this.getPlayerPosition();
+		for (let i = 0; i < this.energyNodes.length; i++) {
+			const node = this.energyNodes[i];
+			if (node.cooldown > 0) {
+				node.cooldown -= dt;
+				if (node.cooldown <= 0) node.mesh.visible = true;
+				continue;
+			}
+			node.mesh.rotation.y += dt * 2.4;
+			node.mesh.position.y = 1.2 + Math.sin(performance.now() * 0.003 + i) * 0.18;
+			const dist = Math.hypot(p.x - node.pos.x, p.z - node.pos.z);
+			if (dist < 2.15 && Math.abs(p.y - node.pos.y) < 2.2) {
+				node.cooldown = 14;
+				node.mesh.visible = false;
+				appState.addEnergy(35);
+				appState.addCredits(15);
+				soundEngine.playEnergyPickup();
+				this.emitLobbySparks(node.pos, '#00ff9d', 10);
+			}
+		}
+	}
+
+	private emitVehicleHud(speedKmh: number, boosting: boolean, force = false) {
+		const now = performance.now();
+		if (!force && now - this.lastVehicleHudAt < 80) return;
+		this.lastVehicleHudAt = now;
+
+		const mounted = this.vehicles.isMounted();
+		const pos = this.getPlayerPosition();
+		const near = !mounted && Boolean(this.vehicles.findNearestCycle(pos.x, pos.z));
+
+		this.callbacks.onVehicleHud?.({
+			mounted,
+			vehicleKind: mounted ? 'cycle' : 'none',
+			speedKmh,
+			boosting,
+			cameraMode: this.vehicles.getCameraMode(),
+			nearVehicle: near
+		});
+	}
+
+	private onLobbyExtraKey = (e: KeyboardEvent) => {
+		if (this.callbacks.isModalOpen()) return;
+		const activeTag = document.activeElement?.tagName;
+		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+		if ((e.code === 'KeyV' || e.key.toLowerCase() === 'v') && this.vehicles.isMounted()) {
+			e.preventDefault();
+			this.toggleVehicleCamera();
+		}
+	};
+
 	dispose() {
 		cancelAnimationFrame(this.rafId);
 		if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);
@@ -1458,9 +1670,11 @@ export class YegeneticsWorld {
 		this.container.removeEventListener('contextmenu', this.onLobbyContextMenu);
 		window.removeEventListener('mousemove', this.onLobbyMouseMove);
 		window.removeEventListener('mouseup', this.onLobbyMouseUp);
+		window.removeEventListener('keydown', this.onLobbyExtraKey);
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
+		this.vehicles.dispose();
 		this.remoteAvatars.dispose();
 		for (const d of this.lobbyDiscs.values()) this.removeLobbyDisc(d);
 		this.lobbyDiscs.clear();

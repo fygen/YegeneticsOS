@@ -3,16 +3,21 @@
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { soundEngine } from '$lib/audio/SoundEngine';
+	import { hashAdminCode, verifyAdminCode } from '$lib/net/AdminAuth';
+	import { networkManager } from '$lib/net/NetworkManager';
 	import { withBase } from '$lib/utils/markdown';
-	import type { GravityMode, QualityLevel, ThemePreset } from '$lib/types';
+	import type { AdminBuffKey, GravityMode, QualityLevel, ThemePreset } from '$lib/types';
 
 	interface Props {
 		onTeleport?: (query: string) => string | null;
 		onThemeChange?: (preset: ThemePreset) => void;
 		onGravityChange?: (mode: GravityMode) => void;
+		onSpawnCycle?: () => boolean;
+		onDismount?: () => void;
+		onGetPlayerPos?: () => { x: number; y: number; z: number } | null;
 	}
 
-	let { onTeleport, onThemeChange, onGravityChange }: Props = $props();
+	let { onTeleport, onThemeChange, onGravityChange, onSpawnCycle, onDismount, onGetPlayerPos }: Props = $props();
 
 	interface LogEntry {
 		kind: 'cmd' | 'out' | 'err';
@@ -26,7 +31,7 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 	let logEl: HTMLDivElement | undefined = $state();
 
-	const quickChips = ['help', 'play ricochet', 'theme amber', 'gravity low', 'gravity 0', 'tp vertibird', 'cv'];
+	const quickChips = ['help', 'spawn cycle', 'stats', 'theme amber', 'gravity low', 'gravity 0', 'tp vertibird', 'arena'];
 
 	$effect(() => {
 		if (appState.terminalOpen) {
@@ -46,7 +51,7 @@
 		appState.terminalOpen = false;
 	}
 
-	function runCommand(rawCmd: string) {
+	async function runCommand(rawCmd: string) {
 		const trimmed = rawCmd.trim();
 		if (!trimmed) return;
 		soundEngine.playUiClick();
@@ -76,7 +81,11 @@
 					'  theme cyan|amber|violet|red|emerald',
 					'  gravity normal|low|zero       (or 1 | 0)',
 					'  tp <start|keyword>            Teleport in 3D (e.g. tp vertibird, tp kuka)',
-					'  play ricochet | arcade        Launch Neon Ricochet 3D Arcade',
+					'  spawn cycle                   Spawn Neon Motor (30 CR · free VIP/Admin)',
+					'  dismount                      Exit current vehicle',
+					'  stats                         Show HP, Energy, Credits & Buffs',
+					'  heal | energy                 Restore HP / Energy (15 CR)',
+					'  arena | classic               Launch 3D Disc Arena / Classic Ricochet',
 					'  cv [all|web|deep]             List or open ATS RenderCV PDF',
 					'  lang tr|en                    Switch language',
 					'  quality auto|low|medium|high  3D render quality',
@@ -85,6 +94,22 @@
 					'  clear                         Clear terminal'
 				].join('\n')
 			);
+			if (appState.isAdmin) {
+				append(
+					'out',
+					[
+						'[ADMIN COMMANDS]',
+						'  genhash <secret>              Compute SHA-256 hash for VITE_ADMIN_HASH',
+						'  room gravity <normal|low|0>   Set gravity for entire room',
+						'  room summon [nick|all]        Teleport peers to your coordinates',
+						'  room gift <nick|all> <cr>     Grant credits + restore energy',
+						'  room grant <nick|all> <speed|jump|energy|vip>',
+						'  room revoke <nick|all>        Clear buffs on target',
+						'  room say <message>            Broadcast system banner',
+						'  logout                        Exit admin mode'
+					].join('\n')
+				);
+			}
 			return;
 		}
 
@@ -129,10 +154,199 @@
 			return;
 		}
 
-		if (cmd === 'arcade' || cmd === 'play') {
+		if (cmd === 'arcade' || cmd === 'play' || cmd === 'arena' || cmd === 'classic') {
+			const targetMode = cmd === 'classic' || argLow === 'ricochet' ? 'ricochet' : 'arena3d';
+			appState.arcadeGame = targetMode;
 			appState.mode = 'arcade';
 			appState.terminalOpen = false;
-			append('out', 'Launching Neon Ricochet Arena...');
+			append('out', `Launching ${targetMode === 'arena3d' ? '3D Disc Arena' : 'Classic Ricochet'}...`);
+			return;
+		}
+
+		if (cmd === 'stats') {
+			const activeBuffs = [
+				appState.buffs.speedBoost ? 'SPEED' : '',
+				appState.buffs.superJump ? 'JUMP' : '',
+				appState.buffs.infiniteEnergy ? 'INF-ENERGY' : '',
+				appState.buffs.vipConsole ? 'VIP' : ''
+			]
+				.filter(Boolean)
+				.join(', ');
+			append(
+				'out',
+				`HP: ${Math.round(appState.vitals.hp)}/${appState.vitals.maxHp} · Energy: ${Math.round(appState.vitals.energy)}/${appState.vitals.maxEnergy} · Credits: ${appState.vitals.credits}\nRole: ${appState.isAdmin ? 'ADMIN' : 'USER'} · Buffs: ${activeBuffs || 'none'}`
+			);
+			return;
+		}
+
+		if (cmd === 'spawn') {
+			if (argLow === 'cycle' || argLow === 'motor') {
+				if (appState.mode !== '3d') {
+					append('err', 'Switch to 3D Space first to spawn a Neon Motor.');
+					return;
+				}
+				if (!appState.spendCredits(30)) {
+					append('err', `Need 30 Credits (you have ${appState.vitals.credits}). Collect green Energy Nodes in the 3D corridor!`);
+					return;
+				}
+				const ok = onSpawnCycle?.();
+				if (ok) {
+					append('out', `Neon Motor spawned ahead (${appState.canUseFreeCommands() ? 'FREE' : '-30 CR'}). Press [E] near it to ride!`);
+				}
+			} else {
+				append('err', 'Usage: spawn cycle');
+			}
+			return;
+		}
+
+		if (cmd === 'dismount') {
+			onDismount?.();
+			append('out', 'Dismounted.');
+			return;
+		}
+
+		if (cmd === 'heal') {
+			if (!appState.spendCredits(15)) {
+				append('err', `Need 15 Credits (you have ${appState.vitals.credits}).`);
+				return;
+			}
+			appState.heal(100);
+			soundEngine.playEnergyPickup();
+			append('out', `HP restored to ${appState.vitals.maxHp}.`);
+			return;
+		}
+
+		if (cmd === 'energy') {
+			if (!appState.spendCredits(15)) {
+				append('err', `Need 15 Credits (you have ${appState.vitals.credits}).`);
+				return;
+			}
+			appState.addEnergy(100);
+			soundEngine.playEnergyPickup();
+			append('out', `Energy restored to ${appState.vitals.maxEnergy}.`);
+			return;
+		}
+
+		if (cmd === 'auth') {
+			if (!arg) {
+				append('err', 'Usage: auth <code>');
+				return;
+			}
+			const ok = await verifyAdminCode(arg);
+			if (ok) {
+				appState.isAdmin = true;
+				appState.heal(100);
+				appState.addEnergy(100);
+				soundEngine.playAdminChime();
+				append('out', 'ADMIN ACCESS GRANTED. Infinite energy & room commands unlocked (type help).');
+			} else {
+				append('err', 'Invalid authorization code.');
+			}
+			return;
+		}
+
+		if (cmd === 'logout') {
+			appState.isAdmin = false;
+			append('out', 'Admin session closed.');
+			return;
+		}
+
+		if (cmd === 'genhash') {
+			if (!appState.isAdmin) {
+				append('err', `Unknown command '${cmd}'. Type 'help'.`);
+				return;
+			}
+			if (!arg) {
+				append('err', 'Usage: genhash <new_secret>');
+				return;
+			}
+			const hex = await hashAdminCode(arg);
+			append('out', `SHA-256 for VITE_ADMIN_HASH:\n${hex}`);
+			return;
+		}
+
+		if (cmd === 'room') {
+			if (!appState.isAdmin) {
+				append('err', `Unknown command '${cmd}'. Type 'help'.`);
+				return;
+			}
+			const sub = (parts[1] || '').toLowerCase();
+			if (sub === 'gravity') {
+				const rawMode = (parts[2] || '').toLowerCase();
+				const gMode: GravityMode | null =
+					rawMode === 'normal' || rawMode === '1'
+						? 'normal'
+						: rawMode === 'low'
+							? 'low'
+							: rawMode === 'zero' || rawMode === '0'
+								? 'zero'
+								: null;
+				if (!gMode) {
+					append('err', 'Usage: room gravity normal|low|zero');
+					return;
+				}
+				appState.setGravity(gMode);
+				onGravityChange?.(gMode);
+				networkManager.broadcastAdminCommand({ action: 'gravity', target: 'all', value: gMode });
+				append('out', `Broadcasted room gravity -> ${gMode}`);
+				return;
+			}
+			if (sub === 'summon') {
+				const target = parts[2] || 'all';
+				const pos = onGetPlayerPos?.() || { x: 0, y: 1.75, z: 6 };
+				networkManager.broadcastAdminCommand({
+					action: 'summon',
+					target,
+					x: pos.x,
+					y: pos.y,
+					z: pos.z + 2.2
+				});
+				append('out', `Summoned '${target}' to (${pos.x.toFixed(1)}, ${pos.z.toFixed(1)}).`);
+				return;
+			}
+			if (sub === 'gift') {
+				const target = parts[2] || 'all';
+				const amount = Math.max(10, Math.min(5000, Number(parts[3]) || 100));
+				networkManager.broadcastAdminCommand({ action: 'gift', target, amount });
+				if (target === 'all' || target.toLowerCase() === appState.netNickname.toLowerCase()) {
+					appState.addCredits(amount);
+					appState.addEnergy(100);
+				}
+				append('out', `Gifted +${amount} CR & full energy to '${target}'.`);
+				return;
+			}
+			if (sub === 'grant') {
+				const target = parts[2] || 'all';
+				const buff = (parts[3] || '').toLowerCase() as AdminBuffKey;
+				if (!['speed', 'jump', 'energy', 'vip'].includes(buff)) {
+					append('err', 'Usage: room grant <nick|all> <speed|jump|energy|vip>');
+					return;
+				}
+				networkManager.broadcastAdminCommand({ action: 'grant', target, value: buff });
+				if (target === 'all' || target.toLowerCase() === appState.netNickname.toLowerCase()) {
+					appState.setBuff(buff, true);
+				}
+				append('out', `Granted '${buff}' power to '${target}'.`);
+				return;
+			}
+			if (sub === 'revoke') {
+				const target = parts[2] || 'all';
+				networkManager.broadcastAdminCommand({ action: 'revoke', target });
+				if (target === 'all' || target.toLowerCase() === appState.netNickname.toLowerCase()) {
+					appState.clearBuffs();
+				}
+				append('out', `Revoked buffs on '${target}'.`);
+				return;
+			}
+			if (sub === 'say') {
+				const msg = parts.slice(2).join(' ').trim();
+				if (!msg) return;
+				networkManager.broadcastAdminCommand({ action: 'say', target: 'all', value: msg });
+				appState.showToast(`[ADMIN] ${msg}`, 4000);
+				append('out', `Broadcasted: ${msg}`);
+				return;
+			}
+			append('err', 'Usage: room gravity|summon|gift|grant|revoke|say ...');
 			return;
 		}
 

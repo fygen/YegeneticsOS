@@ -23,6 +23,8 @@ interface AvatarRig {
 	discMat: THREE.MeshBasicMaterial;
 	shieldMesh: THREE.Mesh;
 	shieldMat: THREE.MeshBasicMaterial;
+	cycleGroup: THREE.Group;
+	cycleMat: THREE.MeshBasicMaterial;
 	labelSprite: THREE.Sprite;
 	labelMat: THREE.SpriteMaterial;
 	labelTex: THREE.CanvasTexture | null;
@@ -90,6 +92,8 @@ export class RemoteAvatarManager {
 	private visorGeo = new THREE.BoxGeometry(0.36, 0.11, 0.08);
 	private discGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.05, 6);
 	private shieldGeo = new THREE.CircleGeometry(0.95, 6);
+	private cycleHullGeo = new THREE.BoxGeometry(0.7, 0.42, 2.1);
+	private cycleWheelGeo = new THREE.TorusGeometry(0.35, 0.09, 6, 14);
 	private darkBodyMat = new THREE.MeshBasicMaterial({ color: 0x050d16 });
 
 	constructor(scene: THREE.Scene) {
@@ -147,6 +151,21 @@ export class RemoteAvatarManager {
 		shieldMesh.visible = false;
 		bodyGroup.add(shieldMesh);
 
+		// Compact Neon Motor rig shown while peer is riding a PulseCycle
+		const cycleGroup = new THREE.Group();
+		const cycleMat = new THREE.MeshBasicMaterial({ color: peer.color, wireframe: true });
+		const cyHull = new THREE.Mesh(this.cycleHullGeo, cycleMat);
+		cyHull.position.y = 0.48;
+		const cyW1 = new THREE.Mesh(this.cycleWheelGeo, visorMat);
+		cyW1.rotation.y = Math.PI / 2;
+		cyW1.position.set(0, 0.36, -0.86);
+		const cyW2 = new THREE.Mesh(this.cycleWheelGeo, visorMat);
+		cyW2.rotation.y = Math.PI / 2;
+		cyW2.position.set(0, 0.36, 0.86);
+		cycleGroup.add(cyHull, cyW1, cyW2);
+		cycleGroup.visible = peer.vehicle === 'cycle';
+		bodyGroup.add(cycleGroup);
+
 		// Nameplate sprite above head
 		const labelTex = createNameplateTexture(peer.name, peer.pingMs, peer.color);
 		const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
@@ -167,6 +186,8 @@ export class RemoteAvatarManager {
 			discMat,
 			shieldMesh,
 			shieldMat,
+			cycleGroup,
+			cycleMat,
 			labelSprite,
 			labelMat,
 			labelTex,
@@ -236,6 +257,8 @@ export class RemoteAvatarManager {
 			rig.discMesh.rotation.z = rig.spinAngle;
 			rig.shieldMesh.visible = peer.parryActive && !peer.desynced;
 			rig.shieldMesh.rotation.z = -rig.spinAngle * 0.8;
+			rig.cycleMat.color.set(peer.color);
+			rig.cycleGroup.visible = peer.vehicle === 'cycle' && !peer.desynced;
 
 			// Refresh nameplate texture only when metadata changes
 			const labelKey = `${peer.name}|${peer.pingMs}|${peer.color}`;
@@ -283,6 +306,7 @@ export class RemoteAvatarManager {
 		rig.visorMat.dispose();
 		rig.discMat.dispose();
 		rig.shieldMat.dispose();
+		rig.cycleMat.dispose();
 		rig.labelTex?.dispose();
 		rig.labelMat.dispose();
 		this.avatars.delete(id);
@@ -299,6 +323,8 @@ export class RemoteAvatarManager {
 		this.visorGeo.dispose();
 		this.discGeo.dispose();
 		this.shieldGeo.dispose();
+		this.cycleHullGeo.dispose();
+		this.cycleWheelGeo.dispose();
 		this.darkBodyMat.dispose();
 	}
 }

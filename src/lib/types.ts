@@ -10,6 +10,34 @@ export type ArcadeGameId = 'arena3d' | 'ricochet';
 export type NetMode = 'offline' | 'wifi-auto' | 'room-code' | 'qr-host' | 'qr-guest';
 export type NetStatus = 'idle' | 'connecting' | 'connected' | 'error';
 export type SwingStyle = 'straight' | 'forehand' | 'backhand' | 'vertical';
+export type VehicleKind = 'none' | 'cycle' | 'copter';
+export type AdminBuffKey = 'speed' | 'jump' | 'energy' | 'vip';
+
+export interface PlayerVitals {
+	hp: number;
+	maxHp: number;
+	energy: number;
+	maxEnergy: number;
+	credits: number;
+}
+
+export interface PlayerBuffs {
+	speedBoost: boolean;
+	superJump: boolean;
+	infiniteEnergy: boolean;
+	vipConsole: boolean;
+}
+
+export interface AdminRoomCommand {
+	action: 'gravity' | 'summon' | 'gift' | 'grant' | 'revoke' | 'say';
+	fromName: string;
+	target: string;
+	value?: string;
+	amount?: number;
+	x?: number;
+	y?: number;
+	z?: number;
+}
 
 export interface RemotePeerState {
 	id: string;
@@ -26,6 +54,7 @@ export interface RemotePeerState {
 	hasDisc: boolean;
 	parryActive: boolean;
 	desynced: boolean;
+	vehicle?: VehicleKind;
 	score: number;
 	pingMs: number;
 	lastSeen: number;

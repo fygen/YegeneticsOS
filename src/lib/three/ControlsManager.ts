@@ -92,6 +92,10 @@ export class ControlsManager {
 	private maxXBound = 16;
 	private minZBound = -220;
 	private maxZBound = 14;
+	private speedMul = 1;
+	private jumpMul = 1;
+	private externalDrive = false;
+	private externalJumpQueued = false;
 
 	constructor(camera: THREE.PerspectiveCamera, domContainer: HTMLElement, callbacks: ControlsCallbacks = {}) {
 		this.camera = camera;
@@ -112,6 +116,39 @@ export class ControlsManager {
 		this.maxXBound = maxX;
 		this.minZBound = minZ;
 		this.maxZBound = maxZ;
+	}
+
+	setMultipliers(speedMul: number, jumpMul: number) {
+		this.speedMul = Math.max(0.5, Math.min(3.5, speedMul));
+		this.jumpMul = Math.max(0.5, Math.min(3.0, jumpMul));
+	}
+
+	setExternalDrive(active: boolean) {
+		this.externalDrive = active;
+		if (!active) {
+			this.externalJumpQueued = false;
+		}
+	}
+
+	consumeJumpPress(): boolean {
+		const queued = this.externalJumpQueued;
+		this.externalJumpQueued = false;
+		return queued;
+	}
+
+	getMoveInput(): { forward: number; turn: number; boost: boolean } {
+		let forward = 0;
+		let turn = 0;
+		if (this.keys.has('forward')) forward += 1;
+		if (this.keys.has('backward')) forward -= 1;
+		if (this.keys.has('right')) turn += 1;
+		if (this.keys.has('left')) turn -= 1;
+
+		forward = Math.max(-1, Math.min(1, forward + this.joyY));
+		turn = Math.max(-1, Math.min(1, turn + this.joyX));
+		const boost =
+			this.shiftHeld || this.doubleWTapSprint || this.mobileSprintToggle || Math.hypot(this.joyX, this.joyY) > 0.86;
+		return { forward, turn, boost };
 	}
 
 	getPoseSnapshot() {
@@ -191,21 +228,26 @@ export class ControlsManager {
 		if (this.callbacks.isPaused?.()) return;
 		soundEngine.unlock();
 
+		if (this.externalDrive) {
+			this.externalJumpQueued = true;
+			return;
+		}
+
 		if (this.gravityMode === 'zero') {
-			this.velY = 4.8;
+			this.velY = 4.8 * this.jumpMul;
 			this.grounded = false;
 			this.callbacks.onJump?.(false);
 			return;
 		}
 
 		if (this.grounded) {
-			this.velY = this.jumpImpulse1;
+			this.velY = this.jumpImpulse1 * this.jumpMul;
 			this.grounded = false;
 			this.jumpsUsed = 1;
 			this.slideTimer = 0;
 			this.callbacks.onJump?.(false);
 		} else if (this.jumpsUsed < 2) {
-			this.velY = this.jumpImpulse2;
+			this.velY = this.jumpImpulse2 * this.jumpMul;
 			this.jumpsUsed = 2;
 			this.callbacks.onJump?.(true);
 		}
@@ -483,7 +525,8 @@ export class ControlsManager {
 			dx = this.slideDirX * slideSpeed * clampedDt;
 			dz = this.slideDirZ * slideSpeed * clampedDt;
 		} else if (moving) {
-			const speed = wantsCrouch ? this.crouchSpeed : wantsSprint ? this.sprintSpeed : this.walkSpeed;
+			const baseSpeed = wantsCrouch ? this.crouchSpeed : wantsSprint ? this.sprintSpeed : this.walkSpeed;
+			const speed = baseSpeed * this.speedMul;
 			const forwardX = -Math.sin(this.yaw);
 			const forwardZ = -Math.cos(this.yaw);
 			const rightX = Math.cos(this.yaw);

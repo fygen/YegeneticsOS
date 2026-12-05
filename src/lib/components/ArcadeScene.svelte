@@ -11,9 +11,10 @@
 
 	interface Props {
 		onExitTo3d: () => void;
+		onArenaReady?: (arena: DiscArena3D | null) => void;
 	}
 
-	let { onExitTo3d }: Props = $props();
+	let { onExitTo3d, onArenaReady }: Props = $props();
 
 	let viewportEl: HTMLDivElement | undefined = $state();
 	let arena3d: DiscArena3D | null = null;
@@ -91,6 +92,7 @@
 		if (arena3d) {
 			arena3d.dispose();
 			arena3d = null;
+			onArenaReady?.(null);
 		}
 		if (host) {
 			host.dispose();
@@ -143,6 +145,12 @@
 								appState.netDrawerOpen
 						)
 				});
+				arena3d.setGravityMode(appState.gravityMode);
+				arena3d.setBuffMultipliers(
+					appState.buffs.speedBoost ? 1.55 : 1,
+					appState.buffs.superJump ? 1.45 : 1
+				);
+				onArenaReady?.(arena3d);
 			} catch {
 				// Error already handled in onWebGLError
 			}
@@ -239,6 +247,17 @@
 		const diff = appState.arcadeDifficulty;
 		arena3d?.setDifficulty(diff);
 		host?.setDifficulty(diff);
+	});
+
+	$effect(() => {
+		const grav = appState.gravityMode;
+		arena3d?.setGravityMode(grav);
+	});
+
+	$effect(() => {
+		const s = appState.buffs.speedBoost ? 1.55 : 1;
+		const j = appState.buffs.superJump ? 1.45 : 1;
+		arena3d?.setBuffMultipliers(s, j);
 	});
 
 	function togglePause() {

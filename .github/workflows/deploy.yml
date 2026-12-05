@@ -55,6 +55,7 @@ jobs:
           # For <username>.github.io root repos set BASE_PATH="" via repo variable BASE_PATH;
           # otherwise defaults to /<repo-name>
           BASE_PATH: ${{ vars.BASE_PATH != '' && vars.BASE_PATH || (github.event.repository.name == format('{0}.github.io', github.repository_owner) && '' || format('/{0}', github.event.repository.name)) }}
+          VITE_ADMIN_HASH: ${{ vars.VITE_ADMIN_HASH || '' }}
         run: npm run build
 
       - name: Upload GitHub Pages artifact
