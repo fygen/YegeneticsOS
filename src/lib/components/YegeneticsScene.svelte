@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { Crosshair, Maximize2, Zap, ArrowDown } from 'lucide-svelte';
+	import { Crosshair, Maximize2, Zap, ArrowDown, Wind } from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { GyroManager } from '$lib/three/GyroManager';
@@ -337,6 +337,13 @@
 		{/each}
 	</aside>
 
+	{#if appState.gliding}
+		<div class="glide-pill">
+			<Wind size={13} />
+			<span>{t('hud.gliding', appState.lang)}</span>
+		</div>
+	{/if}
+
 	{#if !appState.isTouchDevice}
 		<div class="desktop-hint">
 			<span class="hint-text">
@@ -351,7 +358,7 @@
 				<span>{appState.fpsLock ? t('hud.exitFps', appState.lang) : t('hud.enterFps', appState.lang)}</span>
 			</button>
 		</div>
-	{:else}
+	{:else if !appState.mobileHudEditorOpen}
 		<MobileControls
 			onJoystick={(x, y) => world?.getControls().setJoystickVector(x, y)}
 			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
@@ -370,7 +377,7 @@
 			onPracticeStart={() => world?.startPracticeCharge()}
 			onPracticeSwipe={(dx, dy) => world?.updatePracticeSwipe(dx, dy)}
 			onPracticeRelease={() => world?.releasePracticeCharge()}
-			onParry={() => {}}
+			onParry={() => world?.triggerLobbyParry()}
 			onToggleGyro={toggleGyro}
 			onToggleMount={() => world?.toggleMountCycle()}
 			onToggleVehicleCam={() => world?.toggleVehicleCamera()}
@@ -743,6 +750,25 @@
 		border-color: var(--neon-green);
 		color: #b5ffe1;
 		bottom: 66px;
+	}
+
+	.glide-pill {
+		position: fixed;
+		top: 66px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 440;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(0, 22, 38, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.65);
+		color: #9ff7ff;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		pointer-events: none;
 	}
 
 	@media (orientation: landscape) and (max-height: 540px) {

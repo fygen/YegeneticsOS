@@ -6,11 +6,15 @@ import type {
 	EntitySpawnPacket,
 	NetMode,
 	NetStatus,
+	PurgeCollapseStyle,
+	PurgeSyncPacket,
+	PurgeVariant,
 	RemoteCommandPacket,
 	RemotePeerState,
 	SkillKitId,
 	SpawnableEntityKind,
 	SwingStyle,
+	TrailSegmentPacket,
 	VehicleKind,
 	ViewMode,
 	WorldPresetId,
@@ -108,6 +112,8 @@ class NetworkManager {
 	private customMapListeners = new Set<(ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void>();
 	private mapOpListeners = new Set<(pkt: MapLiveOpPacket) => void>();
 	private mapReqListeners = new Set<(fromId: string) => void>();
+	private trailListeners = new Set<(pkt: TrailSegmentPacket) => void>();
+	private purgeListeners = new Set<(pkt: PurgeSyncPacket) => void>();
 	private mapAssembler = new MapTransferAssembler();
 
 	constructor() {
@@ -265,6 +271,61 @@ class NetworkManager {
 	onMapSyncRequest(cb: (fromId: string) => void): () => void {
 		this.mapReqListeners.add(cb);
 		return () => this.mapReqListeners.delete(cb);
+	}
+
+	onTrailSegment(cb: (pkt: TrailSegmentPacket) => void): () => void {
+		this.trailListeners.add(cb);
+		return () => this.trailListeners.delete(cb);
+	}
+
+	onPurgeSync(cb: (pkt: PurgeSyncPacket) => void): () => void {
+		this.purgeListeners.add(cb);
+		return () => this.purgeListeners.delete(cb);
+	}
+
+	broadcastTrailSegment(pkt: Omit<TrailSegmentPacket, 'ownerId' | 'ownerName'> & { ownerId?: string; ownerName?: string }): boolean {
+		if (this.mode === 'offline' || this.peers.size === 0) return false;
+		this.sendPacket(
+			{
+				k: 'trl',
+				id: this.localId,
+				ti: pkt.id,
+				oi: pkt.ownerId || this.localId,
+				on: pkt.ownerName || this.nickname,
+				cl: pkt.color,
+				sc: pkt.scene,
+				ax: Math.round(pkt.ax * 100) / 100,
+				ay: Math.round(pkt.ay * 100) / 100,
+				az: Math.round(pkt.az * 100) / 100,
+				bx: Math.round(pkt.bx * 100) / 100,
+				by: Math.round(pkt.by * 100) / 100,
+				bz: Math.round(pkt.bz * 100) / 100,
+				rl: Math.round(pkt.roll * 1000) / 1000,
+				ht: Math.round(pkt.height * 100) / 100,
+				ma: pkt.maxAge
+			},
+			false
+		);
+		return true;
+	}
+
+	broadcastPurgeSync(pkt: PurgeSyncPacket): boolean {
+		if (this.mode === 'offline' || this.peers.size === 0) return false;
+		this.sendPacket(
+			{
+				k: 'prg',
+				id: this.localId,
+				sc: pkt.sceneId,
+				sd: pkt.seed,
+				vr: pkt.variant,
+				cs: pkt.collapseStyle,
+				en: pkt.endless ? 1 : 0,
+				hc: pkt.hardcore ? 1 : 0,
+				st: pkt.startedAt
+			},
+			false
+		);
+		return true;
 	}
 
 	broadcastMapOp(pkt: Omit<MapLiveOpPacket, 'fromId' | 'fromName'>): boolean {
@@ -954,6 +1015,44 @@ class NetworkManager {
 
 		if (kind === 'mreq') {
 			for (const cb of this.mapReqListeners) cb(senderId);
+			return;
+		}
+
+		if (kind === 'trl') {
+			const pkt: TrailSegmentPacket = {
+				id: String(packet.ti || `${senderId}-${now}`),
+				ownerId: String(packet.oi || senderId),
+				ownerName: String(packet.on || 'Peer'),
+				color: String(packet.cl || '#00f0ff'),
+				scene: (packet.sc as ViewMode) || 'custom',
+				ax: Number(packet.ax || 0),
+				ay: Number(packet.ay || 0),
+				az: Number(packet.az || 0),
+				bx: Number(packet.bx || 0),
+				by: Number(packet.by || 0),
+				bz: Number(packet.bz || 0),
+				roll: Number(packet.rl || 0),
+				height: Number(packet.ht || 1.6),
+				maxAge: Number(packet.ma ?? 8)
+			};
+			for (const cb of this.trailListeners) cb(pkt);
+			return;
+		}
+
+		if (kind === 'prg') {
+			const pkt: PurgeSyncPacket = {
+				sceneId: String(packet.sc || 'custom-world'),
+				seed: Number(packet.sd || 1337),
+				variant: packet.vr === 'escape' ? 'escape' : 'glitch',
+				collapseStyle:
+					packet.cs === 'ring' || packet.cs === 'sectors' || packet.cs === 'both'
+						? (packet.cs as PurgeCollapseStyle)
+						: 'both',
+				endless: Boolean(packet.en),
+				hardcore: Boolean(packet.hc),
+				startedAt: Number(packet.st || now)
+			};
+			for (const cb of this.purgeListeners) cb(pkt);
 		}
 	}
 

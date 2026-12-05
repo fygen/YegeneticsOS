@@ -181,10 +181,20 @@ class AppState {
 	combatHud = $state<GlobalCombatHudState>(defaultCombatHud());
 	saveModalOpen = $state<boolean>(false);
 	saveTamperDetected = $state<boolean>(false);
-	saveStats = $state<{ eliminations: number; desyncs: number; nodesCollected: number }>({
+	saveStats = $state<{
+		eliminations: number;
+		desyncs: number;
+		nodesCollected: number;
+		bestPurgeSec: number;
+		bestPurgeAlt: number;
+		motoWins: number;
+	}>({
 		eliminations: 0,
 		desyncs: 0,
-		nodesCollected: 0
+		nodesCollected: 0,
+		bestPurgeSec: 0,
+		bestPurgeAlt: 0,
+		motoWins: 0
 	});
 	isAdmin = $state<boolean>(false);
 	godMode = $state<boolean>(false);
@@ -463,11 +473,21 @@ class AppState {
 	) {
 		const copy = JSON.parse(JSON.stringify(map)) as WorldMapSchema;
 		if (options?.rulePreset) {
-			copy.rules = createWorldRules(options.rulePreset);
-			if (options.rulePreset === 'arena') copy.mode = 'disc';
-			else if (options.rulePreset === 'moto') copy.mode = 'moto';
-			else if (options.rulePreset === 'purge') copy.mode = 'purge';
-			else copy.mode = 'sandbox';
+			const targetMode =
+				options.rulePreset === 'arena'
+					? 'disc'
+					: options.rulePreset === 'moto'
+						? 'moto'
+						: options.rulePreset === 'purge'
+							? 'purge'
+							: 'sandbox';
+			const presetRules = createWorldRules(options.rulePreset);
+			if (copy.mode === targetMode && copy.rules) {
+				copy.rules = { ...presetRules, ...copy.rules };
+			} else {
+				copy.rules = presetRules;
+			}
+			copy.mode = targetMode;
 		}
 		this.activeCustomMap = copy;
 		this.activeCustomSlotIndex = options?.slotIndex ?? null;
@@ -505,6 +525,24 @@ class AppState {
 	recordNodeCollected() {
 		this.saveStats = { ...this.saveStats, nodesCollected: this.saveStats.nodesCollected + 1 };
 		this.scheduleSave();
+	}
+
+	recordPurgeRun(elapsedSec: number, altitudeM: number) {
+		const sec = Math.max(0, Math.round(elapsedSec));
+		const alt = Math.max(0, Math.round(altitudeM));
+		if (sec > this.saveStats.bestPurgeSec || alt > this.saveStats.bestPurgeAlt) {
+			this.saveStats = {
+				...this.saveStats,
+				bestPurgeSec: Math.max(this.saveStats.bestPurgeSec, sec),
+				bestPurgeAlt: Math.max(this.saveStats.bestPurgeAlt, alt)
+			};
+			this.persistSaveNow();
+		}
+	}
+
+	recordMotoWin() {
+		this.saveStats = { ...this.saveStats, motoWins: this.saveStats.motoWins + 1 };
+		this.persistSaveNow();
 	}
 
 	get effectiveRole(): UserRole {
@@ -552,7 +590,14 @@ class AppState {
 		};
 		this.playerKit = profile.kit;
 		this.arcadeUnlockedIds = [...profile.unlockedIds];
-		this.saveStats = { ...profile.stats };
+		this.saveStats = {
+			eliminations: profile.stats.eliminations,
+			desyncs: profile.stats.desyncs,
+			nodesCollected: profile.stats.nodesCollected,
+			bestPurgeSec: profile.stats.bestPurgeSec ?? 0,
+			bestPurgeAlt: profile.stats.bestPurgeAlt ?? 0,
+			motoWins: profile.stats.motoWins ?? 0
+		};
 		this.themePreset = profile.theme;
 		if (typeof document !== 'undefined') {
 			document.documentElement.style.setProperty('--neon-cyan', THEME_HEX[profile.theme]);

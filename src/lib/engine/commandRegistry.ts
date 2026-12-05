@@ -1,7 +1,7 @@
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { hashAdminCode, verifyAdminCode } from '$lib/net/AdminAuth';
 import { networkManager } from '$lib/net/NetworkManager';
-import { createStarterMap, mapSlotStore } from './MapSlotStore';
+import { createStarterMap, mapSlotStore, type StarterTemplateKind } from './MapSlotStore';
 import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 import { withBase } from '$lib/utils/markdown';
 import type {
@@ -1074,19 +1074,52 @@ const coreDefinitions: CommandDefinition[] = [
 	},
 	{
 		name: 'builder',
-		usage: 'builder [empty|stunt|arena]',
-		description: 'Launch 3D Map Builder & Stunt/Arena Creator',
+		usage: 'builder [empty|stunt|arena|moto|purge-glitch|purge-run]',
+		description: 'Launch 3D Map Builder & Stunt/Arena/Moto/Purge Creator',
 		minRole: 'user',
 		remoteAllowed: false,
-		completions: () => ['stunt', 'arena', 'empty'],
+		completions: () => ['stunt', 'arena', 'moto', 'purge-glitch', 'purge-run', 'empty'],
 		handler: (ctx) => {
 			const tplRaw = (ctx.args[0] || 'stunt').toLowerCase();
-			const tpl = tplRaw === 'empty' || tplRaw === 'arena' ? tplRaw : 'stunt';
+			const validTpls: StarterTemplateKind[] = ['empty', 'stunt', 'arena', 'moto', 'purge-glitch', 'purge-run'];
+			const tpl: StarterTemplateKind = validTpls.includes(tplRaw as StarterTemplateKind)
+				? (tplRaw as StarterTemplateKind)
+				: 'stunt';
 			const rawSlot = mapSlotStore.findFirstEmptySlot();
 			const slot = rawSlot >= 0 ? rawSlot : null;
 			const map = createStarterMap(tpl, slot !== null ? String(slot + 1) : undefined);
 			appState.openCustomMap(map, { slotIndex: slot, builder: true });
 			return { ok: true, output: `Opening 3D Map Builder (${tpl.toUpperCase()})...` };
+		}
+	},
+	{
+		name: 'purge',
+		usage: 'purge [glitch|escape|ring|sectors|both|endless|hardcore|off]',
+		description: 'Configure and toggle Neon Purge mode on the active 3D scene',
+		minRole: 'user',
+		remoteAllowed: true,
+		completions: () => ['glitch', 'escape', 'ring', 'sectors', 'both', 'endless', 'hardcore', 'off'],
+		handler: (ctx) => {
+			if (!ctx.scene) return { ok: false, error: 'Switch to a 3D map first.' };
+			const arg = (ctx.args[0] || 'glitch').toLowerCase();
+			const cur = ctx.scene.getRules();
+			const patch: Partial<WorldRuleConfig> = arg === 'off' ? { purge: false } : { purge: true };
+			if (arg === 'glitch' || arg === 'escape') patch.purgeVariant = arg;
+			else if (arg === 'ring' || arg === 'sectors' || arg === 'both') patch.purgeCollapseStyle = arg;
+			else if (arg === 'endless') {
+				patch.purgeVariant = 'escape';
+				patch.purgeEndless = !cur.purgeEndless;
+			} else if (arg === 'hardcore') {
+				patch.purgeHardcore = !cur.purgeHardcore;
+			}
+			const updated = ctx.scene.applyRules(patch);
+			if (!ctx.isRemote && appState.isAdmin) {
+				networkManager.broadcastWorldRule({ sceneId: ctx.scene.sceneId, patch });
+			}
+			return {
+				ok: true,
+				output: `${ctx.scene.sceneLabel} Purge -> ${updated.purge ? 'ON' : 'OFF'}\n${formatWorldRules(updated)}`
+			};
 		}
 	},
 	{

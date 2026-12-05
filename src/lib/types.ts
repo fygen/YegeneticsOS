@@ -17,6 +17,51 @@ export type SpawnableEntityKind = 'cycle' | 'copter' | 'energy-node' | 'cube' | 
 export type SkillKitId = 'disc' | 'blade' | 'pulse' | 'hacker';
 export type BotFaction = 'enemy' | 'friendly' | 'companion' | 'neutral';
 export type WorldPresetId = 'lobby' | 'arena' | 'coop' | 'moto' | 'purge' | 'sandbox';
+export type PurgeVariant = 'glitch' | 'escape';
+export type PurgeCollapseStyle = 'ring' | 'sectors' | 'both';
+export type MapBlockBehavior = 'static' | 'crumble' | 'moving' | 'falling';
+
+export interface TrailSegmentPacket {
+	id: string;
+	ownerId: string;
+	ownerName: string;
+	color: string;
+	scene: ViewMode;
+	ax: number;
+	ay: number;
+	az: number;
+	bx: number;
+	by: number;
+	bz: number;
+	roll: number;
+	height: number;
+	maxAge: number;
+}
+
+export interface PurgeSyncPacket {
+	sceneId: string;
+	seed: number;
+	variant: PurgeVariant;
+	collapseStyle: PurgeCollapseStyle;
+	endless: boolean;
+	hardcore: boolean;
+	startedAt: number;
+}
+
+export interface PurgeHudState {
+	active: boolean;
+	variant: PurgeVariant;
+	collapseStyle: PurgeCollapseStyle;
+	wave: number;
+	elapsedSec: number;
+	altitudeM: number;
+	bestAltitudeM: number;
+	safeRadius: number;
+	voidY: number;
+	endless: boolean;
+	hardcore: boolean;
+	warningText?: string;
+}
 
 export interface WorldRulePacket {
 	sceneId: string;
@@ -54,6 +99,7 @@ export interface GlobalCombatHudState {
 	combo: number;
 	ruleTags: string[];
 	botCount: number;
+	purgeHud?: PurgeHudState;
 }
 
 export interface RemoteCommandPacket {

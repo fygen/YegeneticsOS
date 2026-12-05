@@ -124,6 +124,14 @@
 						<span>{t('save.nodes', appState.lang)}</span>
 						<strong>{appState.saveStats.nodesCollected}</strong>
 					</div>
+					<div class="stat-card">
+						<span>{t('save.bestPurgeSec', appState.lang)}</span>
+						<strong>{appState.saveStats.bestPurgeSec}s / {appState.saveStats.bestPurgeAlt}m</strong>
+					</div>
+					<div class="stat-card">
+						<span>{t('save.motoWins', appState.lang)}</span>
+						<strong>{appState.saveStats.motoWins}</strong>
+					</div>
 				</div>
 
 				<div class="kit-section">

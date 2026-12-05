@@ -26,6 +26,7 @@ export interface VehicleInputState {
 	boost: boolean;
 	jumpPressed: boolean;
 	climb?: number;
+	trailSurface?: { surfaceY: number; slopeTilt: number };
 }
 
 export interface VehicleHudState {
@@ -312,11 +313,11 @@ export class PulseCycleManager {
 		bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
 		gravityMode: GravityMode,
 		energyOpts: VehicleEnergyOptions
-	): { boosting: boolean; speedKmh: number } {
+	): { boosting: boolean; speedKmh: number; speedMs: number; roll: number } {
 		const clampedDt = Math.min(dt, 0.05);
 		const active = this.getActiveCycle();
 		if (!active) {
-			return { boosting: false, speedKmh: 0 };
+			return { boosting: false, speedKmh: 0, speedMs: 0, roll: 0 };
 		}
 
 		if (this.boostSoundCooldown > 0) this.boostSoundCooldown -= clampedDt;
@@ -368,15 +369,20 @@ export class PulseCycleManager {
 			active.speed *= 0.35;
 		}
 
-		// Vertical physics + Slope Ramp Launch + Energy Hop + Gravity compatibility
+		// Vertical physics + Slope Ramp Launch + Rideable Neon Trail Ramp + Energy Hop
 		const g = gravityMode === 'normal' ? -20 : gravityMode === 'low' ? -7.2 : -1.5;
 		const support = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles);
-		const supportY = support.y;
+		const onBankedTrail = Boolean(input.trailSurface && input.trailSurface.surfaceY > support.y);
+		const supportY = onBankedTrail ? input.trailSurface!.surfaceY : support.y;
 
-		if (support.onSlope) {
+		if (support.onSlope || onBankedTrail) {
 			active.wasOnSlope = true;
-			active.lastSlopeRatio = support.slopeRatio;
-			active.lastSlopeTopY = support.slopeTopY;
+			active.lastSlopeRatio = onBankedTrail
+				? Math.max(support.slopeRatio, input.trailSurface!.slopeTilt * 0.72)
+				: support.slopeRatio;
+			active.lastSlopeTopY = onBankedTrail
+				? Math.max(support.slopeTopY, supportY)
+				: support.slopeTopY;
 		} else if (active.wasOnSlope) {
 			active.wasOnSlope = false;
 			if (Math.abs(active.speed) > 5.5 && active.pos.y >= active.lastSlopeTopY - 0.65 && supportY < active.pos.y - 0.15) {
@@ -399,7 +405,8 @@ export class PulseCycleManager {
 				active.velY *= Math.pow(0.9, clampedDt * 10);
 			}
 			active.pos.y += active.velY * clampedDt;
-			const landedY = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles).y;
+			const groundAfter = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles).y;
+			const landedY = onBankedTrail ? Math.max(groundAfter, supportY) : groundAfter;
 			if (active.pos.y <= landedY) {
 				active.pos.y = landedY;
 				active.velY = 0;
@@ -413,9 +420,11 @@ export class PulseCycleManager {
 		active.group.rotation.z = active.roll;
 		const targetPitch = support.onSlope
 			? Math.min(0.46, support.slopeRatio * 0.58)
-			: active.pos.y > supportY + 0.12
-				? THREE.MathUtils.clamp(active.velY * 0.028, -0.28, 0.36)
-				: 0;
+			: onBankedTrail
+				? Math.min(0.36, input.trailSurface!.slopeTilt * 0.45)
+				: active.pos.y > supportY + 0.12
+					? THREE.MathUtils.clamp(active.velY * 0.028, -0.28, 0.36)
+					: 0;
 		active.group.rotation.x += (targetPitch - active.group.rotation.x) * Math.min(1, clampedDt * 12);
 		for (let i = 0; i < active.wheelMeshes.length; i++) {
 			active.wheelMeshes[i].rotation.x -= active.speed * clampedDt * 2.1;
@@ -460,7 +469,9 @@ export class PulseCycleManager {
 
 		return {
 			boosting: canBoost,
-			speedKmh: Math.round(Math.abs(active.speed) * 4.2)
+			speedKmh: Math.round(Math.abs(active.speed) * 4.2),
+			speedMs: Math.abs(active.speed),
+			roll: active.roll
 		};
 	}
 
@@ -472,7 +483,7 @@ export class PulseCycleManager {
 		obstacles: BoxObstacle[],
 		bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
 		energyOpts: VehicleEnergyOptions
-	): { boosting: boolean; speedKmh: number } {
+	): { boosting: boolean; speedKmh: number; speedMs: number; roll: number } {
 		let canBoost = false;
 		if (input.boost && (Math.abs(input.forward) > 0.05 || (input.climb ?? 0) !== 0)) {
 			canBoost = energyOpts.hasInfiniteEnergy || energyOpts.consumeEnergy(20 * clampedDt);
@@ -549,7 +560,9 @@ export class PulseCycleManager {
 
 		return {
 			boosting: canBoost,
-			speedKmh: Math.round(Math.hypot(active.speed, active.velY) * 4.2)
+			speedKmh: Math.round(Math.hypot(active.speed, active.velY) * 4.2),
+			speedMs: Math.hypot(active.speed, active.velY),
+			roll: active.roll
 		};
 	}
 

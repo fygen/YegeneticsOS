@@ -301,6 +301,25 @@ export class ControlsManager {
 		this.callbacks.onJump?.(true);
 	}
 
+	translatePosition(dx: number, dy: number, dz: number) {
+		if (dx !== 0) {
+			this.camera.position.x = Math.max(this.minXBound, Math.min(this.maxXBound, this.camera.position.x + dx));
+		}
+		if (dz !== 0) {
+			this.camera.position.z = Math.max(this.minZBound, Math.min(this.maxZBound, this.camera.position.z + dz));
+		}
+		if (dy !== 0) {
+			this.feetY = Math.max(0, this.feetY + dy);
+			this.camera.position.y = this.feetY + this.currentEyeHeight;
+		}
+	}
+
+	applyForwardDash(speed = 13.5) {
+		this.slideDirX = -Math.sin(this.yaw);
+		this.slideDirZ = -Math.cos(this.yaw);
+		this.slideTimer = Math.max(this.slideTimer, Math.min(0.45, Math.max(0.22, speed * 0.022)));
+	}
+
 	private tryTriggerSlide() {
 		if (this.currentlySprinting && this.grounded && this.slideCooldown <= 0) {
 			this.slideTimer = 0.52;

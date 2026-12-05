@@ -232,6 +232,8 @@
     "energy": "Energy",
     "eliminations": "Eliminations",
     "nodes": "Energy Nodes",
+    "bestPurgeSec": "Purge Best",
+    "motoWins": "Moto Wins",
     "activeKit": "Active Skill Kit",
     "download": "Download .ygsave",
     "upload": "Load File",
@@ -263,6 +265,9 @@
     "createInBuilder": "Create in Builder",
     "tplStunt": "Motor Stunt Park",
     "tplArena": "Cyber Disc Arena",
+    "tplMoto": "MotoArena Trail Grid",
+    "tplPurgeGlitch": "Glitch Purge",
+    "tplPurgeRun": "System Collapse Run (3-Act)",
     "assigned": "Template assigned",
     "cleared": "Slot cleared",
     "imported": "JSON map loaded",
@@ -341,6 +346,14 @@
     "coopBuild": "Co-op Build",
     "launchMode": "Launch Mode",
     "toolsDrawer": "Tools",
+    "trailLifeLabel": "Trail Life",
+    "purgeSettings": "Purge Mode",
+    "behaviors": {
+      "static": "Static",
+      "crumble": "Crumble",
+      "moving": "Moving",
+      "falling": "Falling"
+    },
     "factions": {
       "enemy": "Enemy",
       "friendly": "Friendly",

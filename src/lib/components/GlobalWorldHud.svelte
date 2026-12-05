@@ -6,13 +6,15 @@
 
 	const hud = $derived(appState.combatHud);
 	const kitInfo = $derived(SKILL_KITS[appState.playerKit]);
+	const purgeHud = $derived(hud.purgeHud);
 	const showRuleBar = $derived(
-		(appState.mode === '3d' || appState.mode === 'arcade') &&
-			(hud.combatActive || hud.botCount > 0 || appState.playerKit !== 'disc' || hud.ruleTags.length > 0)
+		appState.mode === '3d' || appState.mode === 'arcade'
+			? hud.combatActive || hud.botCount > 0 || appState.playerKit !== 'disc' || hud.ruleTags.length > 0
+			: appState.mode === 'custom' && (hud.combatActive || Boolean(hud.purgeHud?.active))
 	);
 </script>
 
-{#if appState.mode === '3d' || appState.mode === 'arcade'}
+{#if appState.mode === '3d' || appState.mode === 'arcade' || appState.mode === 'custom'}
 	<!-- Universal DE-SYNCED glitch overlay rendered identically across Lobby, Arena, and custom worlds -->
 	{#if hud.desynced}
 		<div class="global-desync-overlay" role="status" aria-live="assertive">
@@ -46,6 +48,25 @@
 					<Shield size={11} /> [Q]
 				</span>
 				<span class="rule-badge score">K/D {hud.score}/{hud.deaths}</span>
+			{/if}
+		</div>
+	{/if}
+
+	{#if purgeHud?.active && !hud.desynced}
+		<div class="purge-hud-bar" role="status" aria-live="polite">
+			<span class="ph-mode">{purgeHud.variant === 'escape' ? 'ESCAPE' : 'GLITCH'}</span>
+			<span class="ph-stat">W{purgeHud.wave}</span>
+			<span class="ph-stat">{purgeHud.elapsedSec.toFixed(1)}s</span>
+			<span class="ph-stat">Y:{purgeHud.altitudeM.toFixed(0)}m (MAX {purgeHud.bestAltitudeM.toFixed(0)}m)</span>
+			{#if purgeHud.variant === 'glitch'}
+				<span class="ph-stat">R:{purgeHud.safeRadius.toFixed(0)}m</span>
+			{:else}
+				<span class="ph-stat">VOID:{purgeHud.voidY.toFixed(0)}m</span>
+			{/if}
+			{#if purgeHud.endless}<span class="ph-tag">∞</span>{/if}
+			{#if purgeHud.hardcore}<span class="ph-tag">HC</span>{/if}
+			{#if purgeHud.warningText}
+				<span class="ph-warn">{purgeHud.warningText}</span>
 			{/if}
 		</div>
 	{/if}
@@ -143,5 +164,50 @@
 			left: 8px;
 			max-width: 90vw;
 		}
+	}
+
+	.purge-hud-bar {
+		position: fixed;
+		left: 50%;
+		top: 62px;
+		transform: translateX(-50%);
+		z-index: 412;
+		display: inline-flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(24, 4, 12, 0.92);
+		border: 1.5px solid rgba(255, 51, 85, 0.85);
+		color: #ffd5de;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		pointer-events: none;
+		box-shadow: 0 0 18px rgba(255, 34, 85, 0.35);
+	}
+
+	.ph-mode {
+		font-weight: 800;
+		color: #ff6685;
+	}
+
+	.ph-tag {
+		padding: 1px 5px;
+		border-radius: 4px;
+		background: rgba(255, 51, 85, 0.28);
+		color: #fff;
+		font-weight: 700;
+	}
+
+	.ph-warn {
+		color: #ffe600;
+		font-weight: 800;
+		animation: phBlink 0.7s ease-in-out infinite alternate;
+	}
+
+	@keyframes phBlink {
+		from { opacity: 0.55; }
+		to { opacity: 1; }
 	}
 </style>

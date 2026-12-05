@@ -22,6 +22,8 @@ import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
+import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
+import { PurgeCollapseEngine } from '$lib/engine/PurgeCollapseEngine';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -48,7 +50,10 @@ import type {
 	BotFaction,
 	DiscThrowEvent,
 	GravityMode,
+	MapBlockBehavior,
 	PerfTelemetry,
+	PurgeCollapseStyle,
+	PurgeVariant,
 	QualityLevel,
 	SkillKitId,
 	SpawnableEntityKind,
@@ -141,6 +146,8 @@ export interface BuilderHudState {
 	isHost: boolean;
 	allowGuestBuild: boolean;
 	gliding: boolean;
+	blockBehavior: MapBlockBehavior;
+	blockMoveAxis: 'x' | 'y' | 'z';
 }
 
 export interface CustomWorldCallbacks {
@@ -207,6 +214,8 @@ export class CustomMapWorld implements SceneRuntime {
 	private controls: ControlsManager;
 	private mapRenderer = new ChunkedMapRenderer();
 	private vehicles: PulseCycleManager;
+	private trailSystem: NeonTrailSystem;
+	private purgeEngine: PurgeCollapseEngine;
 	private spawner: DynamicSpawner;
 	private botManager = new AiBotManager();
 	private remoteAvatars: RemoteAvatarManager;
@@ -257,7 +266,13 @@ export class CustomMapWorld implements SceneRuntime {
 	private raceActive = false;
 	private raceElapsedSec = 0;
 	private passedCheckpoints = new Set<string>();
+	private lastCheckpointSpawn: MapSpawnPointDef | null = null;
 	private bestRaceSec: number | null = null;
+	private purgeSeed = Math.floor(Date.now() % 1000000);
+	private blockBehavior: MapBlockBehavior = 'static';
+	private blockMoveAxis: 'x' | 'y' | 'z' = 'x';
+	private skyTouchMoved = 0;
+	private skyTouchStart = { x: 0, y: 0 };
 
 	// Builder State & Pro Settings
 	private buildMode: boolean;
@@ -374,6 +389,11 @@ export class CustomMapWorld implements SceneRuntime {
 	private unsubThrow: () => void;
 	private unsubMapOp: () => void;
 	private unsubMapReq: () => void;
+	private unsubTrail: () => void;
+	private unsubPurge: () => void;
+	private unsubParry: () => void;
+	private unsubHit: () => void;
+	private unsubClash: () => void;
 	private gliderRig = new GliderRig(appState.netColor || '#00f0ff');
 	private isHost: boolean;
 	private allowGuestBuild = false;
@@ -524,6 +544,8 @@ export class CustomMapWorld implements SceneRuntime {
 		);
 
 		this.vehicles = new PulseCycleManager(this.scene);
+		this.trailSystem = new NeonTrailSystem(this.scene);
+		this.purgeEngine = new PurgeCollapseEngine(this.scene, this.map, this.rules, this.purgeSeed);
 		this.spawner = new DynamicSpawner(this.scene);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 
@@ -628,12 +650,67 @@ export class CustomMapWorld implements SceneRuntime {
 		});
 		if (!this.isHost) {
 			networkManager.requestActiveMapSync();
+		} else if (this.rules.purge) {
+			networkManager.broadcastPurgeSync({
+				sceneId: this.sceneId,
+				seed: this.purgeSeed,
+				variant: this.rules.purgeVariant,
+				collapseStyle: this.rules.purgeCollapseStyle,
+				endless: this.rules.purgeEndless,
+				hardcore: this.rules.purgeHardcore,
+				startedAt: Date.now()
+			});
 		}
+		this.unsubTrail = networkManager.onTrailSegment((pkt) => {
+			if (pkt.scene === 'custom') {
+				this.trailSystem.addRemoteSegment(pkt);
+			}
+		});
+		this.unsubPurge = networkManager.onPurgeSync((pkt) => {
+			if (this.isHost) return;
+			this.purgeSeed = pkt.seed;
+			this.rules.purge = true;
+			this.rules.purgeVariant = pkt.variant;
+			this.rules.purgeCollapseStyle = pkt.collapseStyle;
+			this.rules.purgeEndless = pkt.endless;
+			this.rules.purgeHardcore = pkt.hardcore;
+			this.purgeEngine.syncToMap(this.map, this.rules, pkt.seed);
+			if (!this.buildMode) {
+				this.mapRenderer.build(this.map, {
+					excludeIndices: this.purgeEngine.getDissolvedIndices(),
+					skipDynamicBehaviors: true
+				});
+				this.syncObstacles();
+			}
+			this.emitCombatHud(true);
+		});
+		this.unsubParry = networkManager.onParry((ev) => {
+			soundEngine.playParryDeflect();
+			this.emitSparks(new THREE.Vector3(ev.px, ev.py, ev.pz), ev.ownerColor, 10);
+		});
+		this.unsubHit = networkManager.onHit((ev) => {
+			if (ev.attackerId === networkManager.getLocalId()) {
+				this.score += 1;
+				this.combo += 1;
+				appState.addCredits(25);
+				appState.recordElimination();
+				if (this.rules.trails) appState.recordMotoWin();
+				soundEngine.playGoal(true);
+				this.emitCombatHud(true);
+			}
+		});
+		this.unsubClash = networkManager.onClash((ev) => {
+			soundEngine.playDiscClash();
+			this.emitSparks(new THREE.Vector3(ev.x, ev.y, ev.z), '#ffffff', 12);
+		});
 
 		this.container.addEventListener('mousedown', this.onMouseDown);
 		this.container.addEventListener('mousemove', this.onMouseMove);
 		this.container.addEventListener('wheel', this.onWheel, { passive: false });
 		this.container.addEventListener('contextmenu', this.onContextMenu);
+		this.container.addEventListener('touchstart', this.onSkyTouchStart, { passive: true });
+		this.container.addEventListener('touchmove', this.onSkyTouchMove, { passive: true });
+		this.container.addEventListener('touchend', this.onSkyTouchEnd, { passive: true });
 		window.addEventListener('mousemove', this.onWindowMouseMove);
 		window.addEventListener('mouseup', this.onMouseUp);
 		window.addEventListener('keydown', this.onKeyDown);
@@ -750,7 +827,10 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	private rebuildFromSchema() {
-		this.mapRenderer.build(this.map);
+		this.mapRenderer.build(this.map, {
+			excludeIndices: this.buildMode ? undefined : this.purgeEngine?.getDissolvedIndices(),
+			skipDynamicBehaviors: !this.buildMode
+		});
 		this.clearGroups();
 
 		// Pick boxes for all structural objects
@@ -925,7 +1005,11 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	private syncObstacles() {
-		this.allObstacles = [...this.mapRenderer.getAllObstacles(), ...this.spawner.getBoxObstacles()];
+		this.allObstacles = [
+			...this.mapRenderer.getAllObstacles(),
+			...this.spawner.getBoxObstacles(),
+			...(this.buildMode || !this.purgeEngine ? [] : this.purgeEngine.getDynamicObstacles())
+		];
 		this.allArenaBoxes = [...this.mapRenderer.getAllArenaBoxes(), ...this.spawner.getArenaBoxes()];
 		this.controls.setObstacles(this.allObstacles, this.map.bounds.minZ + 0.5);
 	}
@@ -1165,6 +1249,9 @@ export class CustomMapWorld implements SceneRuntime {
 		this.controls.setFlyMode(enabled);
 		this.dragFillStart = null;
 		this.dragPreviewGroup.clear();
+		this.trailSystem.clear();
+		this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
+		this.lastCheckpointSpawn = null;
 		if (!enabled) {
 			this.skyCamera = false;
 			this.hoveredTarget = null;
@@ -1175,19 +1262,34 @@ export class CustomMapWorld implements SceneRuntime {
 			this.raceActive = false;
 			this.raceElapsedSec = 0;
 			this.passedCheckpoints.clear();
-			if (this.camera.position.y > 24) {
+			this.purgeSeed = Math.floor(Date.now() % 1000000);
+			this.purgeEngine.syncToMap(this.map, this.rules, this.purgeSeed);
+			if (this.camera.position.y > 24 && this.rules.purgeVariant !== 'escape') {
 				const sp = this.pickPlaySpawn(false);
 				this.controls.setPose(sp.x, sp.y + 1.75, sp.z, sp.ry ?? 0, -0.04);
+			}
+			if (this.isHost && this.rules.purge) {
+				networkManager.broadcastPurgeSync({
+					sceneId: this.sceneId,
+					seed: this.purgeSeed,
+					variant: this.rules.purgeVariant,
+					collapseStyle: this.rules.purgeCollapseStyle,
+					endless: this.rules.purgeEndless,
+					hardcore: this.rules.purgeHardcore,
+					startedAt: Date.now()
+				});
 			}
 		} else {
 			if (this.vehicles.isMounted()) this.toggleMountCycle();
 			this.charging = false;
 			this.handDisc.visible = false;
 			this.previewLine.visible = false;
+			this.purgeEngine.syncToMap(this.map, this.rules, this.purgeSeed);
 		}
 		this.rebuildFromSchema();
 		this.updateGhostVisual();
 		this.emitBuilderHud(true);
+		this.emitCombatHud(true);
 	}
 
 	toggleBuildMode(): boolean {
@@ -1285,6 +1387,8 @@ export class CustomMapWorld implements SceneRuntime {
 			this.currentTool = obj.t;
 			this.toolSizes[obj.t] = { sx: obj.sx, sy: obj.sy, sz: obj.sz };
 			if (obj.c) this.toolColors[obj.t] = obj.c;
+			this.blockBehavior = obj.behavior ?? 'static';
+			if (obj.moveAxis) this.blockMoveAxis = obj.moveAxis;
 			this.rotationDeg = Math.round(((obj.ry ?? 0) * 180) / Math.PI) % 360;
 			this.regionMode = 'off';
 			this.updateGhostVisual();
@@ -1383,6 +1487,61 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitBuilderHud(true);
 	}
 
+	setBlockBehavior(behavior: MapBlockBehavior) {
+		this.blockBehavior = behavior;
+		this.emitBuilderHud(true);
+	}
+
+	setBlockMoveAxis(axis: 'x' | 'y' | 'z') {
+		this.blockMoveAxis = axis;
+		this.emitBuilderHud(true);
+	}
+
+	launchPurgeMode(opts: {
+		variant: PurgeVariant;
+		collapseStyle?: PurgeCollapseStyle;
+		endless?: boolean;
+		hardcore?: boolean;
+	}) {
+		this.map.mode = 'purge';
+		this.applyPreset('purge');
+		this.applyRules({
+			purge: true,
+			purgeVariant: opts.variant,
+			...(opts.collapseStyle ? { purgeCollapseStyle: opts.collapseStyle } : {}),
+			...(typeof opts.endless === 'boolean' ? { purgeEndless: opts.endless } : {}),
+			...(typeof opts.hardcore === 'boolean' ? { purgeHardcore: opts.hardcore } : {})
+		});
+		this.setBuildMode(false);
+		const sp = this.pickPlaySpawn(false);
+		this.controls.setPose(sp.x, Math.max(1.75, sp.y + 1.75), sp.z, sp.ry ?? 0, -0.04);
+	}
+
+	private triggerPlayerDesync(killerName: string) {
+		if (this.desyncTimer > 0 || this.hurtCooldown > 0) return;
+		if (this.vehicles.isMounted()) {
+			this.vehicles.dismount();
+			this.controls.setExternalDrive(false);
+		}
+		this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
+		this.deaths += 1;
+		this.combo = 0;
+		this.lastKiller = killerName;
+		this.desyncTimer = this.rules.desyncRespawnSec;
+		this.hurtCooldown = this.rules.desyncRespawnSec + 0.45;
+		appState.recordDesync();
+		soundEngine.playDesyncShatter();
+		if (this.rules.purge && this.rules.purgeHardcore) {
+			this.purgeSeed = Math.floor(Date.now() % 1000000);
+			this.lastCheckpointSpawn = null;
+			this.passedCheckpoints.clear();
+			this.purgeEngine.syncToMap(this.map, this.rules, this.purgeSeed);
+			this.rebuildFromSchema();
+			appState.showToast('HARDCORE PURGE RESET!', 2600);
+		}
+		this.emitCombatHud(true);
+	}
+
 	loadMap(nextMap: WorldMapSchema, opts?: { builder?: boolean; isHost?: boolean }) {
 		if (typeof opts?.isHost === 'boolean') {
 			this.isHost = opts.isHost;
@@ -1427,6 +1586,8 @@ export class CustomMapWorld implements SceneRuntime {
 			const canBuild = opts.builder && (this.isHost || this.allowGuestBuild);
 			this.setBuildMode(canBuild);
 		} else {
+			this.trailSystem.clear();
+			this.purgeEngine.syncToMap(this.map, this.rules, this.purgeSeed);
 			this.rebuildFromSchema();
 		}
 		const sp = this.pickPlaySpawn(false);
@@ -1588,19 +1749,21 @@ export class CustomMapWorld implements SceneRuntime {
 		} else {
 			if (this.map.objects.length >= MAX_MAP_OBJECTS) return false;
 			if (!skipSnapshot) this.pushUndoSnapshot();
-			const obj: MapObjectDef = {
-				t: this.currentTool,
-				x: gx,
-				y: gy,
-				z: gz,
-				sx: spec.sx,
-				sy: spec.sy,
-				sz: spec.sz,
-				ry,
-				c: color
-			};
-			this.map.objects.push(obj);
-			placedObj = obj;
+		const obj: MapObjectDef = {
+			t: this.currentTool,
+			x: gx,
+			y: gy,
+			z: gz,
+			sx: spec.sx,
+			sy: spec.sy,
+			sz: spec.sz,
+			ry,
+			c: color,
+			...(this.blockBehavior !== 'static' ? { behavior: this.blockBehavior } : {}),
+			...(this.blockBehavior === 'moving' ? { moveAxis: this.blockMoveAxis, moveAmp: 5, moveSpeed: 1.5 } : {})
+		};
+		this.map.objects.push(obj);
+		placedObj = obj;
 		}
 
 		this.rebuildFromSchema();
@@ -1729,6 +1892,39 @@ export class CustomMapWorld implements SceneRuntime {
 
 	private onContextMenu = (e: MouseEvent) => {
 		e.preventDefault();
+	};
+
+	private onSkyTouchStart = (e: TouchEvent) => {
+		if (!this.buildMode || !this.skyCamera || appState.isInputBlocked()) return;
+		const target = e.target as HTMLElement | null;
+		if (target?.closest('button, input, select, nav, aside, .builder-hud, .settings-popover, .mob-controls')) return;
+		const t0 = e.changedTouches[0];
+		if (!t0) return;
+		this.skyTouchMoved = 0;
+		this.skyTouchStart = { x: t0.clientX, y: t0.clientY };
+		this._cursorCoords.clientX = t0.clientX;
+		this._cursorCoords.clientY = t0.clientY;
+		this._cursorCoords.active = true;
+		this.updateAimAndPlacement(true);
+	};
+
+	private onSkyTouchMove = (e: TouchEvent) => {
+		if (!this.buildMode || !this.skyCamera || appState.isInputBlocked()) return;
+		const t0 = e.changedTouches[0];
+		if (!t0) return;
+		this.skyTouchMoved += Math.hypot(t0.clientX - this.skyTouchStart.x, t0.clientY - this.skyTouchStart.y);
+		this.skyTouchStart = { x: t0.clientX, y: t0.clientY };
+		this._cursorCoords.clientX = t0.clientX;
+		this._cursorCoords.clientY = t0.clientY;
+		this._cursorCoords.active = true;
+	};
+
+	private onSkyTouchEnd = () => {
+		if (!this.buildMode || !this.skyCamera || appState.isInputBlocked()) return;
+		if (this.skyTouchMoved < 16) {
+			this.updateAimAndPlacement(true);
+			this.handlePrimaryBuildAction();
+		}
 	};
 
 	private onMouseDown = (e: MouseEvent) => {
@@ -1907,9 +2103,15 @@ export class CustomMapWorld implements SceneRuntime {
 	triggerParry() {
 		if (this.buildMode || !this.rules.combat) return;
 		if (this.parryCooldown <= 0 && this.parryTimer <= 0) {
-			this.parryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
+			const kit = SKILL_KITS[appState.playerKit];
+			this.parryTimer = 0.36 * kit.parryRadiusMul;
 			this.parryCooldown = 0.78;
 			soundEngine.playParryDeflect();
+			if (appState.playerKit === 'blade' && !this.vehicles.isMounted()) {
+				this.controls.applyForwardDash(13.5);
+				this.emitSparks(this.camera.position, '#ff9e00', 8);
+			}
+			networkManager.broadcastParry(this.camera.position.x, this.camera.position.y, this.camera.position.z);
 		}
 	}
 
@@ -1969,11 +2171,13 @@ export class CustomMapWorld implements SceneRuntime {
 		this.handDisc.visible = false;
 		this.previewLine.visible = false;
 
-		const chargeNorm = Math.min(1, Math.max(0.15, this.chargeTime / 0.55));
+		const kit = SKILL_KITS[appState.playerKit];
+		const chargeNorm = Math.min(1, Math.max(0.15, (this.chargeTime / 0.55) / kit.throwCooldownMul));
 		this.camera.getWorldDirection(this._fwd).normalize();
 		this._up.set(0, 1, 0);
 		this._right.crossVectors(this._fwd, this._up).normalize();
 		const { vel, spin } = computeLaunchVectors(this._fwd, this._right, this._up, this.chargeStyle, chargeNorm);
+		vel.multiplyScalar(kit.launchSpeedMul);
 
 		const ownerId = networkManager.getLocalId();
 		this.discCounter += 1;
@@ -2253,6 +2457,7 @@ export class CustomMapWorld implements SceneRuntime {
 				}
 				if (!this.passedCheckpoints.has(ia.id)) {
 					this.passedCheckpoints.add(ia.id);
+					this.lastCheckpointSpawn = { x: ia.x, y: ia.y + 0.5, z: ia.z, ry: 0 };
 					soundEngine.playEnergyPickup();
 					this.emitSparks(new THREE.Vector3(ia.x, ia.y + 1.6, ia.z), '#ffe600', 10);
 				}
@@ -2267,6 +2472,11 @@ export class CustomMapWorld implements SceneRuntime {
 						this.raceActive = false;
 						this.passedCheckpoints.clear();
 						soundEngine.playGoal(true);
+						if (this.rules.purge) {
+							const pHud = this.purgeEngine.getHudState(true);
+							appState.recordPurgeRun(pHud.elapsedSec, pHud.altitudeM);
+							appState.addCredits(50);
+						}
 						this.emitSparks(new THREE.Vector3(ia.x, ia.y + 1.8, ia.z), '#00ff9d', 16);
 						appState.showToast(`FINISH! ${finishSec.toFixed(2)}s`, 2800);
 					}
@@ -2356,7 +2566,10 @@ export class CustomMapWorld implements SceneRuntime {
 				if (this.desyncTimer > 0) {
 					this.desyncTimer = Math.max(0, this.desyncTimer - dt);
 					if (this.desyncTimer <= 0) {
-						const sp = this.pickPlaySpawn(true);
+						const sp =
+							this.rules.purge && !this.rules.purgeHardcore && this.lastCheckpointSpawn
+								? this.lastCheckpointSpawn
+								: this.pickPlaySpawn(true);
 						this.controls.setPose(sp.x, Math.max(1.75, sp.y + 1.75), sp.z, sp.ry ?? 0, -0.02);
 						soundEngine.playRespawn();
 						this.emitCombatHud(true);
@@ -2388,6 +2601,19 @@ export class CustomMapWorld implements SceneRuntime {
 					this.updateAimAndPlacement(true);
 				} else if (this.desyncTimer <= 0) {
 					if (!this.buildMode && this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
+						const mountedEntity = this.vehicles.getActiveCycle();
+						const localId = networkManager.getLocalId();
+						const preInter =
+							mountedEntity && mountedEntity.kind === 'cycle'
+								? this.trailSystem.evaluateActor({
+										id: localId,
+										x: mountedEntity.pos.x,
+										y: mountedEntity.pos.y,
+										z: mountedEntity.pos.z,
+										speed: Math.abs(mountedEntity.speed),
+										radius: 0.72
+									})
+								: { kind: 'none' as const };
 						const moveIn = this.controls.getMoveInput();
 						const jumpPressed = this.controls.consumeJumpPress();
 						const climb = this.controls.getFlyVerticalInput();
@@ -2398,7 +2624,11 @@ export class CustomMapWorld implements SceneRuntime {
 								turn: moveIn.turn,
 								boost: moveIn.boost,
 								jumpPressed,
-								climb
+								climb,
+								trailSurface:
+									preInter.kind === 'ride'
+										? { surfaceY: preInter.surfaceY, slopeTilt: preInter.slopeTilt }
+										: undefined
 							},
 							this.camera,
 							this.allObstacles,
@@ -2418,11 +2648,110 @@ export class CustomMapWorld implements SceneRuntime {
 						);
 						ridingBoosting = stepRes.boosting;
 						ridingSpeedKmh = stepRes.speedKmh;
+
+						if (preInter.kind === 'crash' && this.rules.combat && this.hurtCooldown <= 0) {
+							if (preInter.killerId && preInter.killerId !== localId) {
+								networkManager.broadcastHit(preInter.killerId, preInter.killerName);
+							}
+							this.triggerPlayerDesync(preInter.killerName);
+						} else if (
+							mountedEntity &&
+							mountedEntity.kind === 'cycle' &&
+							this.rules.trails &&
+							this.desyncTimer <= 0 &&
+							stepRes.speedMs >= 4.0
+						) {
+							const hasJuice =
+								appState.hasInfiniteEnergy() ||
+								this.rules.energyDrain <= 0 ||
+								appState.consumeEnergy(dt * 6 * this.rules.energyDrain);
+							if (hasJuice) {
+								const seg = this.trailSystem.recordRiderPoint({
+									ownerId: localId,
+									ownerName: networkManager.getNickname(),
+									color: appState.netColor || '#00f0ff',
+									x: mountedEntity.pos.x,
+									y: mountedEntity.pos.y,
+									z: mountedEntity.pos.z,
+									roll: stepRes.roll,
+									maxAge: this.rules.trailLifeSec
+								});
+								if (seg) {
+									networkManager.broadcastTrailSegment({ ...seg, scene: 'custom' });
+								}
+							}
+						} else {
+							this.trailSystem.resetRiderAnchor(localId);
+						}
 					} else {
+						this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
 						this.controls.update(dt);
 					}
 					if (this.buildMode && !this.skyCamera && this.frameCounterMod2()) {
 						this.updateAimAndPlacement(false);
+					}
+				}
+				this.trailSystem.update(dt);
+
+				const curPos = this.getPlayerPosition();
+				if (!this.buildMode) {
+					const purgeRes = this.purgeEngine.update(
+						dt,
+						{
+							x: curPos.x,
+							z: curPos.z,
+							feetY: curPos.y - 1.75,
+							headY: curPos.y + 0.15,
+							radius: 0.45
+						},
+						false
+					);
+					if (purgeRes.newlyDissolved.length > 0) {
+						this.mapRenderer.build(this.map, {
+							excludeIndices: this.purgeEngine.getDissolvedIndices(),
+							skipDynamicBehaviors: true
+						});
+					}
+					this.syncObstacles();
+					const carry = purgeRes.riderCarry;
+					if (carry.dx !== 0 || carry.dy !== 0 || carry.dz !== 0) {
+						const activeCycleCarry = this.vehicles.getActiveCycle();
+						if (activeCycleCarry) {
+							activeCycleCarry.pos.x += carry.dx;
+							activeCycleCarry.pos.y = Math.max(0, activeCycleCarry.pos.y + carry.dy);
+							activeCycleCarry.pos.z += carry.dz;
+						} else if (this.desyncTimer <= 0) {
+							this.controls.translatePosition(carry.dx, carry.dy, carry.dz);
+						}
+					}
+					if (purgeRes.hitDynamicJumpPad && this.jumpPadCooldown <= 0) {
+						this.jumpPadCooldown = 0.55;
+						if (this.vehicles.isMounted()) this.vehicles.applyVerticalImpulse(16);
+						else this.controls.applyVerticalImpulse(16);
+					}
+					if ((purgeRes.crushed || purgeRes.inVoidHazard) && this.desyncTimer <= 0 && this.hurtCooldown <= 0) {
+						this.triggerPlayerDesync(purgeRes.crushed ? 'CRUSHED BY BLOCK' : 'DIGITAL PURGE');
+					}
+					if (purgeRes.waveAdvanced) {
+						const pHud = this.purgeEngine.getHudState(true);
+						appState.addCredits(15);
+						appState.recordPurgeRun(pHud.elapsedSec, pHud.altitudeM);
+						soundEngine.playEnergyPickup();
+						if (this.rules.purgeVariant === 'glitch') {
+							appState.showToast(`WAVE ${pHud.wave} // GLITCH ESCALATION`, 2400);
+							if (this.botManager.listBots().length < MAX_MAP_BOTS) {
+								const angle = (pHud.wave * 2.1) % (Math.PI * 2);
+								const rSpawn = Math.max(8, pHud.safeRadius * 0.6);
+								this.botManager.spawnBot({
+									name: `WAVE-${pHud.wave}`,
+									faction: 'enemy',
+									kit: pHud.wave % 2 === 0 ? 'pulse' : 'blade',
+									x: Math.cos(angle) * rSpawn,
+									y: 1,
+									z: Math.sin(angle) * rSpawn
+								});
+							}
+						}
 					}
 				}
 
@@ -2456,7 +2785,8 @@ export class CustomMapWorld implements SceneRuntime {
 						continue;
 					}
 					n.mesh.rotation.y += dt * 2.2;
-					if (!this.buildMode && Math.hypot(pPos.x - n.def.x, pPos.z - n.def.z) < 1.8 && Math.abs(pPos.y - 1.75 - n.def.y) < 2.2) {
+					const nodeMagnet = SKILL_KITS[appState.playerKit].autoInteract ? 4.6 : 1.8;
+					if (!this.buildMode && Math.hypot(pPos.x - n.def.x, pPos.z - n.def.z) < nodeMagnet && Math.abs(pPos.y - 1.75 - n.def.y) < 2.6) {
 						n.cooldown = 12;
 						n.mesh.visible = false;
 						appState.addEnergy(n.def.energy ?? 40);
@@ -2536,6 +2866,33 @@ export class CustomMapWorld implements SceneRuntime {
 					})),
 					obstacles: this.allObstacles,
 					interactables: this.cachedInteractables,
+					trailSegments: this.trailSystem.getSegments(),
+					onEmitTrailSegment: (seg) => {
+						const added = this.trailSystem.recordRiderPoint({
+							ownerId: seg.ownerId,
+							ownerName: seg.ownerName,
+							color: seg.color,
+							x: seg.bx,
+							y: seg.by,
+							z: seg.bz,
+							roll: seg.roll,
+							maxAge: seg.maxAge,
+							minStep: 1.35
+						});
+						if (added) {
+							networkManager.broadcastTrailSegment({ ...added, scene: 'custom' });
+						}
+					},
+					onBotTrailCrash: (_bot, killerId) => {
+						if (killerId === networkManager.getLocalId()) {
+							this.score += 1;
+							this.combo += 1;
+							appState.addCredits(25);
+							appState.recordMotoWin();
+							soundEngine.playGoal(true);
+							this.emitCombatHud(true);
+						}
+					},
 					onThrowDisc: (bot, tx, ty, tz, style, speedMul) =>
 						this.throwBotDisc(bot, tx, ty, tz, style, speedMul),
 					onCompanionInteract: (bot, interactableId) => {
@@ -2686,7 +3043,9 @@ export class CustomMapWorld implements SceneRuntime {
 			bestRaceSec: this.bestRaceSec,
 			isHost: this.isHost,
 			allowGuestBuild: this.allowGuestBuild,
-			gliding: this.controls.isGliding()
+			gliding: this.controls.isGliding(),
+			blockBehavior: this.blockBehavior,
+			blockMoveAxis: this.blockMoveAxis
 		});
 	}
 
@@ -2706,7 +3065,8 @@ export class CustomMapWorld implements SceneRuntime {
 			combo: this.combo,
 			lastKiller: this.lastKiller,
 			ruleTags: getRuleTags(this.rules),
-			botCount: this.botManager.listBots().length
+			botCount: this.botManager.listBots().length,
+			purgeHud: !this.buildMode && this.rules.purge ? this.purgeEngine.getHudState(true) : undefined
 		});
 	}
 
@@ -2835,6 +3195,19 @@ export class CustomMapWorld implements SceneRuntime {
 		if (patch.fog !== undefined && this.scene.fog instanceof THREE.FogExp2) {
 			this.scene.fog.density = this.rules.fog;
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
+		this.purgeEngine?.syncToMap(this.map, this.rules, this.purgeSeed);
+		if (this.isHost && this.rules.purge) {
+			networkManager.broadcastPurgeSync({
+				sceneId: this.sceneId,
+				seed: this.purgeSeed,
+				variant: this.rules.purgeVariant,
+				collapseStyle: this.rules.purgeCollapseStyle,
+				endless: this.rules.purgeEndless,
+				hardcore: this.rules.purgeHardcore,
+				startedAt: Date.now()
+			});
+		}
 		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitCombatHud(true);
 		this.emitBuilderHud(true);
@@ -2849,6 +3222,8 @@ export class CustomMapWorld implements SceneRuntime {
 		if (this.scene.fog instanceof THREE.FogExp2) {
 			this.scene.fog.density = fresh.fog;
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
+		this.purgeEngine?.syncToMap(this.map, this.rules, this.purgeSeed);
 		this.emitCombatHud(true);
 		this.emitBuilderHud(true);
 		return { ...fresh };
@@ -2902,10 +3277,20 @@ export class CustomMapWorld implements SceneRuntime {
 		this.unsubThrow();
 		this.unsubMapOp();
 		this.unsubMapReq();
+		this.unsubTrail();
+		this.unsubPurge();
+		this.unsubParry();
+		this.unsubHit();
+		this.unsubClash();
+		this.trailSystem.dispose();
+		this.purgeEngine.dispose();
 		this.container.removeEventListener('mousedown', this.onMouseDown);
 		this.container.removeEventListener('mousemove', this.onMouseMove);
 		this.container.removeEventListener('wheel', this.onWheel);
 		this.container.removeEventListener('contextmenu', this.onContextMenu);
+		this.container.removeEventListener('touchstart', this.onSkyTouchStart);
+		this.container.removeEventListener('touchmove', this.onSkyTouchMove);
+		this.container.removeEventListener('touchend', this.onSkyTouchEnd);
 		window.removeEventListener('mousemove', this.onWindowMouseMove);
 		window.removeEventListener('mouseup', this.onMouseUp);
 		window.removeEventListener('keydown', this.onKeyDown);

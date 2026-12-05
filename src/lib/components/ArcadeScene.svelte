@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { Pause, Play, RotateCcw, Trophy, ArrowLeft, Sparkles, Radio, Shield, Disc, ArrowUp, ArrowDown, Compass } from 'lucide-svelte';
+	import { Pause, Play, RotateCcw, Trophy, ArrowLeft, Sparkles, Radio, Wind } from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { GyroManager } from '$lib/three/GyroManager';
@@ -52,16 +52,6 @@
 		unlockedIds: [],
 		countdown: 0
 	});
-
-	// Mobile Arena joystick + swipe-throw state
-	let joyEl: HTMLDivElement | undefined = $state();
-	let joyTouchId: number | null = null;
-	let knobX = $state(0);
-	let knobY = $state(0);
-
-	let throwTouchId: number | null = null;
-	let throwStartX = 0;
-	let throwStartY = 0;
 
 	// Mobile multi-touch damped look + Gyro
 	let lookTouchId: number | null = null;
@@ -290,97 +280,6 @@
 		e.stopPropagation();
 	}
 
-	// Mobile Virtual Joystick for 3D Arena
-	function onJoyStart(e: TouchEvent) {
-		e.stopPropagation();
-		e.preventDefault();
-		if (joyTouchId !== null) return;
-		const touch = e.changedTouches[0];
-		joyTouchId = touch.identifier;
-		updateJoy(touch.clientX, touch.clientY);
-	}
-
-	function onJoyMove(e: TouchEvent) {
-		e.stopPropagation();
-		e.preventDefault();
-		for (let i = 0; i < e.changedTouches.length; i++) {
-			const tc = e.changedTouches[i];
-			if (tc.identifier === joyTouchId) {
-				updateJoy(tc.clientX, tc.clientY);
-				break;
-			}
-		}
-	}
-
-	function onJoyEnd(e: TouchEvent) {
-		e.stopPropagation();
-		for (let i = 0; i < e.changedTouches.length; i++) {
-			if (e.changedTouches[i].identifier === joyTouchId) {
-				joyTouchId = null;
-				knobX = 0;
-				knobY = 0;
-				arena3d?.setJoystick(0, 0);
-				arena3d?.setSprint(false);
-				break;
-			}
-		}
-	}
-
-	function updateJoy(cx: number, cy: number) {
-		if (!joyEl) return;
-		const rect = joyEl.getBoundingClientRect();
-		const r = rect.width * 0.42;
-		const dx = cx - (rect.left + rect.width / 2);
-		const dy = cy - (rect.top + rect.height / 2);
-		const dist = Math.hypot(dx, dy);
-		const cl = Math.min(dist, r);
-		const ang = Math.atan2(dy, dx);
-		knobX = Math.cos(ang) * cl;
-		knobY = Math.sin(ang) * cl;
-		const nx = Math.cos(ang) * (cl / r);
-		const ny = -Math.sin(ang) * (cl / r);
-		arena3d?.setJoystick(nx, ny);
-		arena3d?.setSprint(cl / r > 0.85);
-	}
-
-	// Mobile Mount & Blade Throw Button (Hold & swipe -> release)
-	function onThrowTouchStart(e: TouchEvent) {
-		e.stopPropagation();
-		e.preventDefault();
-		const touch = e.changedTouches[0];
-		throwTouchId = touch.identifier;
-		throwStartX = touch.clientX;
-		throwStartY = touch.clientY;
-		arena3d?.startMobileCharge();
-	}
-
-	function onThrowTouchMove(e: TouchEvent) {
-		e.stopPropagation();
-		e.preventDefault();
-		for (let i = 0; i < e.changedTouches.length; i++) {
-			const tc = e.changedTouches[i];
-			if (tc.identifier === throwTouchId) {
-				const dx = tc.clientX - throwStartX;
-				const dy = tc.clientY - throwStartY;
-				throwStartX = tc.clientX;
-				throwStartY = tc.clientY;
-				arena3d?.updateMobileSwipe(dx * 1.4, dy * 1.4);
-				break;
-			}
-		}
-	}
-
-	function onThrowTouchEnd(e: TouchEvent) {
-		e.stopPropagation();
-		for (let i = 0; i < e.changedTouches.length; i++) {
-			if (e.changedTouches[i].identifier === throwTouchId) {
-				throwTouchId = null;
-				arena3d?.releaseMobileCharge();
-				break;
-			}
-		}
-	}
-
 	// Multi-touch damped camera look fallback (desktop touch; mobile handled cleanly by MobileControls)
 	function onViewportTouchStart(e: TouchEvent) {
 		if (
@@ -585,8 +484,15 @@
 			</div>
 		{/if}
 
+		{#if appState.gliding}
+			<div class="glide-pill">
+				<Wind size={13} />
+				<span>{t('hud.gliding', appState.lang)}</span>
+			</div>
+		{/if}
+
 		<!-- Universal Zero-Shift Mobile Controls for 3D Disc Arena -->
-		{#if appState.isTouchDevice}
+		{#if appState.isTouchDevice && !appState.mobileHudEditorOpen}
 			<MobileControls
 				onJoystick={(x, y) => arena3d?.setJoystick(x, y)}
 				onLookDelta={(dx, dy) => arena3d?.addLookDelta(dx, dy)}
@@ -1171,5 +1077,24 @@
 		.arcade-hud-top {
 			top: 48px;
 		}
+	}
+
+	.glide-pill {
+		position: fixed;
+		top: 98px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 440;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 12px;
+		border-radius: 999px;
+		background: rgba(0, 22, 38, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.65);
+		color: #9ff7ff;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		pointer-events: none;
 	}
 </style>

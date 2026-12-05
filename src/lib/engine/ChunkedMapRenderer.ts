@@ -76,7 +76,10 @@ export class ChunkedMapRenderer {
 		if (map) this.build(map);
 	}
 
-	build(map: WorldMapSchema): void {
+	build(
+		map: WorldMapSchema,
+		options?: { excludeIndices?: Set<number>; skipDynamicBehaviors?: boolean }
+	): void {
 		this.clear();
 
 		interface ExpandedPrimitive {
@@ -95,7 +98,9 @@ export class ChunkedMapRenderer {
 		const expanded: ExpandedPrimitive[] = [];
 
 		for (let i = 0; i < map.objects.length; i++) {
+			if (options?.excludeIndices?.has(i)) continue;
 			const o = map.objects[i];
+			if (options?.skipDynamicBehaviors && o.behavior && o.behavior !== 'static') continue;
 			const ry = o.ry || 0;
 			const color = o.c || KIND_COLOR[o.t];
 			const sinY = Math.sin(ry);

@@ -16,7 +16,8 @@
 	import {
 		mapSlotStore,
 		createStarterMap,
-		PORTAL_SLOT_COUNT
+		PORTAL_SLOT_COUNT,
+		type StarterTemplateKind
 	} from '$lib/engine/MapSlotStore';
 	import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 	import type { WorldPresetId } from '$lib/types';
@@ -31,7 +32,8 @@
 		{ id: 'sandbox', label: 'SANDBOX' },
 		{ id: 'arena', label: 'ARENA' },
 		{ id: 'coop', label: 'CO-OP' },
-		{ id: 'moto', label: 'MOTO' }
+		{ id: 'moto', label: 'MOTO' },
+		{ id: 'purge', label: 'PURGE' }
 	];
 
 	function getPlayPreset(idx: number, map: WorldMapSchema): WorldPresetId {
@@ -81,7 +83,7 @@
 		appState.openCustomMap(map, { slotIndex: idx, builder: true, isHost: true });
 	}
 
-	function assignTemplate(idx: number, template: 'empty' | 'stunt' | 'arena') {
+	function assignTemplate(idx: number, template: StarterTemplateKind) {
 		soundEngine.playUiClick();
 		const map = createStarterMap(template, String(idx + 1));
 		const res = mapSlotStore.setSlot(idx, map);
@@ -260,6 +262,18 @@
 								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'arena')}>
 									<Sparkles size={13} />
 									<span>{t('portals.tplArena', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'moto')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplMoto', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-glitch')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplPurgeGlitch', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-run')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplPurgeRun', appState.lang)}</span>
 								</button>
 							{/if}
 						</div>

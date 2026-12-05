@@ -12,6 +12,9 @@ export interface PlayerSaveStats {
 	eliminations: number;
 	desyncs: number;
 	nodesCollected: number;
+	bestPurgeSec?: number;
+	bestPurgeAlt?: number;
+	motoWins?: number;
 }
 
 export interface PlayerSaveProfile {
@@ -225,7 +228,10 @@ export function createDefaultSaveProfile(): PlayerSaveProfile {
 		stats: {
 			eliminations: 0,
 			desyncs: 0,
-			nodesCollected: 0
+			nodesCollected: 0,
+			bestPurgeSec: 0,
+			bestPurgeAlt: 0,
+			motoWins: 0
 		},
 		theme: 'cyan',
 		lang: 'en',
@@ -268,7 +274,10 @@ export function sanitizeSaveProfile(raw: Partial<PlayerSaveProfile>): PlayerSave
 		stats: {
 			eliminations: clampInt(rawStats.eliminations, 0, 999999, 0),
 			desyncs: clampInt(rawStats.desyncs, 0, 999999, 0),
-			nodesCollected: clampInt(rawStats.nodesCollected, 0, 999999, 0)
+			nodesCollected: clampInt(rawStats.nodesCollected, 0, 999999, 0),
+			bestPurgeSec: clampInt(rawStats.bestPurgeSec, 0, 999999, 0),
+			bestPurgeAlt: clampInt(rawStats.bestPurgeAlt, 0, 999999, 0),
+			motoWins: clampInt(rawStats.motoWins, 0, 999999, 0)
 		},
 		theme: VALID_THEMES.includes(rawTheme) ? rawTheme : 'cyan',
 		lang: rawLang,

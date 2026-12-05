@@ -1,4 +1,10 @@
-import type { ArcadeDifficulty, GravityMode, WorldPresetId } from '../types.ts';
+import type {
+	ArcadeDifficulty,
+	GravityMode,
+	PurgeCollapseStyle,
+	PurgeVariant,
+	WorldPresetId
+} from '../types.ts';
 
 export interface WorldRuleConfig {
 	combat: boolean;
@@ -6,7 +12,12 @@ export interface WorldRuleConfig {
 	discs: boolean;
 	vehicles: boolean;
 	trails: boolean;
+	trailLifeSec: number;
 	purge: boolean;
+	purgeVariant: PurgeVariant;
+	purgeCollapseStyle: PurgeCollapseStyle;
+	purgeEndless: boolean;
+	purgeHardcore: boolean;
 	gravity: GravityMode;
 	fog: number;
 	energyDrain: number;
@@ -22,7 +33,12 @@ export const WORLD_RULE_KEYS: Array<keyof WorldRuleConfig> = [
 	'discs',
 	'vehicles',
 	'trails',
+	'trailLifeSec',
 	'purge',
+	'purgeVariant',
+	'purgeCollapseStyle',
+	'purgeEndless',
+	'purgeHardcore',
 	'gravity',
 	'fog',
 	'energyDrain',
@@ -37,7 +53,12 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		discs: true,
 		vehicles: true,
 		trails: false,
+		trailLifeSec: 8,
 		purge: false,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'normal',
 		fog: 0.017,
 		energyDrain: 0.5,
@@ -50,7 +71,12 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		discs: true,
 		vehicles: true,
 		trails: false,
+		trailLifeSec: 8,
 		purge: false,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'normal',
 		fog: 0.016,
 		energyDrain: 1.0,
@@ -63,7 +89,12 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		discs: true,
 		vehicles: true,
 		trails: false,
+		trailLifeSec: 8,
 		purge: false,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'normal',
 		fog: 0.016,
 		energyDrain: 1.0,
@@ -76,7 +107,12 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		discs: true,
 		vehicles: true,
 		trails: true,
+		trailLifeSec: 8,
 		purge: false,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'normal',
 		fog: 0.014,
 		energyDrain: 1.2,
@@ -88,8 +124,13 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		pvp: false,
 		discs: true,
 		vehicles: true,
-		trails: true,
+		trails: false,
+		trailLifeSec: 8,
 		purge: true,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'normal',
 		fog: 0.028,
 		energyDrain: 1.5,
@@ -102,7 +143,12 @@ export const WORLD_PRESETS: Record<WorldPresetId, WorldRuleConfig> = {
 		discs: true,
 		vehicles: true,
 		trails: false,
+		trailLifeSec: 8,
 		purge: false,
+		purgeVariant: 'glitch',
+		purgeCollapseStyle: 'both',
+		purgeEndless: false,
+		purgeHardcore: false,
 		gravity: 'low',
 		fog: 0.01,
 		energyDrain: 0,
@@ -138,7 +184,17 @@ export function parseRuleValue(
 		discs: 'discs',
 		vehicles: 'vehicles',
 		trails: 'trails',
+		traillife: 'trailLifeSec',
+		traillifesec: 'trailLifeSec',
 		purge: 'purge',
+		purgevariant: 'purgeVariant',
+		variant: 'purgeVariant',
+		collapse: 'purgeCollapseStyle',
+		purgecollapsestyle: 'purgeCollapseStyle',
+		endless: 'purgeEndless',
+		purgeendless: 'purgeEndless',
+		hardcore: 'purgeHardcore',
+		purgehardcore: 'purgeHardcore',
 		gravity: 'gravity',
 		fog: 'fog',
 		energydrain: 'energyDrain',
@@ -154,10 +210,33 @@ export function parseRuleValue(
 	}
 
 	const lowVal = rawVal.trim().toLowerCase();
-	if (key === 'combat' || key === 'pvp' || key === 'discs' || key === 'vehicles' || key === 'trails' || key === 'purge') {
+	if (
+		key === 'combat' ||
+		key === 'pvp' ||
+		key === 'discs' ||
+		key === 'vehicles' ||
+		key === 'trails' ||
+		key === 'purge' ||
+		key === 'purgeEndless' ||
+		key === 'purgeHardcore'
+	) {
 		const b = parseBoolFlag(lowVal);
 		if (b === null) return { ok: false, error: `Rule '${key}' expects on | off` };
 		return { ok: true, key, value: b };
+	}
+
+	if (key === 'purgeVariant') {
+		if (lowVal !== 'glitch' && lowVal !== 'escape') {
+			return { ok: false, error: `Rule 'purgeVariant' expects glitch | escape` };
+		}
+		return { ok: true, key, value: lowVal };
+	}
+
+	if (key === 'purgeCollapseStyle') {
+		if (lowVal !== 'ring' && lowVal !== 'sectors' && lowVal !== 'both') {
+			return { ok: false, error: `Rule 'purgeCollapseStyle' expects ring | sectors | both` };
+		}
+		return { ok: true, key, value: lowVal };
 	}
 
 	if (key === 'gravity') {
@@ -184,6 +263,9 @@ export function parseRuleValue(
 	if (!Number.isFinite(num)) {
 		return { ok: false, error: `Rule '${key}' expects a number.` };
 	}
+	if (key === 'trailLifeSec') {
+		return { ok: true, key, value: Math.max(0, Math.min(60, Math.round(num))) };
+	}
 	if (key === 'fog') {
 		return { ok: true, key, value: Math.max(0.004, Math.min(0.06, num)) };
 	}
@@ -196,8 +278,8 @@ export function parseRuleValue(
 export function formatWorldRules(rules: WorldRuleConfig): string {
 	return [
 		`combat=${rules.combat ? 'ON' : 'OFF'} · pvp=${rules.pvp ? 'ON' : 'OFF'} · discs=${rules.discs ? 'ON' : 'OFF'} · vehicles=${rules.vehicles ? 'ON' : 'OFF'}`,
-		`trails=${rules.trails ? 'ON' : 'OFF'} · purge=${rules.purge ? 'ON' : 'OFF'} · gravity=${rules.gravity}`,
-		`fog=${rules.fog} · energyDrain=${rules.energyDrain} · botDifficulty=${rules.botDifficulty} · respawn=${rules.desyncRespawnSec}s`
+		`trails=${rules.trails ? 'ON' : 'OFF'} (${rules.trailLifeSec === 0 ? '∞' : `${rules.trailLifeSec}s`}) · purge=${rules.purge ? 'ON' : 'OFF'} (${rules.purgeVariant}/${rules.purgeCollapseStyle}) · gravity=${rules.gravity}`,
+		`endless=${rules.purgeEndless ? 'ON' : 'OFF'} · hardcore=${rules.purgeHardcore ? 'ON' : 'OFF'} · fog=${rules.fog} · energyDrain=${rules.energyDrain} · difficulty=${rules.botDifficulty}`
 	].join('\n');
 }
 
@@ -207,8 +289,13 @@ export function getRuleTags(rules: WorldRuleConfig): string[] {
 		tags.push('COMBAT');
 		tags.push(rules.pvp ? 'PVP' : 'CO-OP');
 	}
-	if (rules.trails) tags.push('TRAILS');
-	if (rules.purge) tags.push('PURGE');
+	if (rules.trails) tags.push(rules.trailLifeSec === 0 ? 'TRAILS ∞' : 'TRAILS');
+	if (rules.purge) {
+		tags.push('PURGE');
+		tags.push(rules.purgeVariant === 'escape' ? 'ESCAPE' : 'GLITCH');
+		if (rules.purgeEndless) tags.push('ENDLESS');
+		if (rules.purgeHardcore) tags.push('HARDCORE');
+	}
 	if (rules.gravity !== 'normal') tags.push(`GRAV:${rules.gravity.toUpperCase()}`);
 	return tags;
 }

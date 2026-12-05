@@ -1,3 +1,4 @@
+import type { MapBlockBehavior } from '../types.ts';
 import type { BotSpawnSpec } from './ActorSkillKit.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
@@ -17,6 +18,10 @@ export interface MapObjectDef {
 	sz: number;
 	ry?: number;
 	c?: string;
+	behavior?: MapBlockBehavior;
+	moveAxis?: 'x' | 'y' | 'z';
+	moveAmp?: number;
+	moveSpeed?: number;
 }
 
 export interface MapVehicleDef {
@@ -86,6 +91,8 @@ export interface WorldMapSchema {
 
 const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
 const VALID_MODES = new Set(['sandbox', 'disc', 'moto', 'purge']);
+const VALID_BEHAVIORS = new Set<MapBlockBehavior>(['static', 'crumble', 'moving', 'falling']);
+const VALID_AXES = new Set(['x', 'y', 'z']);
 
 function isFiniteNum(v: unknown): v is number {
 	return typeof v === 'number' && Number.isFinite(v);
@@ -156,6 +163,17 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 		) {
 			return { ok: false, error: `Invalid coordinates/dimensions at index ${i}` };
 		}
+		const behavior =
+			typeof item.behavior === 'string' && VALID_BEHAVIORS.has(item.behavior as MapBlockBehavior)
+				? (item.behavior as MapBlockBehavior)
+				: undefined;
+		const moveAxis =
+			typeof item.moveAxis === 'string' && VALID_AXES.has(item.moveAxis)
+				? (item.moveAxis as 'x' | 'y' | 'z')
+				: undefined;
+		const moveAmp = isFiniteNum(item.moveAmp) ? Math.max(1, Math.min(18, item.moveAmp)) : undefined;
+		const moveSpeed = isFiniteNum(item.moveSpeed) ? Math.max(0.4, Math.min(6, item.moveSpeed)) : undefined;
+
 		sanitizedObjects.push({
 			id: typeof item.id === 'string' ? item.id.slice(0, 32) : undefined,
 			t: item.t as MapObjectKind,
@@ -166,7 +184,11 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			sy: item.sy,
 			sz: item.sz,
 			ry: isFiniteNum(item.ry) ? item.ry : 0,
-			c: typeof item.c === 'string' ? item.c : undefined
+			c: typeof item.c === 'string' ? item.c : undefined,
+			...(behavior && behavior !== 'static' ? { behavior } : {}),
+			...(moveAxis ? { moveAxis } : {}),
+			...(moveAmp !== undefined ? { moveAmp } : {}),
+			...(moveSpeed !== undefined ? { moveSpeed } : {})
 		});
 	}
 

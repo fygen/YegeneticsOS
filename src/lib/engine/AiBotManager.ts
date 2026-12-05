@@ -1,5 +1,6 @@
 import type { BotFaction, RemotePeerState, SkillKitId, SwingStyle, ViewMode } from '../types.ts';
 import { FACTION_COLORS, SKILL_KITS, type BotSpawnSpec } from './ActorSkillKit.ts';
+import { evaluateTrailInteraction, senseTrailObstacleDist, type TrailSegment } from './NeonTrailMath.ts';
 import { computeObstacleSurfaceY, doesVerticalRangeOverlap, type BoxObstacle } from './SlopeMath.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
@@ -31,6 +32,9 @@ export interface BotAgent {
 	score: number;
 	deaths: number;
 	hasDisc: boolean;
+	vehicle: 'none' | 'cycle';
+	roll: number;
+	speed: number;
 }
 
 export interface BotActorTarget {
@@ -58,6 +62,22 @@ export interface BotUpdateContext {
 	humanPeers: BotActorTarget[];
 	obstacles?: BoxObstacle[];
 	interactables?: BotInteractableNode[];
+	trailSegments?: readonly TrailSegment[];
+	onEmitTrailSegment?: (seg: {
+		ownerId: string;
+		ownerName: string;
+		color: string;
+		ax: number;
+		ay: number;
+		az: number;
+		bx: number;
+		by: number;
+		bz: number;
+		roll: number;
+		height: number;
+		maxAge: number;
+	}) => void;
+	onBotTrailCrash?: (bot: BotAgent, killerId: string) => void;
 	onThrowDisc: (
 		bot: BotAgent,
 		targetX: number,
@@ -89,6 +109,7 @@ export class AiBotManager {
 	private bots: BotAgent[] = [];
 	private idSeq = 1;
 	private cachedPeers: RemotePeerState[] = [];
+	private trailAnchors = new Map<string, { x: number; y: number; z: number }>();
 
 	spawnBot(spec: BotSpawnSpec = {}): BotAgent {
 		if (this.bots.length >= MAX_BOTS) {
@@ -128,7 +149,10 @@ export class AiBotManager {
 			interactCooldown: 0,
 			score: 0,
 			deaths: 0,
-			hasDisc: true
+			hasDisc: true,
+			vehicle: 'none',
+			roll: 0,
+			speed: 0
 		};
 		this.bots.push(agent);
 		return agent;
@@ -204,6 +228,9 @@ export class AiBotManager {
 			if (bot.interactCooldown > 0) bot.interactCooldown = Math.max(0, bot.interactCooldown - clampedDt);
 
 			if (bot.desyncTimer > 0) {
+				this.trailAnchors.delete(bot.id);
+				bot.roll = 0;
+				bot.speed = 0;
 				bot.desyncTimer = Math.max(0, bot.desyncTimer - clampedDt);
 				if (bot.desyncTimer <= 0) {
 					bot.x = clampVal(bot.spawnX, ctx.bounds.minX + 1.5, ctx.bounds.maxX - 1.5);
@@ -216,17 +243,26 @@ export class AiBotManager {
 
 			bot.strafeAngle += clampedDt * (diff === 'pro' ? 1.7 : 1.15);
 
-			if (bot.faction === 'companion') {
-				this.updateCompanion(bot, kitProfile.speedMul, baseMoveSpeed, clampedDt, ctx, baseInterval);
-			} else if (bot.faction === 'enemy') {
-				this.updateEnemy(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
-			} else if (bot.faction === 'friendly') {
-				this.updateFriendly(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
+			const isMotoMode = ctx.rules.trails && ctx.rules.vehicles && bot.faction !== 'neutral';
+			if (isMotoMode) {
+				bot.vehicle = 'cycle';
+				this.updateMotoBot(bot, kitProfile.speedMul, baseSpeedMulFromDiff(diff), clampedDt, ctx);
 			} else {
-				// neutral patrol
-				bot.x = clampVal(bot.x + Math.cos(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minX + 1.2, ctx.bounds.maxX - 1.2);
-				bot.z = clampVal(bot.z + Math.sin(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minZ + 1.2, ctx.bounds.maxZ - 1.2);
-				bot.yaw = bot.strafeAngle + Math.PI * 0.5;
+				bot.vehicle = 'none';
+				bot.roll = 0;
+				this.trailAnchors.delete(bot.id);
+				if (bot.faction === 'companion') {
+					this.updateCompanion(bot, kitProfile.speedMul, baseMoveSpeed, clampedDt, ctx, baseInterval);
+				} else if (bot.faction === 'enemy') {
+					this.updateEnemy(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
+				} else if (bot.faction === 'friendly') {
+					this.updateFriendly(bot, kitProfile.speedMul, kitProfile.throwCooldownMul, kitProfile.launchSpeedMul, baseMoveSpeed, baseInterval, clampedDt, ctx);
+				} else {
+					// neutral patrol
+					bot.x = clampVal(bot.x + Math.cos(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minX + 1.2, ctx.bounds.maxX - 1.2);
+					bot.z = clampVal(bot.z + Math.sin(bot.strafeAngle) * 2.2 * clampedDt, ctx.bounds.minZ + 1.2, ctx.bounds.maxZ - 1.2);
+					bot.yaw = bot.strafeAngle + Math.PI * 0.5;
+				}
 			}
 
 			if (ctx.obstacles) {
@@ -249,6 +285,132 @@ export class AiBotManager {
 			}
 			bot.x = clampVal(bot.x, ctx.bounds.minX + 1.0, ctx.bounds.maxX - 1.0);
 			bot.z = clampVal(bot.z, ctx.bounds.minZ + 1.0, ctx.bounds.maxZ - 1.0);
+		}
+	}
+
+	private updateMotoBot(
+		bot: BotAgent,
+		speedMul: number,
+		bikeSpeed: number,
+		dt: number,
+		ctx: BotUpdateContext
+	) {
+		const target = ctx.localPlayer;
+		const speed = bikeSpeed * speedMul;
+		bot.speed = speed;
+
+		// Aim slightly ahead of player to cut across their path
+		const desiredYaw = Math.atan2(-(target.x - bot.x), -(target.z - bot.z));
+		let angleDiff = desiredYaw - bot.yaw;
+		while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+		while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+		let turnCmd = clampVal(angleDiff * 1.4, -1, 1);
+
+		// Avoid arena walls
+		const margin = 7.5;
+		const fwdX = -Math.sin(bot.yaw);
+		const fwdZ = -Math.cos(bot.yaw);
+		const probeX = bot.x + fwdX * margin;
+		const probeZ = bot.z + fwdZ * margin;
+		if (
+			probeX <= ctx.bounds.minX + 2 ||
+			probeX >= ctx.bounds.maxX - 2 ||
+			probeZ <= ctx.bounds.minZ + 2 ||
+			probeZ >= ctx.bounds.maxZ - 2
+		) {
+			const cx = (ctx.bounds.minX + ctx.bounds.maxX) * 0.5;
+			const cz = (ctx.bounds.minZ + ctx.bounds.maxZ) * 0.5;
+			const toCenterYaw = Math.atan2(-(cx - bot.x), -(cz - bot.z));
+			let cDiff = toCenterYaw - bot.yaw;
+			while (cDiff > Math.PI) cDiff -= Math.PI * 2;
+			while (cDiff < -Math.PI) cDiff += Math.PI * 2;
+			turnCmd = cDiff >= 0 ? 1 : -1;
+		} else if (ctx.trailSegments && ctx.trailSegments.length > 0) {
+			// 3-ray trail feeler avoidance
+			const maxLook = 8.5;
+			const aheadD = senseTrailObstacleDist(bot.x, bot.y, bot.z, fwdX, fwdZ, maxLook, ctx.trailSegments, bot.id);
+			if (aheadD < maxLook - 0.5) {
+				const leftYaw = bot.yaw + 0.65;
+				const rightYaw = bot.yaw - 0.65;
+				const leftD = senseTrailObstacleDist(
+					bot.x,
+					bot.y,
+					bot.z,
+					-Math.sin(leftYaw),
+					-Math.cos(leftYaw),
+					maxLook,
+					ctx.trailSegments,
+					bot.id
+				);
+				const rightD = senseTrailObstacleDist(
+					bot.x,
+					bot.y,
+					bot.z,
+					-Math.sin(rightYaw),
+					-Math.cos(rightYaw),
+					maxLook,
+					ctx.trailSegments,
+					bot.id
+				);
+				turnCmd = leftD >= rightD ? 1 : -1;
+			}
+		}
+
+		const turnRate = 2.15;
+		bot.yaw += turnCmd * turnRate * dt;
+		const targetRoll = clampVal(-turnCmd * 0.32, -0.34, 0.34);
+		bot.roll += (targetRoll - bot.roll) * Math.min(1, dt * 8);
+
+		const stepX = -Math.sin(bot.yaw) * speed * dt;
+		const stepZ = -Math.cos(bot.yaw) * speed * dt;
+		bot.x += stepX;
+		bot.z += stepZ;
+
+		// Check trail interaction (ride banked slope or crash on broadside)
+		if (ctx.trailSegments && ctx.trailSegments.length > 0) {
+			const inter = evaluateTrailInteraction(
+				{ id: bot.id, x: bot.x, y: bot.y, z: bot.z, speed },
+				ctx.trailSegments
+			);
+			if (inter.kind === 'ride') {
+				bot.y = Math.max(bot.y, inter.surfaceY);
+			} else if (inter.kind === 'crash' && ctx.rules.combat && !bot.immortal) {
+				bot.deaths += 1;
+				bot.desyncTimer = ctx.rules.desyncRespawnSec;
+				this.trailAnchors.delete(bot.id);
+				ctx.onBotTrailCrash?.(bot, inter.killerId);
+				return;
+			}
+		}
+
+		// Emit AI neon trail segment
+		if (ctx.onEmitTrailSegment) {
+			const prev = this.trailAnchors.get(bot.id);
+			if (!prev) {
+				this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+			} else {
+				const dist = Math.hypot(bot.x - prev.x, bot.y - prev.y, bot.z - prev.z);
+				if (dist >= 1.5 && dist <= 12) {
+					ctx.onEmitTrailSegment({
+						ownerId: bot.id,
+						ownerName: bot.name,
+						color: bot.color,
+						ax: prev.x,
+						ay: prev.y + 0.04,
+						az: prev.z,
+						bx: bot.x,
+						by: bot.y + 0.04,
+						bz: bot.z,
+						roll: bot.roll,
+						height: 1.65,
+						maxAge: ctx.rules.trailLifeSec
+					});
+					this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+				} else if (dist > 12) {
+					this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+				}
+			}
 		}
 	}
 
@@ -499,6 +661,7 @@ export class AiBotManager {
 					hasDisc: b.hasDisc,
 					parryActive: b.parryTimer > 0,
 					desynced: b.desyncTimer > 0,
+					vehicle: b.vehicle,
 					score: b.score,
 					pingMs: 0,
 					lastSeen: now
@@ -515,10 +678,15 @@ export class AiBotManager {
 				entry.yaw = b.yaw;
 				entry.parryActive = b.parryTimer > 0;
 				entry.desynced = b.desyncTimer > 0;
+				entry.vehicle = b.vehicle;
 				entry.score = b.score;
 				entry.lastSeen = now;
 			}
 		}
 		return this.cachedPeers;
 	}
+}
+
+function baseSpeedMulFromDiff(diff: 'easy' | 'normal' | 'pro'): number {
+	return diff === 'pro' ? 19 : diff === 'normal' ? 15.5 : 12.5;
 }

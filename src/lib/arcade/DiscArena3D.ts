@@ -4,6 +4,7 @@ import { controlBindings } from '$lib/engine/ControlBindings';
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent } from '$lib/engine/AiBotManager';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
@@ -196,6 +197,8 @@ export class DiscArena3D implements SceneRuntime {
 	private unsubParry: () => void;
 	private unsubHit: () => void;
 	private unsubClash: () => void;
+	private unsubTrail: () => void;
+	private trailSystem: NeonTrailSystem;
 	private lastHudEmit = 0;
 
 	private readonly _fwd = new THREE.Vector3();
@@ -309,9 +312,15 @@ export class DiscArena3D implements SceneRuntime {
 		this.buildSparkPool();
 		this.bindEvents();
 
+		this.trailSystem = new NeonTrailSystem(this.scene);
 		this.unsubThrow = networkManager.onThrow((ev) => {
 			if (ev.scene === '3d') return;
 			this.spawnDiscFromEvent(ev);
+		});
+		this.unsubTrail = networkManager.onTrailSegment((pkt) => {
+			if (pkt.scene === 'arcade') {
+				this.trailSystem.addRemoteSegment(pkt);
+			}
 		});
 		this.unsubParry = networkManager.onParry((ev) => {
 			soundEngine.playParryDeflect();
@@ -547,6 +556,7 @@ export class DiscArena3D implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
 		this.emitHud(true);
 		return this.rules;
 	}
@@ -562,6 +572,7 @@ export class DiscArena3D implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
 		this.emitHud(true);
 		return this.rules;
 	}
@@ -689,6 +700,11 @@ export class DiscArena3D implements SceneRuntime {
 		soundEngine.unlock();
 		this.parryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
 		this.parryCooldown = 0.78;
+		if (appState.playerKit === 'blade' && !this.vehicles.isMounted()) {
+			this.controls.applyForwardDash(13.5);
+			this.emitSparks(this.camera.position, '#ff9e00', 8);
+		}
+		networkManager.broadcastParry(this.camera.position.x, this.camera.position.y, this.camera.position.z);
 		this.tryImmediateParryDeflect();
 		this.emitHud(true);
 		return true;
@@ -724,13 +740,15 @@ export class DiscArena3D implements SceneRuntime {
 		this.previewLine.visible = false;
 		if (this.hasActiveOwnedDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
 
-		const chargePct = Math.min(1, this.chargeTime / 0.55);
+		const kit = SKILL_KITS[appState.playerKit];
+		const chargePct = Math.min(1, (this.chargeTime / 0.55) / kit.throwCooldownMul);
 		this.camera.updateMatrixWorld();
 		this.camera.getWorldDirection(this._fwd);
 		this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
 		this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
 
 		const { vel, spin } = computeLaunchVectors(this._fwd, this._right, this._up, this.chargeStyle, chargePct);
+		vel.multiplyScalar(kit.launchSpeedMul);
 		const spawnPos = this.camera.position.clone().addScaledVector(this._fwd, 0.95).addScaledVector(this._right, 0.2);
 
 		this.discCounter += 1;
@@ -1659,6 +1677,19 @@ export class DiscArena3D implements SceneRuntime {
 						soundEngine.playRespawn();
 					}
 				} else if (this.vehicles.isMounted()) {
+					const mountedEntity = this.vehicles.getActiveCycle();
+					const localId = networkManager.getLocalId();
+					const preInter =
+						mountedEntity && mountedEntity.kind === 'cycle'
+							? this.trailSystem.evaluateActor({
+									id: localId,
+									x: mountedEntity.pos.x,
+									y: mountedEntity.pos.y,
+									z: mountedEntity.pos.z,
+									speed: Math.abs(mountedEntity.speed),
+									radius: 0.72
+								})
+							: { kind: 'none' as const };
 					const moveIn = this.controls.getMoveInput();
 					const jumpPressed = this.controls.consumeJumpPress();
 					const stepRes = this.vehicles.update(
@@ -1668,7 +1699,11 @@ export class DiscArena3D implements SceneRuntime {
 							turn: moveIn.turn,
 							boost: moveIn.boost,
 							jumpPressed,
-							climb: this.controls.getFlyVerticalInput()
+							climb: this.controls.getFlyVerticalInput(),
+							trailSurface:
+								preInter.kind === 'ride'
+									? { surfaceY: preInter.surfaceY, slopeTilt: preInter.slopeTilt }
+									: undefined
 						},
 						this.camera,
 						this.controlBoxes,
@@ -1689,13 +1724,60 @@ export class DiscArena3D implements SceneRuntime {
 					ridingBoosting = stepRes.boosting;
 					ridingSpeedKmh = stepRes.speedKmh;
 					if (this.charging) this.chargeTime += dt;
+
+					if (preInter.kind === 'crash' && this.rules.combat && this.hurtCooldown <= 0) {
+						if (preInter.killerId && preInter.killerId !== localId) {
+							networkManager.broadcastHit(preInter.killerId, preInter.killerName);
+						}
+						this.vehicles.dismount();
+						this.controls.setExternalDrive(false);
+						this.trailSystem.resetRiderAnchor(localId);
+						this.deaths += 1;
+						this.combo = 0;
+						this.lastKiller = preInter.killerName;
+						this.desyncTimer = this.rules.desyncRespawnSec;
+						this.hurtCooldown = this.rules.desyncRespawnSec + 0.4;
+						appState.recordDesync();
+						soundEngine.playDesyncShatter();
+						this.emitHud(true);
+					} else if (
+						mountedEntity &&
+						mountedEntity.kind === 'cycle' &&
+						this.rules.trails &&
+						this.desyncTimer <= 0 &&
+						stepRes.speedMs >= 4.0
+					) {
+						const hasJuice =
+							appState.hasInfiniteEnergy() ||
+							this.rules.energyDrain <= 0 ||
+							appState.consumeEnergy(dt * 6 * this.rules.energyDrain);
+						if (hasJuice) {
+							const seg = this.trailSystem.recordRiderPoint({
+								ownerId: localId,
+								ownerName: networkManager.getNickname(),
+								color: appState.netColor || '#00f0ff',
+								x: mountedEntity.pos.x,
+								y: mountedEntity.pos.y,
+								z: mountedEntity.pos.z,
+								roll: stepRes.roll,
+								maxAge: this.rules.trailLifeSec
+							});
+							if (seg) {
+								networkManager.broadcastTrailSegment({ ...seg, scene: 'arcade' });
+							}
+						}
+					} else {
+						this.trailSystem.resetRiderAnchor(localId);
+					}
 				} else {
+					this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
 					this.controls.update(dt);
 					appState.addEnergy(dt * 8);
 					if (this.charging) {
 						this.chargeTime += dt;
 					}
 				}
+				this.trailSystem.update(dt);
 				this.gliderRig.update(dt, this.controls.isGliding(), 0);
 
 				if (!ridingBoosting && this.vehicles.isMounted()) {
@@ -1763,6 +1845,23 @@ export class DiscArena3D implements SceneRuntime {
 						desynced: p.desynced
 					})),
 					obstacles: this.controlBoxes,
+					trailSegments: this.trailSystem.getSegments(),
+					onEmitTrailSegment: (seg) => {
+						const added = this.trailSystem.recordRiderPoint({
+							ownerId: seg.ownerId,
+							ownerName: seg.ownerName,
+							color: seg.color,
+							x: seg.bx,
+							y: seg.by,
+							z: seg.bz,
+							roll: seg.roll,
+							maxAge: seg.maxAge,
+							minStep: 1.35
+						});
+						if (added) {
+							networkManager.broadcastTrailSegment({ ...added, scene: 'arcade' });
+						}
+					},
 					onThrowDisc: (bot, tx, ty, tz, style, speedMul) => this.throwArenaBotDisc(bot, tx, ty, tz, style, speedMul)
 				});
 
@@ -1799,10 +1898,12 @@ export class DiscArena3D implements SceneRuntime {
 		appState.gliding = false;
 		cancelAnimationFrame(this.rafId);
 		this.gliderRig.dispose();
+		this.trailSystem.dispose();
 		this.unsubThrow();
 		this.unsubParry();
 		this.unsubHit();
 		this.unsubClash();
+		this.unsubTrail();
 
 		this.container.removeEventListener('mousedown', this.onMouseDown);
 		this.container.removeEventListener('contextmenu', this.onContextMenu);

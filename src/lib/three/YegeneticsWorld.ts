@@ -13,6 +13,7 @@ import { AiBotManager, type BotAgent, type BotInteractableNode } from '$lib/engi
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { mapSlotStore } from '$lib/engine/MapSlotStore';
+import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
@@ -194,11 +195,13 @@ export class YegeneticsWorld implements SceneRuntime {
 	private lastRmbX = 0;
 	private lastRmbY = 0;
 	private unsubLobbyThrow: () => void;
+	private unsubLobbyTrail: () => void;
 
 	// Neon Motor (PulseCycle) + Corridor Energy Nodes + DynamicSpawner + Rules & AI Bots
 	private rules: WorldRuleConfig = createWorldRules('lobby');
 	private botManager = new AiBotManager();
 	private vehicles: PulseCycleManager;
+	private trailSystem: NeonTrailSystem;
 	private spawner: DynamicSpawner;
 	private energyNodes: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; pos: THREE.Vector3; cooldown: number }> = [];
 	private cachedInteractables: BotInteractableNode[] = [];
@@ -386,9 +389,15 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.lobbySparks.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.3 });
 		}
 
+		this.trailSystem = new NeonTrailSystem(this.scene);
 		this.unsubLobbyThrow = networkManager.onThrow((ev) => {
 			if (ev.scene === '3d') {
 				this.spawnLobbyDisc(ev);
+			}
+		});
+		this.unsubLobbyTrail = networkManager.onTrailSegment((pkt) => {
+			if (pkt.scene === '3d') {
+				this.trailSystem.addRemoteSegment(pkt);
 			}
 		});
 
@@ -919,7 +928,24 @@ export class YegeneticsWorld implements SceneRuntime {
 		for (let i = 0; i < this.customPortalPositions.length; i++) {
 			const slotMap = slots[i];
 			const filled = Boolean(slotMap);
-			const accentHex = filled ? 0x00ff9d : 0x00a8cc;
+			const accentHex = !slotMap
+				? 0x00a8cc
+				: slotMap.mode === 'moto'
+					? 0xff9e00
+					: slotMap.mode === 'purge'
+						? 0xff3366
+						: slotMap.mode === 'disc'
+							? 0xb44cff
+							: 0x00ff9d;
+			const accentCss = !slotMap
+				? '#00a8cc'
+				: slotMap.mode === 'moto'
+					? '#ff9e00'
+					: slotMap.mode === 'purge'
+						? '#ff3366'
+						: slotMap.mode === 'disc'
+							? '#b44cff'
+							: '#00ff9d';
 			const pos = this.customPortalPositions[i];
 
 			const gate = new THREE.Group();
@@ -928,9 +954,9 @@ export class YegeneticsWorld implements SceneRuntime {
 
 			const pillarMat = new THREE.MeshBasicMaterial({ color: accentHex });
 			const portalMat = new THREE.MeshBasicMaterial({
-				color: filled ? 0x00f0ff : 0x005870,
+				color: accentHex,
 				transparent: true,
-				opacity: filled ? 0.3 : 0.12,
+				opacity: filled ? 0.32 : 0.12,
 				side: THREE.DoubleSide
 			});
 
@@ -963,7 +989,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			const c2d = canvas.getContext('2d')!;
 			c2d.fillStyle = filled ? '#04171d' : '#050c14';
 			c2d.fillRect(4, 6, 504, 136);
-			c2d.strokeStyle = filled ? '#00ff9d' : '#00a8cc';
+			c2d.strokeStyle = accentCss;
 			c2d.lineWidth = 4;
 			c2d.strokeRect(4, 6, 504, 136);
 			c2d.fillStyle = filled ? '#b5ffe1' : '#85c6dd';
@@ -1235,6 +1261,19 @@ export class YegeneticsWorld implements SceneRuntime {
 					done?.();
 				}
 			} else if (this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
+				const mountedEntity = this.vehicles.getActiveCycle();
+				const localId = networkManager.getLocalId();
+				const preInter =
+					mountedEntity && mountedEntity.kind === 'cycle'
+						? this.trailSystem.evaluateActor({
+								id: localId,
+								x: mountedEntity.pos.x,
+								y: mountedEntity.pos.y,
+								z: mountedEntity.pos.z,
+								speed: Math.abs(mountedEntity.speed),
+								radius: 0.72
+							})
+						: { kind: 'none' as const };
 				const moveIn = this.controls.getMoveInput();
 				const jumpPressed = this.controls.consumeJumpPress();
 				const stepRes = this.vehicles.update(
@@ -1244,7 +1283,11 @@ export class YegeneticsWorld implements SceneRuntime {
 						turn: moveIn.turn,
 						boost: moveIn.boost,
 						jumpPressed,
-						climb: this.controls.getFlyVerticalInput()
+						climb: this.controls.getFlyVerticalInput(),
+						trailSurface:
+							preInter.kind === 'ride'
+								? { surfaceY: preInter.surfaceY, slopeTilt: preInter.slopeTilt }
+								: undefined
 					},
 					this.camera,
 					this.lobbyObstacles,
@@ -1264,10 +1307,59 @@ export class YegeneticsWorld implements SceneRuntime {
 				);
 				ridingBoosting = stepRes.boosting;
 				ridingSpeedKmh = stepRes.speedKmh;
+
+				if (preInter.kind === 'crash' && this.rules.combat && this.lobbyHurtCooldown <= 0) {
+					if (preInter.killerId && preInter.killerId !== localId) {
+						networkManager.broadcastHit(preInter.killerId, preInter.killerName);
+					}
+					this.vehicles.dismount();
+					this.controls.setExternalDrive(false);
+					this.trailSystem.resetRiderAnchor(localId);
+					this.lobbyDeaths += 1;
+					this.lobbyCombo = 0;
+					this.lobbyLastKiller = preInter.killerName;
+					this.lobbyDesyncTimer = this.rules.desyncRespawnSec;
+					this.lobbyHurtCooldown = this.rules.desyncRespawnSec + 0.4;
+					appState.recordDesync();
+					soundEngine.playDesyncShatter();
+					this.emitGlobalCombatHud(true);
+				} else if (
+					mountedEntity &&
+					mountedEntity.kind === 'cycle' &&
+					this.rules.trails &&
+					this.lobbyDesyncTimer <= 0 &&
+					stepRes.speedMs >= 4.0
+				) {
+					const hasJuice =
+						appState.hasInfiniteEnergy() ||
+						this.rules.energyDrain <= 0 ||
+						appState.consumeEnergy(dt * 6 * this.rules.energyDrain);
+					if (hasJuice) {
+						const seg = this.trailSystem.recordRiderPoint({
+							ownerId: localId,
+							ownerName: networkManager.getNickname(),
+							color: appState.netColor || '#00f0ff',
+							x: mountedEntity.pos.x,
+							y: mountedEntity.pos.y,
+							z: mountedEntity.pos.z,
+							roll: stepRes.roll,
+							maxAge: this.rules.trailLifeSec
+						});
+						if (seg) {
+							networkManager.broadcastTrailSegment({ ...seg, scene: '3d' });
+						}
+					}
+				} else {
+					this.trailSystem.resetRiderAnchor(localId);
+				}
 			} else {
+				this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
 				this.controls.update(dt);
 			}
 			this.gliderRig.update(dt, this.controls.isGliding(), 0);
+			if (!simPaused) {
+				this.trailSystem.update(dt);
+			}
 
 			if (!simPaused && !ridingBoosting) {
 				const regenMul = SKILL_KITS[appState.playerKit].energyRegenMul;
@@ -1338,6 +1430,23 @@ export class YegeneticsWorld implements SceneRuntime {
 					})),
 					obstacles: this.lobbyObstacles,
 					interactables: this.cachedInteractables,
+					trailSegments: this.trailSystem.getSegments(),
+					onEmitTrailSegment: (seg) => {
+						const added = this.trailSystem.recordRiderPoint({
+							ownerId: seg.ownerId,
+							ownerName: seg.ownerName,
+							color: seg.color,
+							x: seg.bx,
+							y: seg.by,
+							z: seg.bz,
+							roll: seg.roll,
+							maxAge: seg.maxAge,
+							minStep: 1.35
+						});
+						if (added) {
+							networkManager.broadcastTrailSegment({ ...added, scene: '3d' });
+						}
+					},
 					onThrowDisc: (bot, tx, ty, tz, style, speedMul) => this.throwLobbyBotDisc(bot, tx, ty, tz, style, speedMul),
 					onCompanionInteract: (bot, interactableId) => this.handleCompanionInteract(bot, interactableId)
 				});
@@ -1524,13 +1633,15 @@ export class YegeneticsWorld implements SceneRuntime {
 			return;
 		}
 
-		const chargePct = Math.min(1, this.lobbyChargeTime / 0.55);
+		const kit = SKILL_KITS[appState.playerKit];
+		const chargePct = Math.min(1, (this.lobbyChargeTime / 0.55) / kit.throwCooldownMul);
 		this.camera.updateMatrixWorld();
 		this.camera.getWorldDirection(this._fwd);
 		this._right.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
 		this._up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
 
 		const { vel, spin } = computeLaunchVectors(this._fwd, this._right, this._up, this.lobbyChargeStyle, chargePct);
+		vel.multiplyScalar(kit.launchSpeedMul);
 		const spawnPos = this.camera.position.clone().addScaledVector(this._fwd, 0.95).addScaledVector(this._right, 0.18);
 
 		this.lobbyDiscCounter += 1;
@@ -2003,6 +2114,7 @@ export class YegeneticsWorld implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
 		this.emitGlobalCombatHud(true);
 		return this.rules;
 	}
@@ -2017,6 +2129,7 @@ export class YegeneticsWorld implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		if (!this.rules.trails) this.trailSystem.clear();
 		this.emitGlobalCombatHud(true);
 		return this.rules;
 	}
@@ -2230,7 +2343,8 @@ export class YegeneticsWorld implements SceneRuntime {
 			node.mesh.rotation.y += dt * 2.4;
 			node.mesh.position.y = 1.2 + Math.sin(performance.now() * 0.003 + i) * 0.18;
 			const dist = Math.hypot(p.x - node.pos.x, p.z - node.pos.z);
-			if (dist < 2.15 && Math.abs(p.y - node.pos.y) < 2.2) {
+			const pickDist = SKILL_KITS[appState.playerKit].autoInteract ? 4.6 : 2.15;
+			if (dist < pickDist && Math.abs(p.y - node.pos.y) < 2.6) {
 				node.cooldown = 14;
 				node.mesh.visible = false;
 				appState.addEnergy(35);
@@ -2262,6 +2376,21 @@ export class YegeneticsWorld implements SceneRuntime {
 		});
 	}
 
+	triggerLobbyParry() {
+		if (!this.rules.combat) return;
+		if (this.lobbyParryCooldown <= 0 && this.lobbyParryTimer <= 0) {
+			const kit = SKILL_KITS[appState.playerKit];
+			this.lobbyParryTimer = 0.36 * kit.parryRadiusMul;
+			this.lobbyParryCooldown = 0.78;
+			soundEngine.playParryDeflect();
+			if (appState.playerKit === 'blade' && !this.vehicles.isMounted()) {
+				this.controls.applyForwardDash(13.5);
+				this.emitLobbySparks(this.camera.position, '#ff9e00', 8);
+			}
+			networkManager.broadcastParry(this.camera.position.x, this.camera.position.y, this.camera.position.z);
+		}
+	}
+
 	private onLobbyExtraKey = (e: KeyboardEvent) => {
 		if (appState.isInputBlocked() || this.callbacks.isModalOpen()) return;
 		const activeTag = document.activeElement?.tagName;
@@ -2270,12 +2399,8 @@ export class YegeneticsWorld implements SceneRuntime {
 			e.preventDefault();
 			this.toggleVehicleCamera();
 		} else if (controlBindings.matchesAction('parry', e) && this.rules.combat) {
-			if (this.lobbyParryCooldown <= 0 && this.lobbyParryTimer <= 0) {
-				e.preventDefault();
-				this.lobbyParryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;
-				this.lobbyParryCooldown = 0.78;
-				soundEngine.playParryDeflect();
-			}
+			e.preventDefault();
+			this.triggerLobbyParry();
 		}
 	};
 
@@ -2287,7 +2412,9 @@ export class YegeneticsWorld implements SceneRuntime {
 		cancelAnimationFrame(this.rafId);
 		if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);
 		this.unsubLobbyThrow();
+		this.unsubLobbyTrail();
 		this.gliderRig.dispose();
+		this.trailSystem.dispose();
 		this.container.removeEventListener('mousedown', this.onLobbyMouseDown);
 		this.container.removeEventListener('contextmenu', this.onLobbyContextMenu);
 		window.removeEventListener('mousemove', this.onLobbyMouseMove);

@@ -232,6 +232,8 @@
     "energy": "Enerji",
     "eliminations": "Elenen",
     "nodes": "Enerji Düğümü",
+    "bestPurgeSec": "Kıyamet Rekoru",
+    "motoWins": "Moto Zaferi",
     "activeKit": "Aktif Yetenek Kiti",
     "download": ".ygsave İndir",
     "upload": "Dosya Yükle",
@@ -263,6 +265,9 @@
     "createInBuilder": "Oluşturucuda Yap",
     "tplStunt": "Motor Rampa Parkı",
     "tplArena": "Siber Disk Arenası",
+    "tplMoto": "MotoArena İz Arenası",
+    "tplPurgeGlitch": "Glitch Kıyamet",
+    "tplPurgeRun": "Kıyamet Kaçışı (3 Perde)",
     "assigned": "Şablon atandı",
     "cleared": "Slot temizlendi",
     "imported": "JSON harita yüklendi",
@@ -341,6 +346,14 @@
     "coopBuild": "Ortak İnşa",
     "launchMode": "Modla Başlat",
     "toolsDrawer": "Araçlar",
+    "trailLifeLabel": "İz Ömrü",
+    "purgeSettings": "Kıyamet Ayarı",
+    "behaviors": {
+      "static": "Sabit",
+      "crumble": "Kırılan",
+      "moving": "Kayan",
+      "falling": "Düşen"
+    },
     "factions": {
       "enemy": "Düşman",
       "friendly": "Dost",

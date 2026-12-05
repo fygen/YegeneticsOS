@@ -42,7 +42,7 @@
 	} from '$lib/engine/MapSlotStore';
 	import { createWorldRules } from '$lib/engine/WorldRules';
 	import { networkManager } from '$lib/net/NetworkManager';
-	import type { BotFaction, SkillKitId, WorldPresetId } from '$lib/types';
+	import type { BotFaction, MapBlockBehavior, SkillKitId, WorldPresetId } from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
 	interface Props {
@@ -105,7 +105,9 @@
 		bestRaceSec: null,
 		isHost: appState.activeCustomIsHost,
 		allowGuestBuild: appState.customCoopBuild,
-		gliding: false
+		gliding: false,
+		blockBehavior: 'static',
+		blockMoveAxis: 'x'
 	});
 
 	onMount(() => {
@@ -275,6 +277,7 @@
 	const structuralTools = new Set(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
 	const factionChoices: BotFaction[] = ['enemy', 'friendly', 'companion', 'neutral'];
 	const kitChoices: SkillKitId[] = ['disc', 'blade', 'pulse', 'hacker'];
+	const behaviorChoices: MapBlockBehavior[] = ['static', 'crumble', 'moving', 'falling'];
 </script>
 
 <div class="custom-root">
@@ -329,6 +332,7 @@
 							<button type="button" class="sp-chip" onclick={() => launchPreset('arena')}>ARENA</button>
 							<button type="button" class="sp-chip" onclick={() => launchPreset('coop')}>CO-OP</button>
 							<button type="button" class="sp-chip" onclick={() => launchPreset('moto')}>MOTO</button>
+							<button type="button" class="sp-chip" onclick={() => launchPreset('purge')}>PURGE</button>
 						</div>
 					{/if}
 				</div>
@@ -509,10 +513,102 @@
 					<button
 						type="button"
 						class="sp-chip"
+						class:active={hud.rules.trails}
+						onclick={() => world?.applyRules({ trails: !hud.rules.trails })}
+					>
+						TRAILS
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
 						class:active={hud.rules.purge}
 						onclick={() => world?.applyRules({ purge: !hud.rules.purge })}
 					>
 						PURGE
+					</button>
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.trailLifeLabel', appState.lang)}:</span>
+				<div class="sp-btns">
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.trailLifeSec > 0}
+						onclick={() => world?.applyRules({ trailLifeSec: 8 })}
+					>
+						8s
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.trailLifeSec === 0}
+						onclick={() => world?.applyRules({ trailLifeSec: 0 })}
+					>
+						∞
+					</button>
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.purgeSettings', appState.lang)}:</span>
+				<div class="sp-btns">
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeVariant === 'glitch'}
+						onclick={() => world?.applyRules({ purge: true, purgeVariant: 'glitch' })}
+					>
+						GLITCH
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeVariant === 'escape'}
+						onclick={() => world?.applyRules({ purge: true, purgeVariant: 'escape' })}
+					>
+						ESCAPE
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeCollapseStyle === 'ring'}
+						onclick={() => world?.applyRules({ purgeCollapseStyle: 'ring' })}
+					>
+						RING
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeCollapseStyle === 'sectors'}
+						onclick={() => world?.applyRules({ purgeCollapseStyle: 'sectors' })}
+					>
+						SECTORS
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeCollapseStyle === 'both'}
+						onclick={() => world?.applyRules({ purgeCollapseStyle: 'both' })}
+					>
+						BOTH
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeEndless}
+						onclick={() => world?.applyRules({ purgeEndless: !hud.rules.purgeEndless })}
+					>
+						ENDLESS
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeHardcore}
+						onclick={() => world?.applyRules({ purgeHardcore: !hud.rules.purgeHardcore })}
+					>
+						HARDCORE
 					</button>
 				</div>
 			</div>
@@ -589,6 +685,30 @@
 					<span class="dim-label">D:{hud.brushSize.sz}</span>
 					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sz', -1)}>-</button>
 					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sz', 1)}>+</button>
+				</div>
+				<div class="insp-group">
+					{#each behaviorChoices as beh}
+						<button
+							type="button"
+							class="mini-btn"
+							class:lit={hud.blockBehavior === beh}
+							onclick={() => world?.setBlockBehavior(beh)}
+						>
+							{t(`builder.behaviors.${beh}`, appState.lang)}
+						</button>
+					{/each}
+					{#if hud.blockBehavior === 'moving'}
+						{#each ['x', 'y', 'z'] as const as ax}
+							<button
+								type="button"
+								class="mini-btn"
+								class:lit={hud.blockMoveAxis === ax}
+								onclick={() => world?.setBlockMoveAxis(ax)}
+							>
+								{ax.toUpperCase()}
+							</button>
+						{/each}
+					{/if}
 				</div>
 			{:else if hud.tool === 'bot'}
 				<div class="insp-group">
