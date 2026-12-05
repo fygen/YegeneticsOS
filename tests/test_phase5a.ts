@@ -3,6 +3,12 @@ import test from 'node:test';
 import { getSkillKit, isValidFaction, isValidSkillKit, SKILL_KITS } from '../src/lib/engine/ActorSkillKit.ts';
 import { AiBotManager } from '../src/lib/engine/AiBotManager.ts';
 import { CommandBus, type CommandHost } from '../src/lib/engine/CommandBus.ts';
+import {
+	createDefaultSaveProfile,
+	decodeSignedSave,
+	encodeSignedSave,
+	sanitizeSaveProfile
+} from '../src/lib/engine/SaveProfileCodec.ts';
 import type { SceneRuntime } from '../src/lib/engine/SceneRuntime.ts';
 import { SpatialGrid } from '../src/lib/engine/SpatialGrid.ts';
 import { MAX_MAP_OBJECTS, validateWorldMap } from '../src/lib/engine/WorldMapSchema.ts';
@@ -476,4 +482,67 @@ test('AiBotManager supports named enemy/friendly/companion bots, immortal guard,
 	const updated = mgr.updateBot('Ares', { faction: 'friendly', immortal: true });
 	assert.equal(updated?.faction, 'friendly');
 	assert.equal(mgr.handleDiscHit(ares, 'u1', 'Yusuf', arenaRules), 'immortal');
+});
+
+test('SaveProfileCodec encrypts saves without plaintext leakage and restores exact state', () => {
+	const prof = createDefaultSaveProfile();
+	prof.nickname = 'YusufHero';
+	prof.credits = 777;
+	prof.kit = 'hacker';
+	prof.unlockedIds = ['proj-1', 'proj-2'];
+	prof.stats = { eliminations: 9, desyncs: 2, nodesCollected: 14 };
+
+	const token = encodeSignedSave(prof);
+	assert.equal(token.startsWith('YGS1.'), true);
+	assert.equal(token.includes('YusufHero'), false);
+	assert.equal(token.includes('777'), false);
+	assert.equal(token.includes('credits'), false);
+
+	const decoded = decodeSignedSave(token);
+	assert.equal(decoded.ok, true);
+	if (decoded.ok) {
+		assert.equal(decoded.profile.nickname, 'YusufHero');
+		assert.equal(decoded.profile.credits, 777);
+		assert.equal(decoded.profile.kit, 'hacker');
+		assert.deepEqual(decoded.profile.unlockedIds, ['proj-1', 'proj-2']);
+		assert.equal(decoded.profile.stats.eliminations, 9);
+	}
+});
+
+test('SaveProfileCodec rejects modified payload, altered MAC, and raw JSON tampering', () => {
+	const prof = createDefaultSaveProfile();
+	prof.credits = 500;
+	const token = encodeSignedSave(prof);
+	const [ver, payload, mac] = token.split('.');
+
+	// Flip 1 character in payload
+	const flippedPayload = (payload[0] === 'A' ? 'B' : 'A') + payload.slice(1);
+	const badPayloadRes = decodeSignedSave(`${ver}.${flippedPayload}.${mac}`);
+	assert.equal(badPayloadRes.ok, false);
+	if (!badPayloadRes.ok) assert.equal(badPayloadRes.tampered, true);
+
+	// Flip 1 character in MAC
+	const flippedMac = (mac[0] === '0' ? '1' : '0') + mac.slice(1);
+	const badMacRes = decodeSignedSave(`${ver}.${payload}.${flippedMac}`);
+	assert.equal(badMacRes.ok, false);
+	if (!badMacRes.ok) assert.equal(badMacRes.tampered, true);
+
+	// Raw JSON rejected
+	const rawJsonRes = decodeSignedSave(JSON.stringify(prof));
+	assert.equal(rawJsonRes.ok, false);
+});
+
+test('SaveProfileCodec sanitizes out-of-range fields cleanly', () => {
+	const clean = sanitizeSaveProfile({
+		credits: 99999999,
+		hp: -50,
+		energy: 500,
+		kit: 'invalid-kit' as never,
+		theme: 'invalid-theme' as never
+	});
+	assert.equal(clean.credits, 99999);
+	assert.equal(clean.hp, 1);
+	assert.equal(clean.energy, 100);
+	assert.equal(clean.kit, 'disc');
+	assert.equal(clean.theme, 'cyan');
 });

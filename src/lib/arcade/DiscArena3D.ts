@@ -3,7 +3,7 @@ import { soundEngine } from '$lib/audio/SoundEngine';
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent } from '$lib/engine/AiBotManager';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
-import { createWorldRules, formatWorldRules, type WorldRuleConfig } from '$lib/engine/WorldRules';
+import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -1222,6 +1222,7 @@ export class DiscArena3D implements SceneRuntime {
 						if (d.ownerId === localId) {
 							this.score += 1;
 							this.combo += 1;
+							appState.recordElimination();
 						} else {
 							const atkBot = this.botManager.findBot(d.ownerId);
 							if (atkBot) atkBot.score += 1;
@@ -1275,6 +1276,7 @@ export class DiscArena3D implements SceneRuntime {
 					this.desyncTimer = this.rules.desyncRespawnSec;
 					this.hurtCooldown = this.rules.desyncRespawnSec + 0.4;
 					this.lastKiller = d.ownerName;
+					appState.recordDesync();
 					this.charging = false;
 					this.previewLine.visible = false;
 					if (botOwner) {
@@ -1510,24 +1512,44 @@ export class DiscArena3D implements SceneRuntime {
 			}
 		}
 
+		const desynced = this.desyncTimer > 0;
+		const desyncSec = Number(Math.max(0, this.desyncTimer).toFixed(1));
+		const parryCooldownPct = Math.min(1, Math.max(0, 1 - this.parryCooldown / 0.78));
+		const parryActive = this.parryTimer > 0;
+
 		this.options.onHudUpdate({
 			score: this.score,
 			deaths: this.deaths,
 			combo: this.combo,
 			discReady,
 			discReturning,
-			parryCooldownPct: Math.min(1, Math.max(0, 1 - this.parryCooldown / 0.78)),
-			parryActive: this.parryTimer > 0,
+			parryCooldownPct,
+			parryActive,
 			charging: this.charging,
 			chargeStyle: this.chargeStyle,
 			chargePct: Math.min(1, this.chargeTime / 0.55),
-			desynced: this.desyncTimer > 0,
-			desyncTimer: Number(Math.max(0, this.desyncTimer).toFixed(1)),
+			desynced,
+			desyncTimer: desyncSec,
 			lastKiller: this.lastKiller,
 			botActive,
 			peerScores,
 			incomingParryPrompt: this.computeIncomingParryPrompt(),
 			unlockedIds: this.unlockedIds
+		});
+
+		appState.updateCombatHud({
+			sceneId: this.sceneId,
+			combatActive: this.rules.combat,
+			desynced,
+			desyncTimer: desyncSec,
+			lastKiller: this.lastKiller,
+			parryActive,
+			parryCooldownPct,
+			score: this.score,
+			deaths: this.deaths,
+			combo: this.combo,
+			ruleTags: getRuleTags(this.rules),
+			botCount: bots.length
 		});
 	}
 
@@ -1650,6 +1672,7 @@ export class DiscArena3D implements SceneRuntime {
 					onEnergyPickup: (x, y, z) => {
 						appState.addEnergy(35);
 						appState.addCredits(15);
+						appState.recordNodeCollected();
 						soundEngine.playEnergyPickup();
 						this._sparkVec.set(x, y, z);
 						this.emitSparks(this._sparkVec, '#00ff9d', 10);
@@ -1729,6 +1752,7 @@ export class DiscArena3D implements SceneRuntime {
 
 	dispose() {
 		commandBus.unregisterActiveScene(this.sceneId);
+		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
 		cancelAnimationFrame(this.rafId);
 		this.unsubThrow();

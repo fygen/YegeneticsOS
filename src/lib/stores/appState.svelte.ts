@@ -2,6 +2,12 @@ import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { SKILL_KITS } from '$lib/engine/ActorSkillKit';
+import {
+	createDefaultSaveProfile,
+	decodeSignedSave,
+	encodeSignedSave,
+	type PlayerSaveProfile
+} from '$lib/engine/SaveProfileCodec';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
@@ -11,6 +17,7 @@ import type {
 	ArcadeGameId,
 	CvItem,
 	GeneratedContent,
+	GlobalCombatHudState,
 	GravityMode,
 	ItemCategory,
 	LangCode,
@@ -73,10 +80,23 @@ function detectDebugMode(): boolean {
 	return new URLSearchParams(window.location.search).get('debug') === '1';
 }
 
-function loadInitialCredits(): number {
-	if (typeof window === 'undefined') return 50;
-	const raw = Number(window.localStorage.getItem('yg_credits'));
-	return Number.isFinite(raw) && raw >= 0 ? Math.min(99999, Math.floor(raw)) : 50;
+const SAVE_STORAGE_KEY = 'yg_save_v1';
+
+function defaultCombatHud(): GlobalCombatHudState {
+	return {
+		sceneId: '',
+		combatActive: false,
+		desynced: false,
+		desyncTimer: 0,
+		lastKiller: '',
+		parryActive: false,
+		parryCooldownPct: 1,
+		score: 0,
+		deaths: 0,
+		combo: 0,
+		ruleTags: [],
+		botCount: 0
+	};
 }
 
 const initialWebGLProbe = probeWebGL();
@@ -138,13 +158,21 @@ class AppState {
 	netColor = $state<string>(networkManager.getColor());
 	autoWifiEnabled = $state<boolean>(networkManager.isAutoWifiEnabled());
 
-	// Vitals, Economy, Vehicle & Admin state
+	// Vitals, Economy, Vehicle, Save & Global Combat HUD state
 	vitals = $state<PlayerVitals>({
 		hp: 100,
 		maxHp: 100,
 		energy: 100,
 		maxEnergy: 100,
-		credits: loadInitialCredits()
+		credits: 50
+	});
+	combatHud = $state<GlobalCombatHudState>(defaultCombatHud());
+	saveModalOpen = $state<boolean>(false);
+	saveTamperDetected = $state<boolean>(false);
+	saveStats = $state<{ eliminations: number; desyncs: number; nodesCollected: number }>({
+		eliminations: 0,
+		desyncs: 0,
+		nodesCollected: 0
 	});
 	isAdmin = $state<boolean>(false);
 	godMode = $state<boolean>(false);
@@ -171,6 +199,7 @@ class AppState {
 	swUpdateAvailable = $state<boolean>(false);
 
 	private toastTimer: ReturnType<typeof setTimeout> | null = null;
+	private saveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private fpsRestoreCallback: (() => void) | null = null;
 	private deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
 	private swUpdateCallback: (() => void) | null = null;
@@ -184,6 +213,8 @@ class AppState {
 			this.isStandalone =
 				window.matchMedia('(display-mode: standalone)').matches ||
 				Boolean((window.navigator as unknown as { standalone?: boolean }).standalone);
+
+			this.loadSealedSaveFromStorage();
 
 			networkManager.subscribe((snap: NetworkSnapshot) => {
 				this.netMode = snap.mode;
@@ -242,6 +273,7 @@ class AppState {
 		this.lang = next;
 		if (typeof window !== 'undefined') {
 			window.localStorage.setItem('cvauto_lang', next);
+			this.scheduleSave();
 		}
 	}
 
@@ -270,6 +302,7 @@ class AppState {
 		if (typeof document !== 'undefined') {
 			document.documentElement.style.setProperty('--neon-cyan', THEME_HEX[preset]);
 		}
+		this.scheduleSave();
 	}
 
 	setGravity(mode: GravityMode) {
@@ -375,7 +408,31 @@ class AppState {
 	unlockArcadeItem(id: string) {
 		if (!this.arcadeUnlockedIds.includes(id)) {
 			this.arcadeUnlockedIds = [...this.arcadeUnlockedIds, id];
+			this.persistSaveNow();
 		}
+	}
+
+	updateCombatHud(next: GlobalCombatHudState) {
+		this.combatHud = next;
+	}
+
+	resetCombatHud() {
+		this.combatHud = defaultCombatHud();
+	}
+
+	recordElimination() {
+		this.saveStats = { ...this.saveStats, eliminations: this.saveStats.eliminations + 1 };
+		this.scheduleSave();
+	}
+
+	recordDesync() {
+		this.saveStats = { ...this.saveStats, desyncs: this.saveStats.desyncs + 1 };
+		this.scheduleSave();
+	}
+
+	recordNodeCollected() {
+		this.saveStats = { ...this.saveStats, nodesCollected: this.saveStats.nodesCollected + 1 };
+		this.scheduleSave();
 	}
 
 	get effectiveRole(): UserRole {
@@ -391,6 +448,137 @@ class AppState {
 
 	setPlayerKit(kit: SkillKitId) {
 		this.playerKit = kit;
+		this.persistSaveNow();
+	}
+
+	private buildSaveSnapshot(): PlayerSaveProfile {
+		return {
+			v: 1,
+			nickname: this.netNickname,
+			color: this.netColor,
+			hp: Math.round(this.vitals.hp),
+			maxHp: this.vitals.maxHp,
+			energy: Math.round(this.vitals.energy),
+			maxEnergy: this.vitals.maxEnergy,
+			credits: Math.round(this.vitals.credits),
+			kit: this.playerKit,
+			unlockedIds: [...this.arcadeUnlockedIds],
+			stats: { ...this.saveStats },
+			theme: this.themePreset,
+			lang: this.lang,
+			updatedAt: Date.now()
+		};
+	}
+
+	private applySaveSnapshot(profile: PlayerSaveProfile) {
+		this.vitals = {
+			hp: profile.hp,
+			maxHp: profile.maxHp,
+			energy: profile.energy,
+			maxEnergy: profile.maxEnergy,
+			credits: profile.credits
+		};
+		this.playerKit = profile.kit;
+		this.arcadeUnlockedIds = [...profile.unlockedIds];
+		this.saveStats = { ...profile.stats };
+		this.themePreset = profile.theme;
+		if (typeof document !== 'undefined') {
+			document.documentElement.style.setProperty('--neon-cyan', THEME_HEX[profile.theme]);
+		}
+		this.lang = profile.lang;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('cvauto_lang', profile.lang);
+		}
+		if (profile.nickname) {
+			networkManager.setIdentity(profile.nickname, profile.color);
+		}
+	}
+
+	private loadSealedSaveFromStorage() {
+		if (typeof window === 'undefined') return;
+		const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+		if (raw) {
+			const res = decodeSignedSave(raw);
+			if (res.ok) {
+				this.applySaveSnapshot(res.profile);
+				return;
+			}
+			// Tampered or corrupted localStorage save detected: reset to clean sealed defaults
+			this.saveTamperDetected = true;
+			const fresh = createDefaultSaveProfile();
+			this.applySaveSnapshot(fresh);
+			window.localStorage.setItem(SAVE_STORAGE_KEY, encodeSignedSave(this.buildSaveSnapshot()));
+			return;
+		}
+
+		// One-time migration from legacy plain yg_credits if present
+		const legacyRaw = window.localStorage.getItem('yg_credits');
+		if (legacyRaw !== null) {
+			const parsedCr = Number(legacyRaw);
+			if (Number.isFinite(parsedCr) && parsedCr >= 0) {
+				this.vitals.credits = Math.min(99999, Math.floor(parsedCr));
+			}
+			window.localStorage.removeItem('yg_credits');
+		}
+		this.persistSaveNow();
+	}
+
+	scheduleSave() {
+		if (typeof window === 'undefined') return;
+		if (this.saveDebounceTimer) clearTimeout(this.saveDebounceTimer);
+		this.saveDebounceTimer = setTimeout(() => {
+			this.persistSaveNow();
+		}, 300);
+	}
+
+	persistSaveNow() {
+		if (typeof window === 'undefined') return;
+		if (this.saveDebounceTimer) {
+			clearTimeout(this.saveDebounceTimer);
+			this.saveDebounceTimer = null;
+		}
+		const token = encodeSignedSave(this.buildSaveSnapshot());
+		window.localStorage.setItem(SAVE_STORAGE_KEY, token);
+	}
+
+	exportSaveToken(): string {
+		this.persistSaveNow();
+		return encodeSignedSave(this.buildSaveSnapshot());
+	}
+
+	downloadSaveFile() {
+		if (typeof window === 'undefined') return;
+		const token = this.exportSaveToken();
+		const blob = new Blob([token], { type: 'text/plain;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `yegenetics-profile-${(this.netNickname || 'node').toLowerCase()}.ygsave`;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+
+	importSaveToken(raw: string): { ok: boolean; error?: string } {
+		const res = decodeSignedSave(raw);
+		if (!res.ok) {
+			return { ok: false, error: res.reason };
+		}
+		this.saveTamperDetected = false;
+		this.applySaveSnapshot(res.profile);
+		this.persistSaveNow();
+		return { ok: true };
+	}
+
+	resetSaveProfile() {
+		const fresh = createDefaultSaveProfile();
+		fresh.lang = this.lang;
+		fresh.nickname = this.netNickname;
+		fresh.color = this.netColor;
+		this.saveTamperDetected = false;
+		this.applySaveSnapshot(fresh);
+		this.persistSaveNow();
 	}
 
 	get effectiveJumpMul(): number {
@@ -437,23 +625,20 @@ class AppState {
 
 	heal(amount: number) {
 		this.vitals.hp = Math.min(this.vitals.maxHp, this.vitals.hp + amount);
+		this.scheduleSave();
 	}
 
 	addCredits(amount: number) {
 		if (amount <= 0) return;
 		this.vitals.credits = Math.min(99999, Math.round(this.vitals.credits + amount));
-		if (typeof window !== 'undefined') {
-			window.localStorage.setItem('yg_credits', String(this.vitals.credits));
-		}
+		this.persistSaveNow();
 	}
 
 	spendCredits(cost: number): boolean {
 		if (this.canUseFreeCommands()) return true;
 		if (this.vitals.credits < cost) return false;
 		this.vitals.credits -= cost;
-		if (typeof window !== 'undefined') {
-			window.localStorage.setItem('yg_credits', String(this.vitals.credits));
-		}
+		this.persistSaveNow();
 		return true;
 	}
 

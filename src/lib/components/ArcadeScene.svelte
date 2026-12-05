@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { Pause, Play, RotateCcw, Trophy, ArrowLeft, Sparkles, Radio, Shield, Disc, ArrowUp, ArrowDown, Compass } from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -101,100 +101,103 @@
 		}
 	}
 
-	// Mount appropriate engine reactively when viewport or arcadeGame changes
+	// Mount appropriate engine ONLY when viewport or arcadeGame changes (untrack prevents terminal/rule updates from resetting Arena!)
 	$effect(() => {
 		const gameMode = appState.arcadeGame;
 		const el = viewportEl;
 		if (!el) return;
 
-		teardownEngines();
-		manualPaused = false;
+		untrack(() => {
+			teardownEngines();
+			manualPaused = false;
 
-		if (gameMode === 'arena3d') {
-			try {
-				arena3d = new DiscArena3D(el, {
-					items: appState.allItems,
-					themeHex: THEME_HEX[appState.themePreset],
-					difficulty: appState.arcadeDifficulty,
-					quality: appState.quality,
-					isTouch: appState.isTouchDevice,
-					onHudUpdate: (next) => {
-						hud3d = next;
-					},
-					onUnlockItem: (item) => {
-						appState.unlockArcadeItem(item.id);
-						appState.showToast(`★ ${item.title}`, 2000);
-					},
-					onTelemetry: (stats) => {
-						appState.telemetry = stats;
-					},
-					onToggleTerminal: () => {
-						appState.terminalOpen = !appState.terminalOpen;
-					},
-					onVehicleHud: (vh) => {
-						appState.mountedVehicle = vh.mounted ? vh.vehicleKind : 'none';
-						appState.nearVehicle = vh.nearVehicle;
-						appState.vehicleSpeedKmh = vh.speedKmh;
-						appState.vehicleCamMode = vh.cameraMode;
-					},
-					onWebGLError: (err) => {
-						const msg = err instanceof Error ? err.message : String(err);
-						appState.webglDiagnostic = msg;
-						appState.webglSupported = false;
-						appState.pushDebugLog(`Arena3D WebGL Err: ${msg}`);
-						appState.showToast(t('hud.webglFallback', appState.lang), 3200);
-						appState.mode = '2d';
-					},
-					isModalOpen: () =>
-						Boolean(
-							appState.readerItemId ||
-								appState.helpOpen ||
-								appState.terminalOpen ||
-								appState.pdfMenuOpen ||
-								appState.netDrawerOpen
-						)
-				});
-				arena3d.setGravityMode(appState.gravityMode);
-				arena3d.setBuffMultipliers(appState.effectiveSpeedMul, appState.effectiveJumpMul);
-				onArenaReady?.(arena3d);
-			} catch {
-				// Error already handled in onWebGLError
+			if (gameMode === 'arena3d') {
+				try {
+					arena3d = new DiscArena3D(el, {
+						items: appState.allItems,
+						themeHex: THEME_HEX[appState.themePreset],
+						difficulty: appState.arcadeDifficulty,
+						quality: appState.quality,
+						isTouch: appState.isTouchDevice,
+						onHudUpdate: (next) => {
+							hud3d = next;
+						},
+						onUnlockItem: (item) => {
+							appState.unlockArcadeItem(item.id);
+							appState.showToast(`★ ${item.title}`, 2000);
+						},
+						onTelemetry: (stats) => {
+							appState.telemetry = stats;
+						},
+						onToggleTerminal: () => {
+							appState.terminalOpen = !appState.terminalOpen;
+						},
+						onVehicleHud: (vh) => {
+							appState.mountedVehicle = vh.mounted ? vh.vehicleKind : 'none';
+							appState.nearVehicle = vh.nearVehicle;
+							appState.vehicleSpeedKmh = vh.speedKmh;
+							appState.vehicleCamMode = vh.cameraMode;
+						},
+						onWebGLError: (err) => {
+							const msg = err instanceof Error ? err.message : String(err);
+							appState.webglDiagnostic = msg;
+							appState.webglSupported = false;
+							appState.pushDebugLog(`Arena3D WebGL Err: ${msg}`);
+							appState.showToast(t('hud.webglFallback', appState.lang), 3200);
+							appState.mode = '2d';
+						},
+						isModalOpen: () =>
+							Boolean(
+								appState.readerItemId ||
+									appState.helpOpen ||
+									appState.terminalOpen ||
+									appState.pdfMenuOpen ||
+									appState.netDrawerOpen ||
+									appState.saveModalOpen
+							)
+					});
+					arena3d.setGravityMode(appState.gravityMode);
+					arena3d.setBuffMultipliers(appState.effectiveSpeedMul, appState.effectiveJumpMul);
+					onArenaReady?.(arena3d);
+				} catch {
+					// Error already handled in onWebGLError
+				}
+			} else {
+				try {
+					const h = new ArcadeHost(el, {
+						items: appState.allItems,
+						themeHex: THEME_HEX[appState.themePreset],
+						difficulty: appState.arcadeDifficulty,
+						quality: appState.quality,
+						isTouch: appState.isTouchDevice,
+						onHudUpdate: (nextHud) => {
+							hudClassic = nextHud;
+						},
+						onUnlockItem: (item) => {
+							appState.unlockArcadeItem(item.id);
+							appState.showToast(`★ ${item.title}`, 2000);
+						},
+						onTelemetry: (stats) => {
+							appState.telemetry = stats;
+						},
+						onWebGLError: (err) => {
+							const msg = err instanceof Error ? err.message : String(err);
+							appState.webglDiagnostic = msg;
+							appState.webglSupported = false;
+							appState.pushDebugLog(`Arcade WebGL Err: ${msg}`);
+							appState.showToast(t('hud.webglFallback', appState.lang), 3200);
+							appState.mode = '2d';
+						}
+					});
+					const ricochet = new NeonRicochetGame();
+					h.loadGame(ricochet);
+					host = h;
+					classicGame = ricochet;
+				} catch {
+					// Handled above
+				}
 			}
-		} else {
-			try {
-				const h = new ArcadeHost(el, {
-					items: appState.allItems,
-					themeHex: THEME_HEX[appState.themePreset],
-					difficulty: appState.arcadeDifficulty,
-					quality: appState.quality,
-					isTouch: appState.isTouchDevice,
-					onHudUpdate: (nextHud) => {
-						hudClassic = nextHud;
-					},
-					onUnlockItem: (item) => {
-						appState.unlockArcadeItem(item.id);
-						appState.showToast(`★ ${item.title}`, 2000);
-					},
-					onTelemetry: (stats) => {
-						appState.telemetry = stats;
-					},
-					onWebGLError: (err) => {
-						const msg = err instanceof Error ? err.message : String(err);
-						appState.webglDiagnostic = msg;
-						appState.webglSupported = false;
-						appState.pushDebugLog(`Arcade WebGL Err: ${msg}`);
-						appState.showToast(t('hud.webglFallback', appState.lang), 3200);
-						appState.mode = '2d';
-					}
-				});
-				const ricochet = new NeonRicochetGame();
-				h.loadGame(ricochet);
-				host = h;
-				classicGame = ricochet;
-			} catch {
-				// Handled above
-			}
-		}
+		});
 
 		return () => {
 			gyro.disable();
@@ -552,19 +555,6 @@
 			>
 				<span>{t('arena3d.parryTag', appState.lang)}</span>
 			</button>
-		{/if}
-
-		<!-- DE-SYNCED Respawn Glitch Overlay (Preserves WebRTC / Offline QR connection!) -->
-		{#if hud3d.desynced}
-			<div class="desync-overlay" role="status" aria-live="assertive">
-				<div class="desync-card">
-					<strong>{t('arena3d.desyncTitle', appState.lang)}</strong>
-					{#if hud3d.lastKiller}
-						<span>{t('arena3d.desyncBy', appState.lang)} {hud3d.lastKiller}</span>
-					{/if}
-					<p>{t('arena3d.respawnIn', appState.lang)} {hud3d.desyncTimer}s</p>
-				</div>
-			</div>
 		{/if}
 
 		<!-- Arena Vehicle Pill (if Neon Motor spawned inside Arena) -->
@@ -1008,46 +998,6 @@
 		to {
 			transform: translate(-50%, -50%) scale(1.1);
 		}
-	}
-
-	.desync-overlay {
-		position: fixed;
-		inset: 0;
-		z-index: 510;
-		background: repeating-linear-gradient(
-			to bottom,
-			rgba(255, 51, 85, 0.24) 0px,
-			rgba(0, 0, 0, 0.72) 4px
-		);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		pointer-events: none;
-	}
-
-	.desync-card {
-		padding: 20px 28px;
-		border-radius: 12px;
-		border: 2px solid #ff3355;
-		background: rgba(10, 2, 6, 0.94);
-		text-align: center;
-		color: #fff;
-		font-family: var(--font-mono);
-		box-shadow: 0 0 40px rgba(255, 51, 85, 0.5);
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-	}
-
-	.desync-card strong {
-		font-family: var(--font-display);
-		color: #ff6680;
-		font-size: 1.25rem;
-	}
-
-	.desync-card p {
-		margin: 0;
-		color: var(--neon-cyan);
 	}
 
 	.controls-strip {

@@ -16,6 +16,8 @@
 	import TerminalOverlay from '$lib/components/TerminalOverlay.svelte';
 	import PwaManager from '$lib/components/PwaManager.svelte';
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
+	import GlobalWorldHud from '$lib/components/GlobalWorldHud.svelte';
+	import SaveProfileModal from '$lib/components/SaveProfileModal.svelte';
 
 	let worldRef: YegeneticsWorld | null = null;
 	let entering2dFrom3d = $state(false);
@@ -24,6 +26,9 @@
 
 	onMount(() => {
 		void networkManager.bootstrapFromUrlOrAutoWifi();
+		if (appState.saveTamperDetected) {
+			appState.showToast('Signed save integrity check failed — reset to sealed defaults.', 4200);
+		}
 		return initCommandNetworkBridge();
 	});
 
@@ -123,6 +128,8 @@
 
 <ModeTransition />
 <FullscreenReader />
+<GlobalWorldHud />
+<SaveProfileModal />
 <HelpModal />
 <TerminalOverlay />
 <PwaManager />

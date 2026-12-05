@@ -41,6 +41,21 @@ export interface BotSyncPacket {
 	color?: string;
 }
 
+export interface GlobalCombatHudState {
+	sceneId: string;
+	combatActive: boolean;
+	desynced: boolean;
+	desyncTimer: number;
+	lastKiller: string;
+	parryActive: boolean;
+	parryCooldownPct: number;
+	score: number;
+	deaths: number;
+	combo: number;
+	ruleTags: string[];
+	botCount: number;
+}
+
 export interface RemoteCommandPacket {
 	id: string;
 	fromName: string;

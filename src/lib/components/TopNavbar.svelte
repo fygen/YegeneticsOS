@@ -19,7 +19,8 @@
 		Wifi,
 		QrCode,
 		Maximize2,
-		Minimize2
+		Minimize2,
+		Save
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -233,6 +234,19 @@
 					{appState.netRoomLabel || 'Wi-Fi'}
 				{/if}
 			</span>
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn icon-only"
+			onclick={() => {
+				appState.saveModalOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('save.title', appState.lang)}
+			aria-label={t('save.title', appState.lang)}
+		>
+			<Save size={14} />
 		</button>
 
 		<button

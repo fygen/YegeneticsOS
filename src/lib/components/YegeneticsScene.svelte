@@ -89,7 +89,14 @@
 						appState.mode = '2d';
 					},
 					isModalOpen: () =>
-						Boolean(appState.readerItemId || appState.helpOpen || appState.pdfMenuOpen || appState.terminalOpen)
+						Boolean(
+							appState.readerItemId ||
+								appState.helpOpen ||
+								appState.pdfMenuOpen ||
+								appState.terminalOpen ||
+								appState.saveModalOpen ||
+								appState.netDrawerOpen
+						)
 				},
 				appState.quality,
 				appState.isTouchDevice

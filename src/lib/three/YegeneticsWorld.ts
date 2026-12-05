@@ -11,7 +11,7 @@ import {
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent, type BotInteractableNode } from '$lib/engine/AiBotManager';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
-import { createWorldRules, formatWorldRules, type WorldRuleConfig } from '$lib/engine/WorldRules';
+import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -194,6 +194,11 @@ export class YegeneticsWorld implements SceneRuntime {
 	private lobbyParryCooldown = 0;
 	private lobbyDesyncTimer = 0;
 	private lobbyHurtCooldown = 0;
+	private lobbyScore = 0;
+	private lobbyDeaths = 0;
+	private lobbyCombo = 0;
+	private lobbyLastKiller = '';
+	private lastCombatHudAt = 0;
 	private lastVehicleHudAt = 0;
 	private readonly _sparkVec = new THREE.Vector3();
 	private readonly _botOrigin = new THREE.Vector3();
@@ -1033,6 +1038,7 @@ export class YegeneticsWorld implements SceneRuntime {
 				if (this.lobbyDesyncTimer <= 0) {
 					this.controls.setPose(0, 1.75, 6, 0, -0.02);
 					soundEngine.playRespawn();
+					this.emitGlobalCombatHud(true);
 				}
 			}
 
@@ -1176,6 +1182,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.emitVehicleHud(ridingSpeedKmh, ridingBoosting);
 			const botPeers = this.botManager.getRemotePeerStates('3d');
 			this.remoteAvatars.update(dt, botPeers.length > 0 ? [...humanPeers, ...botPeers] : humanPeers);
+			this.emitGlobalCombatHud();
 			if (!this.callbacks.isModalOpen()) {
 				if (this.lobbyCharging) this.lobbyChargeTime += dt;
 				this.updateLobbyDiscs(dt);
@@ -1578,10 +1585,16 @@ export class YegeneticsWorld implements SceneRuntime {
 							this.emitLobbySparks(vis.state.pos, '#00f0ff', 12);
 							appState.showToast(`[IMMORTAL] ${bot.name} blocked hit!`, 1600);
 						} else if (hitRes === 'desynced') {
+							if (vis.state.ownerId === localId) {
+								this.lobbyScore += 1;
+								this.lobbyCombo += 1;
+								appState.recordElimination();
+							}
 							vis.state.returning = true;
 							soundEngine.playGoal(true);
 							this.emitLobbySparks(vis.state.pos, bot.color, 16);
 							appState.showToast(`${bot.name} [${bot.faction.toUpperCase()}] DE-SYNCED — ${vis.state.ownerName}`, 2400);
+							this.emitGlobalCombatHud(true);
 						} else {
 							vis.state.returning = true;
 							soundEngine.playParryDeflect();
@@ -1630,12 +1643,16 @@ export class YegeneticsWorld implements SceneRuntime {
 							soundEngine.playParryDeflect();
 							this.emitLobbySparks(vis.state.pos, vis.state.color, 12);
 						} else if (this.lobbyDesyncTimer <= 0 && this.lobbyHurtCooldown <= 0) {
+							this.lobbyDeaths += 1;
+							this.lobbyCombo = 0;
+							this.lobbyLastKiller = vis.state.ownerName;
 							this.lobbyDesyncTimer = this.rules.desyncRespawnSec;
 							this.lobbyHurtCooldown = this.rules.desyncRespawnSec + 0.4;
+							appState.recordDesync();
 							vis.state.returning = true;
 							soundEngine.playDesyncShatter();
 							this.emitLobbySparks(this.camera.position, '#ff3366', 16);
-							appState.showToast(`DE-SYNCED by ${vis.state.ownerName} (${this.rules.desyncRespawnSec}s)`, 2400);
+							this.emitGlobalCombatHud(true);
 						}
 					}
 				}
@@ -1786,6 +1803,7 @@ export class YegeneticsWorld implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		this.emitGlobalCombatHud(true);
 		return this.rules;
 	}
 
@@ -1799,13 +1817,14 @@ export class YegeneticsWorld implements SceneRuntime {
 		if (!this.rules.vehicles && this.vehicles.isMounted()) {
 			this.toggleMountCycle();
 		}
+		this.emitGlobalCombatHud(true);
 		return this.rules;
 	}
 
 	spawnBot(spec: BotSpawnSpec): BotAgent {
 		const pos = this.getPlayerPosition();
 		const yaw = pos.yaw;
-		return this.botManager.spawnBot({
+		const spawned = this.botManager.spawnBot({
 			...spec,
 			ownerId: spec.ownerId ?? networkManager.getLocalId(),
 			ownerName: spec.ownerName ?? networkManager.getNickname(),
@@ -1813,18 +1832,46 @@ export class YegeneticsWorld implements SceneRuntime {
 			y: spec.y ?? 0,
 			z: spec.z ?? pos.z - Math.cos(yaw) * 6
 		});
+		this.emitGlobalCombatHud(true);
+		return spawned;
 	}
 
 	updateBot(nameOrId: string, patch: Partial<BotSpawnSpec>): BotAgent | null {
-		return this.botManager.updateBot(nameOrId, patch);
+		const updated = this.botManager.updateBot(nameOrId, patch);
+		this.emitGlobalCombatHud(true);
+		return updated;
 	}
 
 	removeBot(nameOrId: string): BotAgent | null {
-		return this.botManager.removeBot(nameOrId);
+		const removed = this.botManager.removeBot(nameOrId);
+		this.emitGlobalCombatHud(true);
+		return removed;
 	}
 
 	clearBots(faction?: BotFaction): number {
-		return this.botManager.clearBots(faction);
+		const count = this.botManager.clearBots(faction);
+		this.emitGlobalCombatHud(true);
+		return count;
+	}
+
+	private emitGlobalCombatHud(force = false) {
+		const now = performance.now();
+		if (!force && now - this.lastCombatHudAt < 80) return;
+		this.lastCombatHudAt = now;
+		appState.updateCombatHud({
+			sceneId: this.sceneId,
+			combatActive: this.rules.combat,
+			desynced: this.lobbyDesyncTimer > 0,
+			desyncTimer: Number(Math.max(0, this.lobbyDesyncTimer).toFixed(1)),
+			lastKiller: this.lobbyLastKiller,
+			parryActive: this.lobbyParryTimer > 0,
+			parryCooldownPct: Math.min(1, Math.max(0, 1 - this.lobbyParryCooldown / 0.78)),
+			score: this.lobbyScore,
+			deaths: this.lobbyDeaths,
+			combo: this.lobbyCombo,
+			ruleTags: getRuleTags(this.rules),
+			botCount: this.botManager.listBots().length
+		});
 	}
 
 	listBots(): BotAgent[] {
@@ -1858,6 +1905,7 @@ export class YegeneticsWorld implements SceneRuntime {
 		node.mesh.visible = false;
 		appState.addEnergy(35);
 		appState.addCredits(15);
+		appState.recordNodeCollected();
 		soundEngine.playEnergyPickup();
 		this.emitLobbySparks(node.pos, bot.color, 10);
 		appState.showToast(`[COMPANION ${bot.name}] +35 EN · +15 CR`, 2000);
@@ -1987,6 +2035,7 @@ export class YegeneticsWorld implements SceneRuntime {
 				node.mesh.visible = false;
 				appState.addEnergy(35);
 				appState.addCredits(15);
+				appState.recordNodeCollected();
 				soundEngine.playEnergyPickup();
 				this.emitLobbySparks(node.pos, '#00ff9d', 10);
 			}
@@ -2031,6 +2080,7 @@ export class YegeneticsWorld implements SceneRuntime {
 
 	dispose() {
 		commandBus.unregisterActiveScene(this.sceneId);
+		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
 		cancelAnimationFrame(this.rafId);
 		if (this.fpsHoldTimer) clearTimeout(this.fpsHoldTimer);

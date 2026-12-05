@@ -220,5 +220,27 @@
     "back": "STACK & LINKS",
     "fullscreen": "Fullscreen",
     "playVideo": "PLAY VIDEO"
+  },
+  "save": {
+    "title": "Signed Save Profile (.ygsave)",
+    "sealedBadge": "SHA-256 SEALED",
+    "credits": "Credits",
+    "energy": "Energy",
+    "eliminations": "Eliminations",
+    "nodes": "Energy Nodes",
+    "activeKit": "Active Skill Kit",
+    "download": "Download .ygsave",
+    "upload": "Load File",
+    "copyCode": "Copy Code",
+    "reset": "Reset",
+    "pastePlaceholder": "Paste signed YGS1... save token here",
+    "apply": "Import",
+    "copied": "Signed save token copied to clipboard.",
+    "tokenShown": "Copy the save token from the field.",
+    "downloaded": ".ygsave profile file downloaded.",
+    "importOk": "Signature verified! Profile & skill kit restored.",
+    "tamperWarn": "Integrity signature mismatch — save was modified or corrupted.",
+    "resetDone": "Profile reset to clean sealed defaults.",
+    "securityNote": "Saves are encrypted and SHA-256 integrity-signed (YGS1) instead of plain JSON; manual edits fail verification."
   }
 }

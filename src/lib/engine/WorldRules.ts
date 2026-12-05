@@ -200,3 +200,15 @@ export function formatWorldRules(rules: WorldRuleConfig): string {
 		`fog=${rules.fog} · energyDrain=${rules.energyDrain} · botDifficulty=${rules.botDifficulty} · respawn=${rules.desyncRespawnSec}s`
 	].join('\n');
 }
+
+export function getRuleTags(rules: WorldRuleConfig): string[] {
+	const tags: string[] = [];
+	if (rules.combat) {
+		tags.push('COMBAT');
+		tags.push(rules.pvp ? 'PVP' : 'CO-OP');
+	}
+	if (rules.trails) tags.push('TRAILS');
+	if (rules.purge) tags.push('PURGE');
+	if (rules.gravity !== 'normal') tags.push(`GRAV:${rules.gravity.toUpperCase()}`);
+	return tags;
+}

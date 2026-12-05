@@ -883,6 +883,46 @@ const coreDefinitions: CommandDefinition[] = [
 		}
 	},
 	{
+		name: 'save',
+		usage: 'save [open|export|download|import <token>|reset]',
+		description: 'Manage signed .ygsave profile (Credits, Energy, Kit, Stats)',
+		minRole: 'user',
+		remoteAllowed: false,
+		completions: () => ['open', 'export', 'download', 'import', 'reset'],
+		handler: (ctx) => {
+			const sub = (ctx.args[0] || 'open').toLowerCase();
+			if (sub === 'open') {
+				appState.saveModalOpen = true;
+				appState.terminalOpen = false;
+				return { ok: true, output: 'Opening Signed Profile Save Manager...' };
+			}
+			if (sub === 'export') {
+				const token = appState.exportSaveToken();
+				return { ok: true, output: `Signed YGS1 Save Token:\n${token}` };
+			}
+			if (sub === 'download') {
+				appState.downloadSaveFile();
+				return { ok: true, output: 'Downloading .ygsave profile file...' };
+			}
+			if (sub === 'import') {
+				const raw = ctx.args.slice(1).join(' ').trim();
+				if (!raw) return { ok: false, error: 'Usage: save import <YGS1...>' };
+				const res = appState.importSaveToken(raw);
+				if (!res.ok) return { ok: false, error: res.error || 'Tampered or invalid save token.' };
+				syncSceneMultipliers();
+				ctx.scene?.setThemeColor(THEME_HEX[appState.themePreset]);
+				return { ok: true, output: 'Signed profile verified & loaded!' };
+			}
+			if (sub === 'reset') {
+				appState.resetSaveProfile();
+				syncSceneMultipliers();
+				ctx.scene?.setThemeColor(THEME_HEX[appState.themePreset]);
+				return { ok: true, output: 'Profile reset to clean sealed defaults.' };
+			}
+			return { ok: false, error: 'Usage: save [open | export | download | import <token> | reset]' };
+		}
+	},
+	{
 		name: 'cv',
 		aliases: ['pdf'],
 		usage: 'cv [all|web|deep]',

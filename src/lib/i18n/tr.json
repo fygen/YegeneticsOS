@@ -220,5 +220,27 @@
     "back": "TEKNOLOJİ & LİNKLER",
     "fullscreen": "Tam Ekran",
     "playVideo": "VİDEOYU OYNAT"
+  },
+  "save": {
+    "title": "Kayıtlı Profil (.ygsave)",
+    "sealedBadge": "SHA-256 MÜHÜRLÜ",
+    "credits": "Kredi",
+    "energy": "Enerji",
+    "eliminations": "Elenen",
+    "nodes": "Enerji Düğümü",
+    "activeKit": "Aktif Yetenek Kiti",
+    "download": ".ygsave İndir",
+    "upload": "Dosya Yükle",
+    "copyCode": "Kodu Kopyala",
+    "reset": "Sıfırla",
+    "pastePlaceholder": "YGS1... imzalı kayıt kodunu buraya yapıştırın",
+    "apply": "Yükle",
+    "copied": "İmzalı kayıt kodu panoya kopyalandı.",
+    "tokenShown": "Kodu kutudan kopyalayabilirsiniz.",
+    "downloaded": ".ygsave profil dosyası indirildi.",
+    "importOk": "İmza doğrulandı! Profil ve yetenek kiti yüklendi.",
+    "tamperWarn": "Bütünlük imzası geçersiz — kayıt değiştirilmiş veya bozuk.",
+    "resetDone": "Profil sıfırlandı ve yeniden mühürlendi.",
+    "securityNote": "Kayıtlar düz JSON yerine şifreli + SHA-256 imzalı (YGS1) saklanır; elle değiştirilirse imza bozulup reddedilir."
   }
 }
