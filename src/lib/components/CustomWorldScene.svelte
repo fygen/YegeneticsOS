@@ -6,29 +6,39 @@
 		Eye,
 		RotateCw,
 		Undo2,
+		Redo2,
 		Save,
 		Download,
 		Share2,
 		ZoomIn,
 		ZoomOut,
 		Trash2,
-		DoorOpen
+		DoorOpen,
+		Pipette,
+		Copy,
+		Stamp,
+		Sliders,
+		Layers,
+		Paintbrush,
+		Timer
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { soundEngine } from '$lib/audio/SoundEngine';
 	import {
 		CustomMapWorld,
+		BUILDER_NEON_PALETTE,
 		BUILDER_TOOL_ORDER,
-		type BuilderHudState,
-		type BuilderToolKind
+		type BuilderHudState
 	} from '$lib/engine/CustomMapWorld';
 	import {
 		createStarterMap,
 		mapSlotStore,
 		PORTAL_SLOT_COUNT
 	} from '$lib/engine/MapSlotStore';
+	import { createWorldRules } from '$lib/engine/WorldRules';
 	import { networkManager } from '$lib/net/NetworkManager';
+	import type { BotFaction, SkillKitId } from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
 	interface Props {
@@ -40,6 +50,7 @@
 	let viewportEl: HTMLDivElement | undefined = $state();
 	let world: CustomMapWorld | null = null;
 	let fpsLocked = $state(false);
+	let settingsOpen = $state(false);
 	let saveSlotChoice = $state<number>(appState.activeCustomSlotIndex ?? 0);
 	let mapNameDraft = $state(appState.activeCustomMap?.name || 'Neon Stunt Park');
 
@@ -49,17 +60,42 @@
 		skyHeight: 32,
 		tool: 'cube',
 		rotationDeg: 0,
+		gridStep: 2,
+		layerLockEnabled: false,
+		layerLockY: 0,
+		dragFillEnabled: false,
+		brushSize: { sx: 2, sy: 2, sz: 2 },
+		brushColor: '#00f0ff',
+		botFaction: 'friendly',
+		botKit: 'disc',
+		botImmortal: false,
+		regionMode: 'off',
+		regionCount: 0,
+		copiedCount: 0,
+		hasHoverTarget: false,
+		hoverLabel: '',
 		objectCount: 0,
 		maxObjects: 2000,
+		playerSpawnCount: 0,
+		botCount: 0,
 		canUndo: false,
+		canRedo: false,
 		ghostPos: { x: 0, y: 0, z: 0 },
 		mapName: 'Neon Stunt Park',
 		mapMode: 'sandbox',
+		mapHalfSize: 48,
+		rules: createWorldRules('sandbox'),
 		themeColor: '#00f0ff',
 		charging: false,
 		chargeStyle: 'straight',
 		chargePct: 0,
-		discReady: true
+		discReady: true,
+		raceActive: false,
+		raceElapsedSec: 0,
+		checkpointsPassed: 0,
+		totalCheckpoints: 0,
+		hasFinish: false,
+		bestRaceSec: null
 	});
 
 	onMount(() => {
@@ -205,7 +241,9 @@
 		}
 	}
 
-	const toolKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+	const structuralTools = new Set(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
+	const factionChoices: BotFaction[] = ['enemy', 'friendly', 'companion', 'neutral'];
+	const kitChoices: SkillKitId[] = ['disc', 'blade', 'pulse', 'hacker'];
 </script>
 
 <div class="custom-root">
@@ -268,11 +306,24 @@
 					<option value="moto">MOTO STUNT</option>
 					<option value="purge">NEON PURGE</option>
 				</select>
+
+				<button
+					type="button"
+					class="hud-btn"
+					class:lit={settingsOpen}
+					onclick={() => {
+						soundEngine.playUiClick();
+						settingsOpen = !settingsOpen;
+					}}
+				>
+					<Sliders size={14} />
+					<span>{t('builder.mapSettings', appState.lang)}</span>
+				</button>
 			{/if}
 		</div>
 
 		<div class="bar-right">
-			<span class="counter-chip">{hud.objectCount} / {hud.maxObjects} OBJ</span>
+			<span class="counter-chip">{hud.objectCount}/{hud.maxObjects}</span>
 
 			<div class="slot-save-group">
 				<select bind:value={saveSlotChoice} class="slot-select" aria-label="Portal Slot">
@@ -303,7 +354,216 @@
 		</div>
 	</div>
 
+	{#if hud.buildMode && settingsOpen}
+		<div class="settings-popover">
+			<div class="sp-row">
+				<span>{t('builder.boundsSize', appState.lang)} ({hud.mapHalfSize * 2}m):</span>
+				<div class="sp-btns">
+					{#each [24, 40, 60, 80] as half}
+						<button
+							type="button"
+							class="sp-chip"
+							class:active={hud.mapHalfSize === half}
+							onclick={() => world?.setMapBoundsHalfSize(half)}
+						>
+							{half * 2}m
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.rulesLabel', appState.lang)}:</span>
+				<div class="sp-btns">
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.combat}
+						onclick={() => world?.applyRules({ combat: !hud.rules.combat })}
+					>
+						COMBAT
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.pvp}
+						onclick={() => world?.applyRules({ pvp: !hud.rules.pvp })}
+					>
+						PVP
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.vehicles}
+						onclick={() => world?.applyRules({ vehicles: !hud.rules.vehicles })}
+					>
+						MOTOR
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.discs}
+						onclick={() => world?.applyRules({ discs: !hud.rules.discs })}
+					>
+						DISCS
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purge}
+						onclick={() => world?.applyRules({ purge: !hud.rules.purge })}
+					>
+						PURGE
+					</button>
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.gravityLabel', appState.lang)}:</span>
+				<div class="sp-btns">
+					{#each ['normal', 'low', 'zero'] as const as g}
+						<button
+							type="button"
+							class="sp-chip"
+							class:active={hud.rules.gravity === g}
+							onclick={() => world?.applyRules({ gravity: g })}
+						>
+							{g.toUpperCase()}
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	{/if}
+
 	{#if hud.buildMode}
+		<!-- Inspector Strip (Dimensions, Colors, Layer Lock, Bot Config, Region Copy) -->
+		<div class="builder-hud inspector-strip">
+			<div class="insp-group">
+				<button
+					type="button"
+					class="mini-btn"
+					class:lit={hud.gridStep === 1}
+					onclick={() => world?.setGridStep(hud.gridStep === 2 ? 1 : 2)}
+				>
+					GRID {hud.gridStep}m
+				</button>
+
+				<button
+					type="button"
+					class="mini-btn"
+					class:lit={hud.layerLockEnabled}
+					onclick={() => world?.toggleLayerLock()}
+				>
+					<Layers size={12} />
+					<span>Y:{hud.layerLockY}m</span>
+				</button>
+				<button type="button" class="mini-btn" onclick={() => world?.nudgeLayerY(-1)}>-</button>
+				<button type="button" class="mini-btn" onclick={() => world?.nudgeLayerY(1)}>+</button>
+
+				{#if hud.skyCamera}
+					<button
+						type="button"
+						class="mini-btn"
+						class:lit={hud.dragFillEnabled}
+						onclick={() => world?.toggleDragFill()}
+					>
+						<Paintbrush size={12} />
+						<span>{t('builder.dragFill', appState.lang)}</span>
+					</button>
+				{/if}
+
+				<button type="button" class="mini-btn" onclick={() => world?.eyedropHovered()} title="Eyedropper [I]">
+					<Pipette size={12} />
+					<span>[I]</span>
+				</button>
+			</div>
+
+			{#if structuralTools.has(hud.tool)}
+				<div class="insp-group">
+					<span class="dim-label">W:{hud.brushSize.sx}</span>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sx', -1)}>-</button>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sx', 1)}>+</button>
+					<span class="dim-label">H:{hud.brushSize.sy}</span>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sy', -1)}>-</button>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sy', 1)}>+</button>
+					<span class="dim-label">D:{hud.brushSize.sz}</span>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sz', -1)}>-</button>
+					<button type="button" class="mini-btn" onclick={() => world?.adjustBrushSize('sz', 1)}>+</button>
+				</div>
+			{:else if hud.tool === 'bot'}
+				<div class="insp-group">
+					{#each factionChoices as f}
+						<button
+							type="button"
+							class="mini-btn"
+							class:lit={hud.botFaction === f}
+							onclick={() => world?.setBotConfig({ faction: f })}
+						>
+							{t(`builder.factions.${f}`, appState.lang)}
+						</button>
+					{/each}
+					<select
+						class="mini-select"
+						value={hud.botKit}
+						onchange={(e) => world?.setBotConfig({ kit: (e.currentTarget as HTMLSelectElement).value as SkillKitId })}
+					>
+						{#each kitChoices as k}
+							<option value={k}>{k.toUpperCase()}</option>
+						{/each}
+					</select>
+					<button
+						type="button"
+						class="mini-btn"
+						class:lit={hud.botImmortal}
+						onclick={() => world?.setBotConfig({ immortal: !hud.botImmortal })}
+					>
+						IMMORTAL
+					</button>
+				</div>
+			{/if}
+
+			<div class="insp-group">
+				{#each BUILDER_NEON_PALETTE as hex}
+					<button
+						type="button"
+						class="swatch-btn"
+						class:selected={hud.brushColor.toLowerCase() === hex.toLowerCase()}
+						style={`background:${hex}`}
+						onclick={() => world?.setBrushColor(hex)}
+						aria-label={`Color ${hex}`}
+					></button>
+				{/each}
+			</div>
+
+			<!-- 3D Box Region Copy / Rotate / Stamp -->
+			<div class="insp-group">
+				<button
+					type="button"
+					class="mini-btn"
+					class:lit={hud.regionMode !== 'off'}
+					onclick={() => world?.startRegionSelect()}
+				>
+					<Copy size={12} />
+					<span>{t('builder.regionSelect', appState.lang)}</span>
+				</button>
+				{#if hud.regionMode === 'cornerB' && hud.regionCount > 0}
+					<button type="button" class="mini-btn green" onclick={() => world?.copySelectedRegion()}>
+						<span>{t('builder.copyCount', appState.lang)} ({hud.regionCount})</span>
+					</button>
+					<button type="button" class="mini-btn danger" onclick={() => world?.deleteSelectedRegion()}>
+						<Trash2 size={12} />
+					</button>
+				{/if}
+				{#if hud.copiedCount > 0 && hud.regionMode !== 'stamp'}
+					<button type="button" class="mini-btn cyan" onclick={() => world?.enterStampMode()}>
+						<Stamp size={12} />
+						<span>{t('builder.stamp', appState.lang)} ({hud.copiedCount})</span>
+					</button>
+				{/if}
+			</div>
+		</div>
+
 		<!-- Bottom Palette Dock -->
 		<div class="builder-hud palette-dock">
 			<div class="palette-tools">
@@ -314,7 +574,9 @@
 						class:selected={hud.tool === tool}
 						onclick={() => world?.setTool(tool)}
 					>
-						<span class="tool-key">{toolKeys[idx]}</span>
+						{#if idx < 10}
+							<span class="tool-key">{idx === 9 ? '0' : idx + 1}</span>
+						{/if}
 						<span>{t(`builder.tools.${tool}`, appState.lang)}</span>
 					</button>
 				{/each}
@@ -324,7 +586,11 @@
 				<button type="button" class="hud-btn cyan" onclick={() => world?.placeAtGhost()}>
 					<span>+ {t('builder.place', appState.lang)}</span>
 				</button>
-				<button type="button" class="hud-btn danger" onclick={() => world?.deleteAtGhost()}>
+				<button
+					type="button"
+					class="hud-btn danger"
+					onclick={() => world?.deleteAtGhost()}
+				>
 					<Trash2 size={14} />
 					<span>{t('builder.delete', appState.lang)}</span>
 				</button>
@@ -337,21 +603,50 @@
 					class="hud-btn"
 					disabled={!hud.canUndo}
 					onclick={() => world?.undoLast()}
+					title="Undo [Z]"
 				>
 					<Undo2 size={14} />
 					<span>[Z]</span>
 				</button>
+				<button
+					type="button"
+					class="hud-btn"
+					disabled={!hud.canRedo}
+					onclick={() => world?.redoLast()}
+					title="Redo [Y]"
+				>
+					<Redo2 size={14} />
+					<span>[Y]</span>
+				</button>
 			</div>
 
 			<div class="hint-line">
+				{#if hud.hasHoverTarget}
+					<span class="hover-tag">{hud.hoverLabel} · RMB {t('builder.delete', appState.lang)} ·</span>
+				{/if}
 				{hud.skyCamera ? t('builder.skyHint', appState.lang) : t('builder.fpsHint', appState.lang)}
-				· GRID ({hud.ghostPos.x}, {hud.ghostPos.y}, {hud.ghostPos.z})
+				· ({hud.ghostPos.x}, {hud.ghostPos.y}, {hud.ghostPos.z})
 			</div>
 		</div>
-	{:else if (fpsLocked || hud.charging) && !appState.gameMenuOpen && !appState.portalModalOpen}
-		<div class="crosshair-wrap" aria-hidden="true">
-			<div class="crosshair-dot"></div>
-		</div>
+	{:else}
+		{#if (fpsLocked || hud.charging) && !appState.gameMenuOpen && !appState.portalModalOpen}
+			<div class="crosshair-wrap" aria-hidden="true">
+				<div class="crosshair-dot"></div>
+			</div>
+		{/if}
+
+		{#if hud.hasFinish || hud.totalCheckpoints > 0}
+			<div class="race-hud">
+				<Timer size={14} />
+				<span>{hud.raceActive ? `${hud.raceElapsedSec.toFixed(2)}s` : 'READY'}</span>
+				{#if hud.totalCheckpoints > 0}
+					<span>CP {hud.checkpointsPassed}/{hud.totalCheckpoints}</span>
+				{/if}
+				{#if hud.bestRaceSec !== null}
+					<span class="best-lap">BEST {hud.bestRaceSec.toFixed(2)}s</span>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 
 	{#if appState.nearVehicle && !hud.buildMode && appState.mountedVehicle === 'none'}
@@ -407,7 +702,7 @@
 	}
 
 	.top-bar {
-		top: 10px;
+		top: 8px;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -425,19 +720,144 @@
 		pointer-events: auto;
 	}
 
+	.inspector-strip {
+		top: 48px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		padding: 6px 10px;
+		border-radius: 9px;
+		background: rgba(2, 11, 22, 0.86);
+		border: 1px solid rgba(0, 240, 255, 0.28);
+		backdrop-filter: blur(8px);
+	}
+
+	.insp-group {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding-right: 6px;
+		border-right: 1px solid rgba(0, 240, 255, 0.16);
+	}
+
+	.insp-group:last-child {
+		border-right: none;
+	}
+
+	.dim-label {
+		font-size: 0.7rem;
+		color: #9be0f7;
+		margin-left: 3px;
+	}
+
+	.mini-btn,
+	.mini-select {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 24px;
+		padding: 0 7px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 240, 255, 0.34);
+		background: rgba(0, 20, 36, 0.85);
+		color: #cdeeff;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		cursor: pointer;
+	}
+
+	.mini-btn.lit,
+	.mini-btn.cyan {
+		border-color: var(--neon-cyan);
+		background: rgba(0, 240, 255, 0.18);
+		color: var(--neon-cyan);
+	}
+
+	.mini-btn.green {
+		border-color: #00ff9d;
+		background: rgba(0, 255, 157, 0.16);
+		color: #b5ffe1;
+	}
+
+	.mini-btn.danger {
+		border-color: rgba(255, 90, 90, 0.65);
+		color: #ffb0b0;
+	}
+
+	.swatch-btn {
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		border: 2px solid transparent;
+		cursor: pointer;
+	}
+
+	.swatch-btn.selected {
+		border-color: #ffffff;
+		transform: scale(1.15);
+	}
+
+	.settings-popover {
+		position: absolute;
+		top: 90px;
+		left: 12px;
+		z-index: 60;
+		width: min(420px, 92vw);
+		padding: 12px 14px;
+		border-radius: 10px;
+		background: rgba(3, 14, 26, 0.96);
+		border: 1px solid rgba(0, 240, 255, 0.55);
+		box-shadow: 0 14px 35px rgba(0, 0, 0, 0.85);
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.sp-row {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		font-size: 0.72rem;
+		color: #a9d9eb;
+	}
+
+	.sp-btns {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+	}
+
+	.sp-chip {
+		padding: 4px 8px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 240, 255, 0.3);
+		background: rgba(0, 22, 38, 0.8);
+		color: #bfe8f7;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		cursor: pointer;
+	}
+
+	.sp-chip.active {
+		border-color: #00ff9d;
+		background: rgba(0, 255, 157, 0.16);
+		color: #b5ffe1;
+	}
+
 	.mode-toggle,
 	.hud-btn {
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
-		height: 32px;
-		padding: 0 10px;
+		height: 30px;
+		padding: 0 9px;
 		border-radius: 7px;
 		border: 1px solid rgba(0, 240, 255, 0.4);
 		background: rgba(2, 12, 24, 0.88);
 		color: #d7f2ff;
 		font-family: var(--font-mono);
-		font-size: 0.74rem;
+		font-size: 0.72rem;
 		cursor: pointer;
 	}
 
@@ -484,18 +904,18 @@
 	.map-name-input,
 	.mode-select,
 	.slot-select {
-		height: 32px;
+		height: 30px;
 		padding: 0 8px;
 		border-radius: 7px;
 		border: 1px solid rgba(0, 240, 255, 0.35);
 		background: rgba(2, 12, 24, 0.9);
 		color: #eef9ff;
 		font-family: var(--font-mono);
-		font-size: 0.74rem;
+		font-size: 0.72rem;
 	}
 
 	.map-name-input {
-		width: 150px;
+		width: 136px;
 	}
 
 	.slot-save-group {
@@ -505,7 +925,7 @@
 	}
 
 	.counter-chip {
-		font-size: 0.72rem;
+		font-size: 0.7rem;
 		padding: 4px 8px;
 		border-radius: 6px;
 		background: rgba(0, 14, 26, 0.85);
@@ -514,29 +934,47 @@
 	}
 
 	.palette-dock {
-		bottom: 12px;
+		bottom: 10px;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 7px;
+		gap: 6px;
 		pointer-events: none;
 	}
 
-	.palette-tools,
+	.palette-tools {
+		max-width: 100%;
+		overflow-x: auto;
+		display: flex;
+		flex-wrap: nowrap;
+		gap: 5px;
+		padding: 6px 8px;
+		border-radius: 10px;
+		background: rgba(2, 10, 20, 0.9);
+		border: 1px solid rgba(0, 240, 255, 0.32);
+		backdrop-filter: blur(8px);
+		pointer-events: auto;
+		scrollbar-width: none;
+	}
+
+	.palette-tools::-webkit-scrollbar {
+		display: none;
+	}
+
 	.palette-actions {
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: center;
 		gap: 5px;
-		padding: 6px 8px;
+		padding: 5px 8px;
 		border-radius: 10px;
 		background: rgba(2, 10, 20, 0.88);
-		border: 1px solid rgba(0, 240, 255, 0.32);
-		backdrop-filter: blur(8px);
+		border: 1px solid rgba(0, 240, 255, 0.28);
 		pointer-events: auto;
 	}
 
 	.tool-btn {
+		flex-shrink: 0;
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
@@ -546,8 +984,9 @@
 		background: rgba(0, 20, 36, 0.85);
 		color: #bfe8f7;
 		font-family: var(--font-mono);
-		font-size: 0.72rem;
+		font-size: 0.7rem;
 		cursor: pointer;
+		white-space: nowrap;
 	}
 
 	.tool-btn.selected {
@@ -557,7 +996,7 @@
 	}
 
 	.tool-key {
-		font-size: 0.65rem;
+		font-size: 0.64rem;
 		padding: 1px 4px;
 		border-radius: 4px;
 		background: rgba(0, 240, 255, 0.16);
@@ -565,12 +1004,17 @@
 	}
 
 	.hint-line {
-		font-size: 0.7rem;
+		font-size: 0.69rem;
 		padding: 4px 10px;
 		border-radius: 999px;
-		background: rgba(2, 10, 18, 0.82);
-		border: 1px solid rgba(0, 240, 255, 0.2);
+		background: rgba(2, 10, 18, 0.84);
+		border: 1px solid rgba(0, 240, 255, 0.22);
 		color: #93c4d6;
+	}
+
+	.hover-tag {
+		color: #ff8ca1;
+		font-weight: 700;
 	}
 
 	.crosshair-wrap {
@@ -589,6 +1033,27 @@
 		border-radius: 50%;
 		border: 1.5px solid #00f0ff;
 		background: rgba(0, 240, 255, 0.5);
+	}
+
+	.race-hud {
+		position: absolute;
+		top: 52px;
+		left: 50%;
+		transform: translateX(-50%);
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		padding: 6px 14px;
+		border-radius: 999px;
+		background: rgba(2, 12, 24, 0.9);
+		border: 1px solid rgba(0, 255, 157, 0.65);
+		color: #b5ffe1;
+		font-size: 0.76rem;
+		z-index: 35;
+	}
+
+	.best-lap {
+		color: #ffe600;
 	}
 
 	.vehicle-hint,

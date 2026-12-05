@@ -38,18 +38,28 @@ export interface MapEnergyNodeDef {
 
 export interface MapInteractableDef {
 	id: string;
-	t: 'portal' | 'hack-door' | 'crystal' | 'finish';
+	t: 'portal' | 'hack-door' | 'crystal' | 'finish' | 'teleporter' | 'checkpoint';
 	x: number;
 	y: number;
 	z: number;
 	label?: string;
 	targetMap?: string;
 	minGame?: string;
+	pairId?: string;
+	order?: number;
+	color?: string;
 	reward?: {
 		hp?: number;
 		energy?: number;
 		credits?: number;
 	};
+}
+
+export interface MapSpawnPointDef {
+	x: number;
+	y: number;
+	z: number;
+	ry?: number;
 }
 
 export interface WorldMapSchema {
@@ -66,6 +76,7 @@ export interface WorldMapSchema {
 		maxY: number;
 	};
 	objects: MapObjectDef[];
+	playerSpawns?: MapSpawnPointDef[];
 	vehicles?: MapVehicleDef[];
 	energyNodes?: MapEnergyNodeDef[];
 	interactables?: MapInteractableDef[];
@@ -190,13 +201,33 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 					return Boolean(
 						r &&
 							typeof r.id === 'string' &&
-							(r.t === 'portal' || r.t === 'hack-door' || r.t === 'crystal' || r.t === 'finish') &&
+							(r.t === 'portal' ||
+								r.t === 'hack-door' ||
+								r.t === 'crystal' ||
+								r.t === 'finish' ||
+								r.t === 'teleporter' ||
+								r.t === 'checkpoint') &&
 							isFiniteNum(r.x) &&
 							isFiniteNum(r.y) &&
 							isFiniteNum(r.z)
 					);
 				})
 				.slice(0, 64)
+		: [];
+
+	const playerSpawns: MapSpawnPointDef[] = Array.isArray(obj.playerSpawns)
+		? obj.playerSpawns
+				.filter((sp): sp is MapSpawnPointDef => {
+					const r = sp as Record<string, unknown> | null;
+					return Boolean(r && isFiniteNum(r.x) && isFiniteNum(r.y) && isFiniteNum(r.z));
+				})
+				.map((sp) => ({
+					x: sp.x,
+					y: Math.max(0, sp.y),
+					z: sp.z,
+					...(isFiniteNum(sp.ry) ? { ry: sp.ry } : {})
+				}))
+				.slice(0, 6)
 		: [];
 
 	const rules =
@@ -226,6 +257,7 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 				maxY: b.maxY
 			},
 			objects: sanitizedObjects,
+			...(playerSpawns.length ? { playerSpawns } : {}),
 			vehicles,
 			energyNodes,
 			interactables,

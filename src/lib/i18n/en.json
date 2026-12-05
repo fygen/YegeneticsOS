@@ -319,17 +319,35 @@
     "joinNow": "Join Map",
     "saveAndJoin": "Save to Slot & Join",
     "dismiss": "Dismiss",
+    "mapSettings": "Settings",
+    "boundsSize": "Map Size",
+    "rulesLabel": "Active Rules",
+    "gravityLabel": "Gravity",
+    "dragFill": "Drag-Fill",
+    "regionSelect": "Box Select",
+    "copyCount": "Copy",
+    "stamp": "Stamp",
+    "factions": {
+      "enemy": "Enemy",
+      "friendly": "Friendly",
+      "companion": "Companion",
+      "neutral": "Neutral"
+    },
     "tools": {
       "cube": "Cube",
       "pillar": "Pillar",
       "wall": "Wall",
       "platform": "Platform",
-      "ramp": "Stair Ramp",
-      "slope": "Motor Launch Slope",
+      "ramp": "Stairs",
+      "slope": "Motor Slope",
       "jump-pad": "Jump Pad",
       "cycle": "Neon Motor",
       "energy-node": "Energy Node",
-      "bot": "AI Bot"
+      "bot": "AI Bot",
+      "player-spawn": "Player Spawn",
+      "teleporter": "Teleporter",
+      "checkpoint": "Checkpoint",
+      "finish": "Finish Gate"
     }
   }
 }

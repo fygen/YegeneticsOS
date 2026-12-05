@@ -1,5 +1,6 @@
 import type { BotFaction, RemotePeerState, SkillKitId, SwingStyle, ViewMode } from '../types.ts';
 import { FACTION_COLORS, SKILL_KITS, type BotSpawnSpec } from './ActorSkillKit.ts';
+import { computeObstacleSurfaceY, doesVerticalRangeOverlap, type BoxObstacle } from './SlopeMath.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
 export const MAX_BOTS = 6;
@@ -17,6 +18,9 @@ export interface BotAgent {
 	x: number;
 	y: number;
 	z: number;
+	spawnX: number;
+	spawnY: number;
+	spawnZ: number;
 	yaw: number;
 	velY: number;
 	strafeAngle: number;
@@ -52,7 +56,7 @@ export interface BotUpdateContext {
 	bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
 	localPlayer: BotActorTarget;
 	humanPeers: BotActorTarget[];
-	obstacles?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; topY: number }>;
+	obstacles?: BoxObstacle[];
 	interactables?: BotInteractableNode[];
 	onThrowDisc: (
 		bot: BotAgent,
@@ -112,6 +116,9 @@ export class AiBotManager {
 			x: spec.x ?? 0,
 			y: spec.y ?? 0,
 			z: spec.z ?? -8,
+			spawnX: spec.x ?? 0,
+			spawnY: spec.y ?? 0,
+			spawnZ: spec.z ?? -8,
 			yaw: 0,
 			velY: 0,
 			strafeAngle: (seq * 1.35) % (Math.PI * 2),
@@ -199,11 +206,10 @@ export class AiBotManager {
 			if (bot.desyncTimer > 0) {
 				bot.desyncTimer = Math.max(0, bot.desyncTimer - clampedDt);
 				if (bot.desyncTimer <= 0) {
-					const cx = (ctx.bounds.minX + ctx.bounds.maxX) * 0.5;
-					const cz = (ctx.bounds.minZ + ctx.bounds.maxZ) * 0.5;
-					bot.x = clampVal(cx + (i % 2 === 0 ? -5 : 5), ctx.bounds.minX + 1.5, ctx.bounds.maxX - 1.5);
-					bot.z = clampVal(cz - 6, ctx.bounds.minZ + 1.5, ctx.bounds.maxZ - 1.5);
-					bot.y = 0;
+					bot.x = clampVal(bot.spawnX, ctx.bounds.minX + 1.5, ctx.bounds.maxX - 1.5);
+					bot.z = clampVal(bot.spawnZ, ctx.bounds.minZ + 1.5, ctx.bounds.maxZ - 1.5);
+					bot.y = Math.max(0, bot.spawnY);
+					bot.velY = 0;
 				}
 				continue;
 			}
@@ -225,6 +231,21 @@ export class AiBotManager {
 
 			if (ctx.obstacles) {
 				this.pushOutOfObstacles(bot, ctx.obstacles);
+				let supportY = 0;
+				for (let k = 0; k < ctx.obstacles.length; k++) {
+					const o = ctx.obstacles[k];
+					if (bot.x + 0.35 > o.minX && bot.x - 0.35 < o.maxX && bot.z + 0.35 > o.minZ && bot.z - 0.35 < o.maxZ) {
+						if (bot.y < (o.baseY ?? 0) - 0.15) continue;
+						const sy = computeObstacleSurfaceY(bot.x, bot.z, o);
+						const tol = o.slopeDirX !== undefined ? 0.85 : 0.55;
+						if (bot.y >= sy - tol && sy > supportY) supportY = sy;
+					}
+				}
+				if (bot.y > supportY) {
+					bot.y = Math.max(supportY, bot.y - 16 * clampedDt);
+				} else {
+					bot.y = supportY;
+				}
 			}
 			bot.x = clampVal(bot.x, ctx.bounds.minX + 1.0, ctx.bounds.maxX - 1.0);
 			bot.z = clampVal(bot.z, ctx.bounds.minZ + 1.0, ctx.bounds.maxZ - 1.0);
@@ -408,15 +429,15 @@ export class AiBotManager {
 		}
 	}
 
-	private pushOutOfObstacles(
-		bot: BotAgent,
-		obstacles: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; topY: number }>
-	) {
+	private pushOutOfObstacles(bot: BotAgent, obstacles: BoxObstacle[]) {
 		const r = 0.75;
+		const botHeight = 1.8;
 		for (let i = 0; i < obstacles.length; i++) {
 			const o = obstacles[i];
-			if (bot.y >= o.topY - 0.3) continue;
 			if (bot.x + r > o.minX && bot.x - r < o.maxX && bot.z + r > o.minZ && bot.z - r < o.maxZ) {
+				const surfY = computeObstacleSurfaceY(bot.x, bot.z, o);
+				const stepTol = o.slopeDirX !== undefined ? 0.78 : 0.55;
+				if (!doesVerticalRangeOverlap(bot.y, botHeight, o, surfY, stepTol)) continue;
 				const cx = (o.minX + o.maxX) * 0.5;
 				const cz = (o.minZ + o.maxZ) * 0.5;
 				const dx = bot.x - cx;

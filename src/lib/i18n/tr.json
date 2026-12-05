@@ -319,17 +319,35 @@
     "joinNow": "Şimdi Katıl",
     "saveAndJoin": "Slota Kaydet & Katıl",
     "dismiss": "Kapat",
+    "mapSettings": "Ayarlar",
+    "boundsSize": "Harita Boyutu",
+    "rulesLabel": "Aktif Kurallar",
+    "gravityLabel": "Yerçekimi",
+    "dragFill": "Sürükle-Döşe",
+    "regionSelect": "Kutu Seç",
+    "copyCount": "Kopyala",
+    "stamp": "Yapıştır",
+    "factions": {
+      "enemy": "Düşman",
+      "friendly": "Dost",
+      "companion": "Yoldaş",
+      "neutral": "Nötr"
+    },
     "tools": {
       "cube": "Küp",
       "pillar": "Sütun",
       "wall": "Duvar",
       "platform": "Platform",
-      "ramp": "Merdiven Rampa",
-      "slope": "Motor Atlayış Eğimi",
+      "ramp": "Merdiven",
+      "slope": "Motor Eğimi",
       "jump-pad": "Zıplama Pedi",
       "cycle": "Neon Motor",
       "energy-node": "Enerji Küresi",
-      "bot": "AI Bot"
+      "bot": "AI Bot",
+      "player-spawn": "Oyuncu Spawn",
+      "teleporter": "Işınlanma",
+      "checkpoint": "Kontrol Kapısı",
+      "finish": "Bitiş Kapısı"
     }
   }
 }

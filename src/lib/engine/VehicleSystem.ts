@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
-import { computeObstacleSurfaceY, type BoxObstacle } from '$lib/engine/SlopeMath';
+import { computeObstacleSurfaceY, doesVerticalRangeOverlap, type BoxObstacle } from '$lib/engine/SlopeMath';
 import type { GravityMode, VehicleKind } from '$lib/types';
 
 export interface VehicleEntity {
@@ -384,12 +384,13 @@ export class PulseCycleManager {
 	}
 
 	private collidesBox(x: number, z: number, y: number, r: number, obstacles: BoxObstacle[]): boolean {
+		const vehicleHeight = 1.45;
 		for (let i = 0; i < obstacles.length; i++) {
 			const o = obstacles[i];
 			if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ) {
 				const surfY = computeObstacleSurfaceY(x, z, o);
-				const stepTol = o.slopeDirX !== undefined ? 0.78 : 0.28;
-				if (y >= surfY - stepTol) continue;
+				const stepTol = o.slopeDirX !== undefined ? 0.78 : 0.38;
+				if (!doesVerticalRangeOverlap(y, vehicleHeight, o, surfY, stepTol)) continue;
 				return true;
 			}
 		}
@@ -409,11 +410,12 @@ export class PulseCycleManager {
 		for (let i = 0; i < obstacles.length; i++) {
 			const o = obstacles[i];
 			if (x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ) {
+				if (y < (o.baseY ?? 0) - 0.15) continue;
 				const surfY = computeObstacleSurfaceY(x, z, o);
-				const tol = o.slopeDirX !== undefined ? 0.95 : 0.4;
+				const tol = o.slopeDirX !== undefined ? 0.95 : 0.42;
 				if (y >= surfY - tol && surfY > best) {
 					best = surfY;
-					if (o.slopeDirX !== undefined && o.slopeDirZ !== undefined) {
+					if (o.slopeDirX !== undefined && o.slopeDirZ !== undefined && !o.isStair) {
 						onSlope = true;
 						const runLen =
 							Math.abs(o.slopeDirX) * (o.maxX - o.minX) + Math.abs(o.slopeDirZ) * (o.maxZ - o.minZ) || 1;

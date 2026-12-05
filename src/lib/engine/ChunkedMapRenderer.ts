@@ -141,17 +141,13 @@ export class ChunkedMapRenderer {
 					maxZ: obs.maxZ
 				});
 			} else if (o.t === 'ramp') {
-				// 3 stepped walkable stair slabs rising toward local -Z
-				const stepDepth = o.sz / 3;
-				const stepOffsets = [stepDepth, 0, -stepDepth];
-				const stepHeights = [o.sy * 0.34, o.sy * 0.68, o.sy];
-				const stepHalfZ = stepDepth * 0.5;
-				const stepAabbHalfX = Math.abs(cosY) * hx + Math.abs(sinY) * stepHalfZ;
-				const stepAabbHalfZ = Math.abs(sinY) * hx + Math.abs(cosY) * stepHalfZ;
+				// Human-scale multi-step visual stairs with unified smooth walkable slope physics
+				const stepCount = Math.max(4, Math.min(12, Math.ceil(o.sy / 0.38)));
+				const stepDepth = o.sz / stepCount;
 
-				for (let s = 0; s < 3; s++) {
-					const zLoc = stepOffsets[s];
-					const h = stepHeights[s];
+				for (let s = 0; s < stepCount; s++) {
+					const zLoc = o.sz * 0.5 - stepDepth * (s + 0.5);
+					const h = o.sy * ((s + 1) / stepCount);
 					const wx = o.x + zLoc * sinY;
 					const wz = o.z + zLoc * cosY;
 					expanded.push({
@@ -166,25 +162,29 @@ export class ChunkedMapRenderer {
 						ry,
 						color
 					});
-					const obs: SpatialObstacle = {
-						minX: wx - stepAabbHalfX,
-						maxX: wx + stepAabbHalfX,
-						minZ: wz - stepAabbHalfZ,
-						maxZ: wz + stepAabbHalfZ,
-						topY: o.y + h,
-						kind: 'ramp'
-					};
-					this.grid.insertBox(obs, obs.minX, obs.maxX, obs.minZ, obs.maxZ);
-					this.allObstacles.push(obs);
-					this.allArenaBoxes.push({
-						minX: obs.minX,
-						maxX: obs.maxX,
-						minY: o.y,
-						maxY: o.y + h,
-						minZ: obs.minZ,
-						maxZ: obs.maxZ
-					});
 				}
+				const stairObs: SpatialObstacle = {
+					minX: o.x - aabbHalfX,
+					maxX: o.x + aabbHalfX,
+					minZ: o.z - aabbHalfZ,
+					maxZ: o.z + aabbHalfZ,
+					baseY: o.y,
+					topY: o.y + o.sy,
+					slopeDirX: -sinY,
+					slopeDirZ: -cosY,
+					isStair: true,
+					kind: 'ramp'
+				};
+				this.grid.insertBox(stairObs, stairObs.minX, stairObs.maxX, stairObs.minZ, stairObs.maxZ);
+				this.allObstacles.push(stairObs);
+				this.allArenaBoxes.push({
+					minX: stairObs.minX,
+					maxX: stairObs.maxX,
+					minY: o.y,
+					maxY: o.y + o.sy * 0.65,
+					minZ: stairObs.minZ,
+					maxZ: stairObs.maxZ
+				});
 			} else {
 				expanded.push({
 					kind: o.t,
@@ -203,6 +203,7 @@ export class ChunkedMapRenderer {
 					maxX: o.x + aabbHalfX,
 					minZ: o.z - aabbHalfZ,
 					maxZ: o.z + aabbHalfZ,
+					baseY: o.y,
 					topY: o.y + o.sy,
 					kind: o.t
 				};

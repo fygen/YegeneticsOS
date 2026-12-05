@@ -8,8 +8,16 @@ import {
 	type ArenaBox,
 	type DiscState
 } from '$lib/arcade/DiscPhysics';
-import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
+import { FACTION_COLORS, SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent, type BotInteractableNode } from '$lib/engine/AiBotManager';
+import {
+	computeFaceSnapPlacement,
+	extractRegionPrefab,
+	generateDragFillLine,
+	stampRegionPrefab,
+	type BlockFootprint,
+	type PrefabBlock
+} from '$lib/engine/BuilderMath';
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
@@ -21,8 +29,10 @@ import {
 	MAX_MAP_BOTS,
 	MAX_MAP_OBJECTS,
 	type MapEnergyNodeDef,
+	type MapInteractableDef,
 	type MapObjectDef,
 	type MapObjectKind,
+	type MapSpawnPointDef,
 	type MapVehicleDef,
 	type WorldMapSchema
 } from '$lib/engine/WorldMapSchema';
@@ -38,12 +48,21 @@ import type {
 	GravityMode,
 	PerfTelemetry,
 	QualityLevel,
+	SkillKitId,
 	SpawnableEntityKind,
 	SwingStyle,
 	WorldPresetId
 } from '$lib/types';
 
-export type BuilderToolKind = MapObjectKind | 'cycle' | 'energy-node' | 'bot';
+export type BuilderToolKind =
+	| MapObjectKind
+	| 'cycle'
+	| 'energy-node'
+	| 'bot'
+	| 'player-spawn'
+	| 'teleporter'
+	| 'checkpoint'
+	| 'finish';
 
 export const BUILDER_TOOL_ORDER: BuilderToolKind[] = [
 	'cube',
@@ -55,8 +74,23 @@ export const BUILDER_TOOL_ORDER: BuilderToolKind[] = [
 	'jump-pad',
 	'cycle',
 	'energy-node',
-	'bot'
+	'bot',
+	'player-spawn',
+	'teleporter',
+	'checkpoint',
+	'finish'
 ];
+
+export const BUILDER_NEON_PALETTE = [
+	'#00f0ff',
+	'#00ff9d',
+	'#ffe600',
+	'#ff9e00',
+	'#b44cff',
+	'#ff3366'
+];
+
+export type RegionSelectMode = 'off' | 'cornerA' | 'cornerB' | 'stamp';
 
 export interface BuilderHudState {
 	buildMode: boolean;
@@ -64,17 +98,42 @@ export interface BuilderHudState {
 	skyHeight: number;
 	tool: BuilderToolKind;
 	rotationDeg: number;
+	gridStep: 1 | 2;
+	layerLockEnabled: boolean;
+	layerLockY: number;
+	dragFillEnabled: boolean;
+	brushSize: { sx: number; sy: number; sz: number };
+	brushColor: string;
+	botFaction: BotFaction;
+	botKit: SkillKitId;
+	botImmortal: boolean;
+	regionMode: RegionSelectMode;
+	regionCount: number;
+	copiedCount: number;
+	hasHoverTarget: boolean;
+	hoverLabel: string;
 	objectCount: number;
 	maxObjects: number;
+	playerSpawnCount: number;
+	botCount: number;
 	canUndo: boolean;
+	canRedo: boolean;
 	ghostPos: { x: number; y: number; z: number };
 	mapName: string;
 	mapMode: WorldMapSchema['mode'];
+	mapHalfSize: number;
+	rules: WorldRuleConfig;
 	themeColor: string;
 	charging: boolean;
 	chargeStyle: SwingStyle;
 	chargePct: number;
 	discReady: boolean;
+	raceActive: boolean;
+	raceElapsedSec: number;
+	checkpointsPassed: number;
+	totalCheckpoints: number;
+	hasFinish: boolean;
+	bestRaceSec: number | null;
 }
 
 export interface CustomWorldCallbacks {
@@ -98,26 +157,33 @@ interface CustomDiscVisual {
 	trailPositions: Float32Array;
 }
 
-interface UndoEntry {
-	category: 'object' | 'vehicle' | 'energy' | 'bot';
+interface HoveredTarget {
+	category: 'object' | 'vehicle' | 'energy' | 'bot' | 'player-spawn' | 'interactable';
 	index: number;
+	footprint: BlockFootprint;
+	faceNormal: { x: number; y: number; z: number };
+	label: string;
 }
 
-const TOOL_SPEC: Record<BuilderToolKind, { sx: number; sy: number; sz: number; color: string }> = {
-	cube: { sx: 2.4, sy: 2.4, sz: 2.4, color: '#00f0ff' },
-	pillar: { sx: 1.8, sy: 5.5, sz: 1.8, color: '#ff9e00' },
-	wall: { sx: 6.0, sy: 3.6, sz: 0.8, color: '#00d8ff' },
-	platform: { sx: 6.0, sy: 1.0, sz: 6.0, color: '#b44cff' },
-	ramp: { sx: 3.6, sy: 2.8, sz: 6.0, color: '#00ff9d' },
-	slope: { sx: 4.8, sy: 3.6, sz: 8.0, color: '#ffe600' },
-	'jump-pad': { sx: 3.0, sy: 0.3, sz: 3.0, color: '#ff3366' },
-	cycle: { sx: 1.2, sy: 1.2, sz: 2.4, color: '#00f0ff' },
-	'energy-node': { sx: 1.0, sy: 1.0, sz: 1.0, color: '#00ff9d' },
-	bot: { sx: 1.1, sy: 2.0, sz: 1.1, color: '#ff3355' }
+const DEFAULT_TOOL_SPECS: Record<BuilderToolKind, { sx: number; sy: number; sz: number; color: string }> = {
+	cube: { sx: 2, sy: 2, sz: 2, color: '#00f0ff' },
+	pillar: { sx: 2, sy: 6, sz: 2, color: '#ff9e00' },
+	wall: { sx: 4, sy: 4, sz: 1, color: '#00d8ff' },
+	platform: { sx: 6, sy: 1, sz: 6, color: '#b44cff' },
+	ramp: { sx: 4, sy: 3, sz: 6, color: '#00ff9d' },
+	slope: { sx: 4, sy: 4, sz: 8, color: '#ffe600' },
+	'jump-pad': { sx: 2, sy: 0.3, sz: 2, color: '#ff3366' },
+	cycle: { sx: 1.4, sy: 1.3, sz: 2.5, color: '#00f0ff' },
+	'energy-node': { sx: 1.2, sy: 1.2, sz: 1.2, color: '#00ff9d' },
+	bot: { sx: 1.2, sy: 2.0, sz: 1.2, color: '#ff3355' },
+	'player-spawn': { sx: 2.0, sy: 0.5, sz: 2.0, color: '#00f0ff' },
+	teleporter: { sx: 2.2, sy: 0.6, sz: 2.2, color: '#00f0ff' },
+	checkpoint: { sx: 4.0, sy: 3.4, sz: 1.0, color: '#ffe600' },
+	finish: { sx: 5.0, sy: 4.0, sz: 1.2, color: '#00ff9d' }
 };
 
 const TRAIL_POINTS = 18;
-const GRID_STEP = 2;
+const MAX_HISTORY = 40;
 
 export class CustomMapWorld implements SceneRuntime {
 	readonly sceneId = 'custom-world';
@@ -143,9 +209,11 @@ export class CustomMapWorld implements SceneRuntime {
 	private speedMul = 1;
 	private jumpMul = 1;
 
-	private floorMat: THREE.ShaderMaterial;
+	private floorMesh: THREE.Mesh | null = null;
+	private floorMat: THREE.ShaderMaterial | null = null;
 	private borderWallEdges: THREE.LineSegments | null = null;
-	private borderDisposables: Array<{ dispose: () => void }> = [];
+	private floorDisposables: Array<{ dispose: () => void }> = [];
+	private coreDisposables: Array<{ dispose: () => void }> = [];
 
 	private allObstacles: BoxObstacle[] = [];
 	private allArenaBoxes: ArenaBox[] = [];
@@ -162,17 +230,63 @@ export class CustomMapWorld implements SceneRuntime {
 	private cachedInteractables: BotInteractableNode[] = [];
 	private jumpPadCooldown = 0;
 
-	// Builder State
+	// Visual markers for spawns, bots (build mode), teleporters, checkpoints & finish
+	private builderMarkersGroup = new THREE.Group();
+	private interactableVisualGroup = new THREE.Group();
+	private markerDisposables: Array<{ dispose: () => void }> = [];
+
+	// Lightweight invisible 3D pick meshes for exact 3D hover highlight, face-snap & delete
+	private pickGroup = new THREE.Group();
+	private pickBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+	private pickMat = new THREE.MeshBasicMaterial({ visible: false });
+	private hoveredTarget: HoveredTarget | null = null;
+	private hoverWireMesh: THREE.LineSegments;
+	private hoverWireGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+	private hoverWireMat = new THREE.LineBasicMaterial({ color: '#ff2a55' });
+
+	// Teleporter & Race Checkpoint state
+	private teleportCooldown = 0;
+	private raceActive = false;
+	private raceElapsedSec = 0;
+	private passedCheckpoints = new Set<string>();
+	private bestRaceSec: number | null = null;
+
+	// Builder State & Pro Settings
 	private buildMode: boolean;
 	private skyCamera = false;
 	private skyX = 0;
 	private skyZ = 0;
 	private skyHeight = 32;
 	private currentTool: BuilderToolKind = 'cube';
+	private toolSizes: Record<BuilderToolKind, { sx: number; sy: number; sz: number }>;
+	private toolColors: Record<BuilderToolKind, string>;
 	private rotationDeg = 0;
-	private ghostPos = new THREE.Vector3(0, 0, 0);
-	private undoStack: UndoEntry[] = [];
+	private gridStep: 1 | 2 = 2;
+	private layerLockEnabled = false;
+	private layerLockY = 0;
+	private dragFillEnabled = false;
+	private dragFillStart: { x: number; y: number; z: number } | null = null;
+	private dragPreviewGroup = new THREE.Group();
+	private dragPreviewGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+	private dragPreviewMat = new THREE.LineBasicMaterial({ color: '#00ff9d' });
 
+	// Bot Builder Configuration
+	private botFaction: BotFaction = 'friendly';
+	private botKit: SkillKitId = 'disc';
+	private botImmortal = false;
+
+	// 3D Region Copy / Rotate / Stamp
+	private regionMode: RegionSelectMode = 'off';
+	private regionCornerA: { x: number; y: number; z: number } | null = null;
+	private regionCornerB: { x: number; y: number; z: number } | null = null;
+	private regionSelectionWire: THREE.LineSegments;
+	private regionWireMat = new THREE.LineBasicMaterial({ color: '#ffe600' });
+	private copiedPrefab: PrefabBlock[] = [];
+	private regionStampRotDeg = 0;
+	private stampPreviewGroup = new THREE.Group();
+	private stampPreviewMat = new THREE.LineBasicMaterial({ color: '#00f0ff' });
+
+	private ghostPos = new THREE.Vector3(0, 0, 0);
 	private ghostGroup = new THREE.Group();
 	private ghostWire: THREE.LineSegments;
 	private ghostFillMat: THREE.MeshBasicMaterial;
@@ -180,11 +294,18 @@ export class CustomMapWorld implements SceneRuntime {
 	private ghostUnitGeo = new THREE.BoxGeometry(1, 1, 1);
 	private ghostUnitEdgesGeo = new THREE.EdgesGeometry(this.ghostUnitGeo);
 
-	// Raycaster for sky camera cursor placement
+	// Full snapshot Undo / Redo stacks
+	private undoStack: WorldMapSchema[] = [];
+	private redoStack: WorldMapSchema[] = [];
+
+	// Raycaster & Ground Plane
 	private readonly raycaster = new THREE.Raycaster();
 	private readonly ndc = new THREE.Vector2();
-	private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+	private readonly centerNdc = new THREE.Vector2(0, 0);
+	private readonly targetPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 	private readonly rayHit = new THREE.Vector3();
+	private readonly _hitNormal = new THREE.Vector3();
+	private readonly _cursorCoords = { clientX: 0, clientY: 0, active: false };
 
 	// Play-mode Disc combat
 	private discs = new Map<string, CustomDiscVisual>();
@@ -265,6 +386,13 @@ export class CustomMapWorld implements SceneRuntime {
 		this.isTouch = options?.isTouch ?? false;
 		this.buildMode = options?.startInBuilder ?? true;
 
+		this.toolSizes = Object.fromEntries(
+			BUILDER_TOOL_ORDER.map((k) => [k, { sx: DEFAULT_TOOL_SPECS[k].sx, sy: DEFAULT_TOOL_SPECS[k].sy, sz: DEFAULT_TOOL_SPECS[k].sz }])
+		) as unknown as Record<BuilderToolKind, { sx: number; sy: number; sz: number }>;
+		this.toolColors = Object.fromEntries(
+			BUILDER_TOOL_ORDER.map((k) => [k, DEFAULT_TOOL_SPECS[k].color])
+		) as Record<BuilderToolKind, string>;
+
 		this.map = this.cloneMap(initialMap);
 		const presetId: WorldPresetId =
 			this.map.mode === 'disc'
@@ -292,9 +420,14 @@ export class CustomMapWorld implements SceneRuntime {
 
 		this.scene.background = new THREE.Color(0x010409);
 		this.scene.fog = new THREE.FogExp2(0x010409, this.rules.fog);
-		this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 220);
+		this.camera = new THREE.PerspectiveCamera(68, width / height, 0.1, 240);
 		this.scene.add(this.camera);
 		this.scene.add(this.mapRenderer.group);
+		this.scene.add(this.builderMarkersGroup);
+		this.scene.add(this.interactableVisualGroup);
+		this.scene.add(this.pickGroup);
+		this.scene.add(this.dragPreviewGroup);
+		this.scene.add(this.stampPreviewGroup);
 
 		try {
 			const created = createSafeWebGLRenderer({
@@ -325,12 +458,12 @@ export class CustomMapWorld implements SceneRuntime {
 		this.renderer.domElement.style.touchAction = 'none';
 		container.appendChild(this.renderer.domElement);
 
-		this.floorMat = this.setupFloorAndBorder();
+		this.setupFloorAndBorder();
 
 		this.controls = new ControlsManager(this.camera, container, {
 			onInteract: () => {
 				if (this.buildMode) {
-					this.placeAtGhost();
+					this.handlePrimaryBuildAction();
 					return;
 				}
 				if (this.vehicles.isMounted()) {
@@ -360,11 +493,28 @@ export class CustomMapWorld implements SceneRuntime {
 			this.map.bounds.minZ + 0.8,
 			this.map.bounds.maxZ - 0.8
 		);
-		this.controls.setPose(0, this.buildMode ? 3.5 : 1.75, 16, 0, -0.05);
+		const startSpawn = this.pickPlaySpawn(false);
+		this.controls.setPose(
+			startSpawn.x,
+			this.buildMode ? Math.max(3.5, startSpawn.y + 3.5) : Math.max(1.75, startSpawn.y + 1.75),
+			startSpawn.z,
+			startSpawn.ry ?? 0,
+			-0.05
+		);
 
 		this.vehicles = new PulseCycleManager(this.scene);
 		this.spawner = new DynamicSpawner(this.scene);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
+
+		// Hover Target Red Wireframe
+		this.hoverWireMesh = new THREE.LineSegments(this.hoverWireGeo, this.hoverWireMat);
+		this.hoverWireMesh.visible = false;
+		this.scene.add(this.hoverWireMesh);
+
+		// Region Yellow Selection Wireframe
+		this.regionSelectionWire = new THREE.LineSegments(this.hoverWireGeo, this.regionWireMat);
+		this.regionSelectionWire.visible = false;
+		this.scene.add(this.regionSelectionWire);
 
 		// Builder Ghost Box
 		this.ghostFillMat = new THREE.MeshBasicMaterial({
@@ -410,7 +560,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.scene.add(mesh);
 			this.sparks.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.3 });
 		}
-		this.borderDisposables.push(handCoreMat, sparkGeo);
+		this.coreDisposables.push(handCoreMat, sparkGeo);
 
 		this.rebuildFromSchema();
 
@@ -441,7 +591,24 @@ export class CustomMapWorld implements SceneRuntime {
 		return JSON.parse(JSON.stringify(m)) as WorldMapSchema;
 	}
 
-	private setupFloorAndBorder(): THREE.ShaderMaterial {
+	private pushUndoSnapshot() {
+		this.undoStack.push(this.cloneMap(this.map));
+		if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+		this.redoStack.length = 0;
+	}
+
+	private setupFloorAndBorder() {
+		if (this.floorMesh) {
+			this.scene.remove(this.floorMesh);
+			this.floorMesh = null;
+		}
+		if (this.borderWallEdges) {
+			this.scene.remove(this.borderWallEdges);
+			this.borderWallEdges = null;
+		}
+		for (const d of this.floorDisposables) d.dispose();
+		this.floorDisposables = [];
+
 		const sizeX = this.map.bounds.maxX - this.map.bounds.minX;
 		const sizeZ = this.map.bounds.maxZ - this.map.bounds.minZ;
 		const cx = (this.map.bounds.minX + this.map.bounds.maxX) / 2;
@@ -472,16 +639,17 @@ export class CustomMapWorld implements SceneRuntime {
 					vec2 grid = abs(fract(coord - 0.5) - 0.5);
 					float line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
 					float dist = length(vWorldPos.xz - cameraPosition.xz);
-					float fade = exp(-dist * 0.018);
+					float fade = exp(-dist * 0.015);
 					vec3 col = mix(uBgColor, uGridColor * 0.38, line * fade);
 					gl_FragColor = vec4(col, 1.0);
 				}
 			`
 		});
-		const floor = new THREE.Mesh(floorGeo, floorMat);
-		floor.rotation.x = -Math.PI / 2;
-		floor.position.set(cx, 0, cz);
-		this.scene.add(floor);
+		this.floorMat = floorMat;
+		this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
+		this.floorMesh.rotation.x = -Math.PI / 2;
+		this.floorMesh.position.set(cx, 0, cz);
+		this.scene.add(this.floorMesh);
 
 		const borderGeo = new THREE.BoxGeometry(sizeX, 3.2, sizeZ);
 		const borderEdges = new THREE.EdgesGeometry(borderGeo);
@@ -494,37 +662,190 @@ export class CustomMapWorld implements SceneRuntime {
 		this.borderWallEdges.position.set(cx, 1.6, cz);
 		this.scene.add(this.borderWallEdges);
 
-		this.borderDisposables.push(floorGeo, floorMat, borderGeo, borderEdges, borderMat);
-		return floorMat;
+		this.floorDisposables.push(floorGeo, floorMat, borderGeo, borderEdges, borderMat);
+	}
+
+	private clearGroups() {
+		this.pickGroup.clear();
+		this.builderMarkersGroup.clear();
+		this.interactableVisualGroup.clear();
+		for (const d of this.markerDisposables) d.dispose();
+		this.markerDisposables = [];
+	}
+
+	private addPickBox(
+		category: HoveredTarget['category'],
+		index: number,
+		footprint: BlockFootprint,
+		label: string
+	) {
+		const m = new THREE.Mesh(this.pickBoxGeo, this.pickMat);
+		m.position.set(footprint.x, footprint.y + footprint.sy * 0.5, footprint.z);
+		m.scale.set(footprint.sx, footprint.sy, footprint.sz);
+		m.rotation.y = footprint.ry ?? 0;
+		m.userData = { category, index, footprint, label };
+		this.pickGroup.add(m);
 	}
 
 	private rebuildFromSchema() {
 		this.mapRenderer.build(this.map);
+		this.clearGroups();
 
-		// Vehicles
-		this.vehicles.clearAll();
-		for (const v of this.map.vehicles ?? []) {
-			this.vehicles.spawnCycle(v.x, v.y, v.z, v.ry ?? 0, v.c ?? this.map.theme ?? '#00f0ff');
+		// Pick boxes for all structural objects
+		for (let i = 0; i < this.map.objects.length; i++) {
+			const o = this.map.objects[i];
+			this.addPickBox(
+				'object',
+				i,
+				{ x: o.x, y: o.y, z: o.z, sx: o.sx, sy: o.sy, sz: o.sz, ry: o.ry ?? 0 },
+				`${o.t.toUpperCase()} (${o.sx}×${o.sy}×${o.sz})`
+			);
 		}
 
-		// Energy nodes
+		// Vehicles + pick boxes
+		this.vehicles.clearAll();
+		const vehicles = this.map.vehicles ?? [];
+		for (let i = 0; i < vehicles.length; i++) {
+			const v = vehicles[i];
+			this.vehicles.spawnCycle(v.x, v.y, v.z, v.ry ?? 0, v.c ?? this.map.theme ?? '#00f0ff');
+			this.addPickBox(
+				'vehicle',
+				i,
+				{ x: v.x, y: v.y, z: v.z, sx: 1.4, sy: 1.3, sz: 2.5, ry: v.ry ?? 0 },
+				'NEON MOTOR'
+			);
+		}
+
+		// Energy nodes + pick boxes
 		for (const n of this.mapEnergyNodes) {
 			this.scene.remove(n.mesh);
 			n.mat.dispose();
 		}
 		this.mapEnergyNodes = [];
-		for (const def of this.map.energyNodes ?? []) {
+		const nodes = this.map.energyNodes ?? [];
+		for (let i = 0; i < nodes.length; i++) {
+			const def = nodes[i];
 			const mat = new THREE.MeshBasicMaterial({ color: '#00ff9d', wireframe: true });
 			const mesh = new THREE.Mesh(this.energyNodeGeo, mat);
-			mesh.position.set(def.x, Math.max(0.9, def.y), def.z);
+			const ny = Math.max(0.9, def.y);
+			mesh.position.set(def.x, ny, def.z);
 			this.scene.add(mesh);
 			this.mapEnergyNodes.push({ def, mesh, mat, cooldown: 0 });
+			this.addPickBox(
+				'energy',
+				i,
+				{ x: def.x, y: Math.max(0, ny - 0.6), z: def.z, sx: 1.2, sy: 1.2, sz: 1.2 },
+				'ENERGY NODE'
+			);
 		}
 
-		// Bots
+		// AI Bots + Build-mode visual spawn pads & holograms
 		this.botManager.clearBots();
-		for (const b of this.map.bots ?? []) {
+		const bots = this.map.bots ?? [];
+		const padGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.14, 12);
+		const bodyHoloGeo = new THREE.CylinderGeometry(0.28, 0.34, 1.5, 6);
+		this.markerDisposables.push(padGeo, bodyHoloGeo);
+		for (let i = 0; i < bots.length; i++) {
+			const b = bots[i];
+			const bx = b.x ?? 0;
+			const by = b.y ?? 0;
+			const bz = b.z ?? -8;
+			const col = b.color || FACTION_COLORS[b.faction ?? 'enemy'];
 			this.botManager.spawnBot(b);
+
+			if (this.buildMode) {
+				const mat = new THREE.MeshBasicMaterial({ color: col, wireframe: true });
+				const pad = new THREE.Mesh(padGeo, mat);
+				pad.position.set(bx, by + 0.08, bz);
+				const holo = new THREE.Mesh(bodyHoloGeo, mat);
+				holo.position.set(bx, by + 0.9, bz);
+				this.builderMarkersGroup.add(pad, holo);
+				this.markerDisposables.push(mat);
+			}
+			this.addPickBox(
+				'bot',
+				i,
+				{ x: bx, y: by, z: bz, sx: 1.3, sy: 1.9, sz: 1.3 },
+				`BOT ${b.name || i + 1} [${(b.faction || 'enemy').toUpperCase()}]`
+			);
+		}
+
+		// Player Spawns (Build-mode cyan holo pads + facing arrow)
+		const spawns = this.map.playerSpawns ?? [];
+		const spawnBaseGeo = new THREE.RingGeometry(0.5, 0.85, 6);
+		const arrowGeo = new THREE.ConeGeometry(0.26, 0.6, 4);
+		this.markerDisposables.push(spawnBaseGeo, arrowGeo);
+		for (let i = 0; i < spawns.length; i++) {
+			const sp = spawns[i];
+			if (this.buildMode) {
+				const spMat = new THREE.MeshBasicMaterial({ color: '#00f0ff', side: THREE.DoubleSide });
+				const ring = new THREE.Mesh(spawnBaseGeo, spMat);
+				ring.rotation.x = -Math.PI / 2;
+				ring.position.set(sp.x, sp.y + 0.06, sp.z);
+				const arrow = new THREE.Mesh(arrowGeo, spMat);
+				arrow.rotation.x = -Math.PI / 2;
+				arrow.rotation.z = sp.ry ?? 0;
+				arrow.position.set(
+					sp.x - Math.sin(sp.ry ?? 0) * 0.75,
+					sp.y + 0.35,
+					sp.z - Math.cos(sp.ry ?? 0) * 0.75
+				);
+				this.builderMarkersGroup.add(ring, arrow);
+				this.markerDisposables.push(spMat);
+			}
+			this.addPickBox(
+				'player-spawn',
+				i,
+				{ x: sp.x, y: sp.y, z: sp.z, sx: 1.8, sy: 0.7, sz: 1.8, ry: sp.ry ?? 0 },
+				`PLAYER SPAWN #${i + 1}`
+			);
+		}
+
+		// Interactables: Teleporter / Checkpoint / Finish visuals (visible in Build & Play)
+		const interactables = this.map.interactables ?? [];
+		const tpRingGeo = new THREE.TorusGeometry(0.9, 0.11, 8, 22);
+		const gatePillarGeo = new THREE.BoxGeometry(0.22, 3.2, 0.22);
+		const gateTopGeo = new THREE.BoxGeometry(4.2, 0.24, 0.24);
+		this.markerDisposables.push(tpRingGeo, gatePillarGeo, gateTopGeo);
+
+		for (let i = 0; i < interactables.length; i++) {
+			const ia = interactables[i];
+			if (ia.t === 'teleporter') {
+				const mat = new THREE.MeshBasicMaterial({ color: ia.color || '#00f0ff' });
+				const ring = new THREE.Mesh(tpRingGeo, mat);
+				ring.rotation.x = Math.PI / 2;
+				ring.position.set(ia.x, ia.y + 0.16, ia.z);
+				const halo = new THREE.Mesh(tpRingGeo, mat);
+				halo.position.set(ia.x, ia.y + 1.15, ia.z);
+				this.interactableVisualGroup.add(ring, halo);
+				this.markerDisposables.push(mat);
+				this.addPickBox(
+					'interactable',
+					i,
+					{ x: ia.x, y: ia.y, z: ia.z, sx: 2.0, sy: 2.0, sz: 2.0 },
+					`TELEPORTER ${ia.pairId || ''}`.trim()
+				);
+			} else if (ia.t === 'checkpoint' || ia.t === 'finish') {
+				const col = ia.t === 'finish' ? '#00ff9d' : '#ffe600';
+				const mat = new THREE.MeshBasicMaterial({ color: col });
+				const g = new THREE.Group();
+				g.position.set(ia.x, ia.y, ia.z);
+				const leftP = new THREE.Mesh(gatePillarGeo, mat);
+				leftP.position.set(-2.0, 1.6, 0);
+				const rightP = new THREE.Mesh(gatePillarGeo, mat);
+				rightP.position.set(2.0, 1.6, 0);
+				const topBar = new THREE.Mesh(gateTopGeo, mat);
+				topBar.position.set(0, 3.25, 0);
+				g.add(leftP, rightP, topBar);
+				this.interactableVisualGroup.add(g);
+				this.markerDisposables.push(mat);
+				this.addPickBox(
+					'interactable',
+					i,
+					{ x: ia.x, y: ia.y, z: ia.z, sx: 4.2, sy: 3.3, sz: 1.0 },
+					ia.t === 'finish' ? 'RACE FINISH' : `CHECKPOINT #${ia.order ?? 1}`
+				);
+			}
 		}
 
 		this.syncObstacles();
@@ -537,47 +858,230 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	private updateGhostVisual() {
-		const spec = TOOL_SPEC[this.currentTool];
+		const spec = this.toolSizes[this.currentTool];
+		const color = this.toolColors[this.currentTool];
+		this.ghostGroup.visible = this.buildMode && this.regionMode === 'off';
 		this.ghostGroup.scale.set(spec.sx, spec.sy, spec.sz);
 		this.ghostGroup.position.set(this.ghostPos.x, this.ghostPos.y + spec.sy / 2, this.ghostPos.z);
 		this.ghostGroup.rotation.y = (this.rotationDeg * Math.PI) / 180;
-		this.ghostFillMat.color.set(spec.color);
-		this.ghostLineMat.color.set(spec.color);
+		this.ghostFillMat.color.set(color);
+		this.ghostLineMat.color.set(color);
 	}
 
-	private computeGhostFromFirstPerson() {
-		const yaw = this.controls.getYaw();
-		const forwardX = -Math.sin(yaw);
-		const forwardZ = -Math.cos(yaw);
-		const rawX = this.camera.position.x + forwardX * 6;
-		const rawZ = this.camera.position.z + forwardZ * 6;
-		const gx = THREE.MathUtils.clamp(
-			Math.round(rawX / GRID_STEP) * GRID_STEP,
-			this.map.bounds.minX + 2,
-			this.map.bounds.maxX - 2
-		);
-		const gz = THREE.MathUtils.clamp(
-			Math.round(rawZ / GRID_STEP) * GRID_STEP,
-			this.map.bounds.minZ + 2,
-			this.map.bounds.maxZ - 2
-		);
-		const baseY = this.currentTool === 'cycle' || this.currentTool === 'bot' ? 0 : this.findSupportYAt(gx, gz);
-		this.ghostPos.set(gx, baseY, gz);
-		this.updateGhostVisual();
+	private updateRegionVisuals() {
+		if (!this.buildMode || this.regionMode === 'off') {
+			this.regionSelectionWire.visible = false;
+			this.stampPreviewGroup.visible = false;
+			return;
+		}
+		if ((this.regionMode === 'cornerB' || this.regionMode === 'cornerA') && this.regionCornerA) {
+			const b = this.regionCornerB ?? this.ghostPos;
+			const minX = Math.min(this.regionCornerA.x, b.x) - 1;
+			const maxX = Math.max(this.regionCornerA.x, b.x) + 1;
+			const minY = Math.min(this.regionCornerA.y, b.y);
+			const maxY = Math.max(this.regionCornerA.y, b.y) + 2;
+			const minZ = Math.min(this.regionCornerA.z, b.z) - 1;
+			const maxZ = Math.max(this.regionCornerA.z, b.z) + 1;
+			this.regionSelectionWire.visible = true;
+			this.regionSelectionWire.position.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+			this.regionSelectionWire.scale.set(Math.max(1, maxX - minX), Math.max(1, maxY - minY), Math.max(1, maxZ - minZ));
+		} else {
+			this.regionSelectionWire.visible = false;
+		}
+
+		if (this.regionMode === 'stamp' && this.copiedPrefab.length > 0) {
+			this.stampPreviewGroup.visible = true;
+			this.stampPreviewGroup.position.set(this.ghostPos.x, this.ghostPos.y, this.ghostPos.z);
+			this.stampPreviewGroup.rotation.y = (this.regionStampRotDeg * Math.PI) / 180;
+		} else {
+			this.stampPreviewGroup.visible = false;
+		}
 	}
 
-	private findSupportYAt(x: number, z: number): number {
-		let top = 0;
-		for (let i = 0; i < this.allObstacles.length; i++) {
-			const o = this.allObstacles[i];
-			if (x >= o.minX && x <= o.maxX && z >= o.minZ && z <= o.maxZ && !o.slopeDirX && !o.slopeDirZ) {
-				if (o.topY > top && o.topY <= 20) top = o.topY;
+	private rebuildStampPreviewMeshes() {
+		this.stampPreviewGroup.clear();
+		for (const b of this.copiedPrefab) {
+			const w = new THREE.LineSegments(this.dragPreviewGeo, this.stampPreviewMat);
+			w.position.set(b.dx, b.dy + b.sy * 0.5, b.dz);
+			w.scale.set(b.sx, b.sy, b.sz);
+			w.rotation.y = b.ry;
+			this.stampPreviewGroup.add(w);
+		}
+	}
+
+	private updateAimAndPlacement(useCursorNdc: boolean) {
+		if (!this.buildMode) {
+			this.hoveredTarget = null;
+			this.hoverWireMesh.visible = false;
+			return;
+		}
+
+		if (useCursorNdc && this._cursorCoords.active) {
+			const rect = this.renderer.domElement.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				this.ndc.set(
+					((this._cursorCoords.clientX - rect.left) / rect.width) * 2 - 1,
+					-((this._cursorCoords.clientY - rect.top) / rect.height) * 2 + 1
+				);
+			}
+		} else {
+			this.ndc.copy(this.centerNdc);
+		}
+
+		this.raycaster.setFromCamera(this.ndc, this.camera);
+		const maxDist = useCursorNdc ? 170 : 26;
+		const hits = this.raycaster.intersectObjects(this.pickGroup.children, false);
+
+		let validHit: THREE.Intersection | null = null;
+		for (let i = 0; i < hits.length; i++) {
+			if (hits[i].distance <= maxDist) {
+				validHit = hits[i];
+				break;
 			}
 		}
-		return Number(top.toFixed(1));
+
+		if (validHit && validHit.face) {
+			const ud = validHit.object.userData as {
+				category: HoveredTarget['category'];
+				index: number;
+				footprint: BlockFootprint;
+				label: string;
+			};
+			this._hitNormal.copy(validHit.face.normal).applyQuaternion(validHit.object.quaternion);
+			this.hoveredTarget = {
+				category: ud.category,
+				index: ud.index,
+				footprint: ud.footprint,
+				faceNormal: {
+					x: this._hitNormal.x,
+					y: this._hitNormal.y,
+					z: this._hitNormal.z
+				},
+				label: ud.label
+			};
+			this.hoverWireMesh.visible = true;
+			this.hoverWireMesh.position.set(
+				ud.footprint.x,
+				ud.footprint.y + ud.footprint.sy * 0.5,
+				ud.footprint.z
+			);
+			this.hoverWireMesh.scale.set(ud.footprint.sx + 0.1, ud.footprint.sy + 0.1, ud.footprint.sz + 0.1);
+			this.hoverWireMesh.rotation.y = ud.footprint.ry ?? 0;
+
+			// True 3D Face-Snap when placing onto an existing block & Layer Lock is off
+			if (ud.category === 'object' && !this.layerLockEnabled && this.regionMode === 'off' && !this.dragFillStart) {
+				const size = this.toolSizes[this.currentTool];
+				const placed = computeFaceSnapPlacement(
+					ud.footprint,
+					this.hoveredTarget.faceNormal,
+					size,
+					this.rotationDeg,
+					this.gridStep
+				);
+				const gx = THREE.MathUtils.clamp(placed.x, this.map.bounds.minX + 1, this.map.bounds.maxX - 1);
+				const gz = THREE.MathUtils.clamp(placed.z, this.map.bounds.minZ + 1, this.map.bounds.maxZ - 1);
+				this.ghostPos.set(gx, placed.y, gz);
+				this.updateGhostVisual();
+				this.updateRegionVisuals();
+				return;
+			}
+		} else {
+			this.hoveredTarget = null;
+			this.hoverWireMesh.visible = false;
+		}
+
+		// Plane intersection (layerLockY or Y=0 ground)
+		const targetY = this.layerLockEnabled ? this.layerLockY : 0;
+		this.targetPlane.constant = -targetY;
+
+		let placedOnPlane = false;
+		if (this.raycaster.ray.intersectPlane(this.targetPlane, this.rayHit)) {
+			const d = this.rayHit.distanceTo(this.camera.position);
+			if (d <= (useCursorNdc ? 180 : 28)) {
+				const gx = THREE.MathUtils.clamp(
+					Math.round(this.rayHit.x / this.gridStep) * this.gridStep,
+					this.map.bounds.minX + 1,
+					this.map.bounds.maxX - 1
+				);
+				const gz = THREE.MathUtils.clamp(
+					Math.round(this.rayHit.z / this.gridStep) * this.gridStep,
+					this.map.bounds.minZ + 1,
+					this.map.bounds.maxZ - 1
+				);
+				this.ghostPos.set(gx, targetY, gz);
+				placedOnPlane = true;
+			}
+		}
+
+		if (!placedOnPlane) {
+			const yaw = this.controls.getYaw();
+			const rawX = this.camera.position.x - Math.sin(yaw) * 6;
+			const rawZ = this.camera.position.z - Math.cos(yaw) * 6;
+			const gx = THREE.MathUtils.clamp(
+				Math.round(rawX / this.gridStep) * this.gridStep,
+				this.map.bounds.minX + 1,
+				this.map.bounds.maxX - 1
+			);
+			const gz = THREE.MathUtils.clamp(
+				Math.round(rawZ / this.gridStep) * this.gridStep,
+				this.map.bounds.minZ + 1,
+				this.map.bounds.maxZ - 1
+			);
+			this.ghostPos.set(gx, targetY, gz);
+		}
+
+		if (this.dragFillStart && this.skyCamera && this.dragFillEnabled) {
+			this.updateDragPreview();
+		}
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
 	}
 
-	// ---- Public Builder Controls ----
+	private updateDragPreview() {
+		this.dragPreviewGroup.clear();
+		if (!this.dragFillStart) return;
+		const spec = this.toolSizes[this.currentTool];
+		const pts = generateDragFillLine(this.dragFillStart, this.ghostPos, spec.sx, spec.sz, 32);
+		for (const pt of pts) {
+			const w = new THREE.LineSegments(this.dragPreviewGeo, this.dragPreviewMat);
+			w.position.set(pt.x, pt.y + spec.sy * 0.5, pt.z);
+			w.scale.set(spec.sx, spec.sy, spec.sz);
+			w.rotation.y = (this.rotationDeg * Math.PI) / 180;
+			this.dragPreviewGroup.add(w);
+		}
+	}
+
+	private pickPlaySpawn(preferFarthestFromEnemies: boolean): MapSpawnPointDef {
+		const fallback: MapSpawnPointDef = {
+			x: 0,
+			y: 0,
+			z: Math.min(16, this.map.bounds.maxZ - 2),
+			ry: 0
+		};
+		const spawns = this.map.playerSpawns;
+		if (!spawns || spawns.length === 0) return fallback;
+		if (!preferFarthestFromEnemies || spawns.length === 1) return spawns[0];
+
+		const enemies = this.botManager.listBots().filter((b) => b.faction === 'enemy' && b.desyncTimer <= 0);
+		if (enemies.length === 0) return spawns[0];
+
+		let best = spawns[0];
+		let bestScore = -1;
+		for (const sp of spawns) {
+			let minEnemyDist = Infinity;
+			for (const e of enemies) {
+				const d = Math.hypot(sp.x - e.x, sp.z - e.z);
+				if (d < minEnemyDist) minEnemyDist = d;
+			}
+			if (minEnemyDist > bestScore) {
+				bestScore = minEnemyDist;
+				best = sp;
+			}
+		}
+		return best;
+	}
+
+	// ---- Public Builder Controls & Settings ----
 	isBuildMode(): boolean {
 		return this.buildMode;
 	}
@@ -585,11 +1089,21 @@ export class CustomMapWorld implements SceneRuntime {
 	setBuildMode(enabled: boolean) {
 		this.buildMode = enabled;
 		this.controls.setFlyMode(enabled);
-		this.ghostGroup.visible = enabled;
+		this.dragFillStart = null;
+		this.dragPreviewGroup.clear();
 		if (!enabled) {
 			this.skyCamera = false;
-			if (this.camera.position.y > 14) {
-				this.controls.setPose(this.skyX, 2.2, Math.min(this.map.bounds.maxZ - 2, this.skyZ + 4), 0, -0.04);
+			this.hoveredTarget = null;
+			this.hoverWireMesh.visible = false;
+			this.ghostGroup.visible = false;
+			this.regionSelectionWire.visible = false;
+			this.stampPreviewGroup.visible = false;
+			this.raceActive = false;
+			this.raceElapsedSec = 0;
+			this.passedCheckpoints.clear();
+			if (this.camera.position.y > 24) {
+				const sp = this.pickPlaySpawn(false);
+				this.controls.setPose(sp.x, sp.y + 1.75, sp.z, sp.ry ?? 0, -0.04);
 			}
 		} else {
 			if (this.vehicles.isMounted()) this.toggleMountCycle();
@@ -597,6 +1111,8 @@ export class CustomMapWorld implements SceneRuntime {
 			this.handDisc.visible = false;
 			this.previewLine.visible = false;
 		}
+		this.rebuildFromSchema();
+		this.updateGhostVisual();
 		this.emitBuilderHud(true);
 	}
 
@@ -614,7 +1130,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.skyX = this.camera.position.x;
 			this.skyZ = this.camera.position.z;
 		} else {
-			this.controls.setPose(this.skyX, Math.max(2.5, Math.min(12, this.camera.position.y)), this.skyZ, 0, -0.18);
+			this.controls.setPose(this.skyX, Math.max(2.5, Math.min(14, this.camera.position.y)), this.skyZ, 0, -0.18);
 		}
 		this.emitBuilderHud(true);
 	}
@@ -626,19 +1142,145 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	zoomSky(delta: number) {
-		this.skyHeight = THREE.MathUtils.clamp(this.skyHeight + delta, 14, 68);
+		this.skyHeight = THREE.MathUtils.clamp(this.skyHeight + delta, 12, 84);
 		this.emitBuilderHud(true);
 	}
 
 	setTool(tool: BuilderToolKind) {
 		this.currentTool = tool;
+		this.regionMode = 'off';
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
+		this.emitBuilderHud(true);
+	}
+
+	setGridStep(step: 1 | 2) {
+		this.gridStep = step;
+		this.emitBuilderHud(true);
+	}
+
+	toggleLayerLock() {
+		this.layerLockEnabled = !this.layerLockEnabled;
+		if (this.layerLockEnabled) {
+			this.layerLockY = Math.max(0, Math.round(this.ghostPos.y));
+		}
+		this.emitBuilderHud(true);
+	}
+
+	nudgeLayerY(delta: number) {
+		this.layerLockEnabled = true;
+		this.layerLockY = Math.max(0, Math.min(40, this.layerLockY + delta));
+		this.ghostPos.y = this.layerLockY;
 		this.updateGhostVisual();
 		this.emitBuilderHud(true);
 	}
 
-	rotateSelection() {
-		this.rotationDeg = (this.rotationDeg + 90) % 360;
+	toggleDragFill() {
+		this.dragFillEnabled = !this.dragFillEnabled;
+		this.dragFillStart = null;
+		this.dragPreviewGroup.clear();
+		this.emitBuilderHud(true);
+	}
+
+	adjustBrushSize(axis: 'sx' | 'sy' | 'sz', delta: number) {
+		const spec = this.toolSizes[this.currentTool];
+		const minVal = axis === 'sy' && this.currentTool === 'jump-pad' ? 0.3 : 1;
+		spec[axis] = Math.max(minVal, Math.min(24, Number((spec[axis] + delta).toFixed(1))));
 		this.updateGhostVisual();
+		this.emitBuilderHud(true);
+	}
+
+	setBrushColor(hex: string) {
+		this.toolColors[this.currentTool] = hex;
+		this.updateGhostVisual();
+		this.emitBuilderHud(true);
+	}
+
+	setBotConfig(patch: { faction?: BotFaction; kit?: SkillKitId; immortal?: boolean }) {
+		if (patch.faction) this.botFaction = patch.faction;
+		if (patch.kit) this.botKit = patch.kit;
+		if (typeof patch.immortal === 'boolean') this.botImmortal = patch.immortal;
+		this.emitBuilderHud(true);
+	}
+
+	eyedropHovered(): boolean {
+		if (!this.buildMode || !this.hoveredTarget) return false;
+		if (this.hoveredTarget.category === 'object') {
+			const obj = this.map.objects[this.hoveredTarget.index];
+			if (!obj) return false;
+			this.currentTool = obj.t;
+			this.toolSizes[obj.t] = { sx: obj.sx, sy: obj.sy, sz: obj.sz };
+			if (obj.c) this.toolColors[obj.t] = obj.c;
+			this.rotationDeg = Math.round(((obj.ry ?? 0) * 180) / Math.PI) % 360;
+			this.regionMode = 'off';
+			this.updateGhostVisual();
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		return false;
+	}
+
+	// ---- Region Copy / Rotate / Stamp / Delete ----
+	startRegionSelect() {
+		this.regionMode = this.regionMode === 'off' ? 'cornerA' : 'off';
+		this.regionCornerA = null;
+		this.regionCornerB = null;
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
+		this.emitBuilderHud(true);
+	}
+
+	copySelectedRegion(): boolean {
+		if (!this.regionCornerA || !this.regionCornerB) return false;
+		const res = extractRegionPrefab(this.map.objects, this.regionCornerA, this.regionCornerB);
+		if (res.blocks.length === 0) return false;
+		this.copiedPrefab = res.blocks;
+		this.regionStampRotDeg = 0;
+		this.regionMode = 'stamp';
+		this.rebuildStampPreviewMeshes();
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
+		soundEngine.playEnergyPickup();
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	enterStampMode() {
+		if (this.copiedPrefab.length === 0) return;
+		this.regionMode = 'stamp';
+		this.rebuildStampPreviewMeshes();
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
+		this.emitBuilderHud(true);
+	}
+
+	deleteSelectedRegion(): boolean {
+		if (!this.regionCornerA || !this.regionCornerB) return false;
+		const res = extractRegionPrefab(this.map.objects, this.regionCornerA, this.regionCornerB);
+		if (res.indices.length === 0) return false;
+		this.pushUndoSnapshot();
+		const removeSet = new Set(res.indices);
+		this.map.objects = this.map.objects.filter((_, idx) => !removeSet.has(idx));
+		this.regionMode = 'off';
+		this.regionCornerA = null;
+		this.regionCornerB = null;
+		this.rebuildFromSchema();
+		this.updateGhostVisual();
+		this.updateRegionVisuals();
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	rotateSelection() {
+		if (this.regionMode === 'stamp') {
+			this.regionStampRotDeg = (this.regionStampRotDeg + 90) % 360;
+			this.updateRegionVisuals();
+		} else {
+			this.rotationDeg = (this.rotationDeg + 90) % 360;
+			this.updateGhostVisual();
+		}
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 	}
@@ -656,42 +1298,127 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitBuilderHud(true);
 	}
 
-	placeAtGhost(): boolean {
+	setMapBoundsHalfSize(half: number) {
+		const h = Math.max(24, Math.min(100, half));
+		this.map.bounds = { minX: -h, maxX: h, minZ: -h, maxZ: h, maxY: Math.max(28, Math.round(h * 0.6)) };
+		this.arenaBounds = { minX: -h, maxX: h, minY: 0, maxY: this.map.bounds.maxY, minZ: -h, maxZ: h };
+		this.controls.setBounds(-h + 0.8, h - 0.8, -h + 0.8, h - 0.8);
+		this.setupFloorAndBorder();
+		this.emitBuilderHud(true);
+	}
+
+	private handlePrimaryBuildAction(): boolean {
+		if (!this.buildMode) return false;
+		if (this.regionMode === 'cornerA') {
+			this.regionCornerA = { x: this.ghostPos.x, y: this.ghostPos.y, z: this.ghostPos.z };
+			this.regionMode = 'cornerB';
+			this.updateRegionVisuals();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (this.regionMode === 'cornerB') {
+			this.regionCornerB = { x: this.ghostPos.x, y: this.ghostPos.y, z: this.ghostPos.z };
+			this.updateRegionVisuals();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (this.regionMode === 'stamp') {
+			return this.stampCopiedRegion();
+		}
+		return this.placeAtGhost();
+	}
+
+	private stampCopiedRegion(): boolean {
+		if (this.copiedPrefab.length === 0) return false;
+		const budget = MAX_MAP_OBJECTS - this.map.objects.length;
+		const stamped = stampRegionPrefab(
+			this.copiedPrefab,
+			{ x: this.ghostPos.x, y: this.ghostPos.y, z: this.ghostPos.z },
+			this.regionStampRotDeg,
+			this.map.bounds,
+			budget
+		);
+		if (stamped.length === 0) return false;
+		this.pushUndoSnapshot();
+		this.map.objects.push(...stamped);
+		this.rebuildFromSchema();
+		soundEngine.playEnergyPickup();
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	placeAtGhost(skipSnapshot = false): boolean {
 		if (!this.buildMode) return false;
 		const gx = this.ghostPos.x;
 		const gy = this.ghostPos.y;
 		const gz = this.ghostPos.z;
 		const ry = (this.rotationDeg * Math.PI) / 180;
-		const spec = TOOL_SPEC[this.currentTool];
+		const spec = this.toolSizes[this.currentTool];
+		const color = this.toolColors[this.currentTool];
 
 		if (this.currentTool === 'cycle') {
 			if (!this.map.vehicles) this.map.vehicles = [];
-			if (this.map.vehicles.length >= 6) return false;
-			const v: MapVehicleDef = { t: 'cycle', x: gx, y: 0, z: gz, ry, c: spec.color };
+			if (this.map.vehicles.length >= 12) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
+			const v: MapVehicleDef = { t: 'cycle', x: gx, y: gy, z: gz, ry, c: color };
 			this.map.vehicles.push(v);
-			this.undoStack.push({ category: 'vehicle', index: this.map.vehicles.length - 1 });
-			this.rebuildFromSchema();
 		} else if (this.currentTool === 'energy-node') {
 			if (!this.map.energyNodes) this.map.energyNodes = [];
-			if (this.map.energyNodes.length >= 24) return false;
-			this.map.energyNodes.push({ x: gx, y: gy + 1.3, z: gz, energy: 45, credits: 20 });
-			this.undoStack.push({ category: 'energy', index: this.map.energyNodes.length - 1 });
-			this.rebuildFromSchema();
+			if (this.map.energyNodes.length >= 48) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
+			this.map.energyNodes.push({ x: gx, y: gy + 1.2, z: gz, energy: 45, credits: 20 });
 		} else if (this.currentTool === 'bot') {
 			if (!this.map.bots) this.map.bots = [];
 			if (this.map.bots.length >= MAX_MAP_BOTS) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
+			const prefix =
+				this.botFaction === 'friendly'
+					? 'ALLY'
+					: this.botFaction === 'companion'
+						? 'NOVA'
+						: this.botFaction === 'neutral'
+							? 'NODE'
+							: 'ARES';
 			this.map.bots.push({
-				name: `ARES-${this.map.bots.length + 1}`,
-				faction: 'enemy',
-				kit: 'disc',
+				name: `${prefix}-${this.map.bots.length + 1}`,
+				faction: this.botFaction,
+				kit: this.botKit,
+				immortal: this.botImmortal,
+				autoTask: this.botFaction === 'companion' && this.botKit === 'hacker',
 				x: gx,
-				y: 0,
+				y: gy,
 				z: gz
 			});
-			this.undoStack.push({ category: 'bot', index: this.map.bots.length - 1 });
-			this.rebuildFromSchema();
+		} else if (this.currentTool === 'player-spawn') {
+			if (!this.map.playerSpawns) this.map.playerSpawns = [];
+			if (this.map.playerSpawns.length >= 6) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
+			this.map.playerSpawns.push({ x: gx, y: gy, z: gz, ry });
+		} else if (
+			this.currentTool === 'teleporter' ||
+			this.currentTool === 'checkpoint' ||
+			this.currentTool === 'finish'
+		) {
+			if (!this.map.interactables) this.map.interactables = [];
+			if (this.map.interactables.length >= 64) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
+			const existingTps = this.map.interactables.filter((x) => x.t === 'teleporter').length;
+			const existingCps = this.map.interactables.filter((x) => x.t === 'checkpoint').length;
+			const item: MapInteractableDef = {
+				id: `${this.currentTool}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+				t: this.currentTool,
+				x: gx,
+				y: gy,
+				z: gz,
+				...(this.currentTool === 'teleporter'
+					? { pairId: `TP-${Math.floor(existingTps / 2) + 1}`, color }
+					: {}),
+				...(this.currentTool === 'checkpoint' ? { order: existingCps + 1 } : {})
+			};
+			this.map.interactables.push(item);
 		} else {
 			if (this.map.objects.length >= MAX_MAP_OBJECTS) return false;
+			if (!skipSnapshot) this.pushUndoSnapshot();
 			const obj: MapObjectDef = {
 				t: this.currentTool,
 				x: gx,
@@ -701,64 +1428,56 @@ export class CustomMapWorld implements SceneRuntime {
 				sy: spec.sy,
 				sz: spec.sz,
 				ry,
-				c: spec.color
+				c: color
 			};
 			this.map.objects.push(obj);
-			this.undoStack.push({ category: 'object', index: this.map.objects.length - 1 });
-			this.rebuildFromSchema();
 		}
 
-		soundEngine.playEnergyPickup();
-		this.emitBuilderHud(true);
+		this.rebuildFromSchema();
+		if (!skipSnapshot) {
+			soundEngine.playEnergyPickup();
+			this.emitBuilderHud(true);
+		}
 		return true;
 	}
 
 	deleteAtGhost(): boolean {
 		if (!this.buildMode) return false;
-		const gx = this.ghostPos.x;
-		const gz = this.ghostPos.z;
-		let bestDist = 3.2;
-		let hitType: UndoEntry | null = null;
 
+		if (this.hoveredTarget) {
+			const h = this.hoveredTarget;
+			this.pushUndoSnapshot();
+			if (h.category === 'object') this.map.objects.splice(h.index, 1);
+			else if (h.category === 'vehicle') this.map.vehicles?.splice(h.index, 1);
+			else if (h.category === 'energy') this.map.energyNodes?.splice(h.index, 1);
+			else if (h.category === 'bot') this.map.bots?.splice(h.index, 1);
+			else if (h.category === 'player-spawn') this.map.playerSpawns?.splice(h.index, 1);
+			else if (h.category === 'interactable') this.map.interactables?.splice(h.index, 1);
+			this.hoveredTarget = null;
+			this.hoverWireMesh.visible = false;
+			this.rebuildFromSchema();
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+			return true;
+		}
+
+		// Fallback 3D nearest deletion when triggered from UI button
+		const gx = this.ghostPos.x;
+		const gy = this.ghostPos.y;
+		const gz = this.ghostPos.z;
+		let bestDist = 3.5;
+		let bestIdx = -1;
 		for (let i = this.map.objects.length - 1; i >= 0; i--) {
 			const o = this.map.objects[i];
-			const d = Math.hypot(o.x - gx, o.z - gz);
+			const d = Math.hypot(o.x - gx, o.y - gy, o.z - gz);
 			if (d <= bestDist) {
 				bestDist = d;
-				hitType = { category: 'object', index: i };
+				bestIdx = i;
 			}
 		}
-		for (let i = (this.map.vehicles?.length ?? 0) - 1; i >= 0; i--) {
-			const v = this.map.vehicles![i];
-			const d = Math.hypot(v.x - gx, v.z - gz);
-			if (d <= bestDist) {
-				bestDist = d;
-				hitType = { category: 'vehicle', index: i };
-			}
-		}
-		for (let i = (this.map.energyNodes?.length ?? 0) - 1; i >= 0; i--) {
-			const e = this.map.energyNodes![i];
-			const d = Math.hypot(e.x - gx, e.z - gz);
-			if (d <= bestDist) {
-				bestDist = d;
-				hitType = { category: 'energy', index: i };
-			}
-		}
-		for (let i = (this.map.bots?.length ?? 0) - 1; i >= 0; i--) {
-			const b = this.map.bots![i];
-			const d = Math.hypot((b.x ?? 0) - gx, (b.z ?? 0) - gz);
-			if (d <= bestDist) {
-				bestDist = d;
-				hitType = { category: 'bot', index: i };
-			}
-		}
-
-		if (!hitType) return false;
-		if (hitType.category === 'object') this.map.objects.splice(hitType.index, 1);
-		else if (hitType.category === 'vehicle') this.map.vehicles?.splice(hitType.index, 1);
-		else if (hitType.category === 'energy') this.map.energyNodes?.splice(hitType.index, 1);
-		else if (hitType.category === 'bot') this.map.bots?.splice(hitType.index, 1);
-
+		if (bestIdx < 0) return false;
+		this.pushUndoSnapshot();
+		this.map.objects.splice(bestIdx, 1);
 		this.rebuildFromSchema();
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
@@ -766,13 +1485,21 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	undoLast(): boolean {
-		const entry = this.undoStack.pop();
-		if (!entry) return false;
-		if (entry.category === 'object' && this.map.objects.length > 0) this.map.objects.pop();
-		else if (entry.category === 'vehicle' && this.map.vehicles?.length) this.map.vehicles.pop();
-		else if (entry.category === 'energy' && this.map.energyNodes?.length) this.map.energyNodes.pop();
-		else if (entry.category === 'bot' && this.map.bots?.length) this.map.bots.pop();
-		else return false;
+		const prev = this.undoStack.pop();
+		if (!prev) return false;
+		this.redoStack.push(this.cloneMap(this.map));
+		this.map = this.cloneMap(prev);
+		this.rebuildFromSchema();
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	redoLast(): boolean {
+		const next = this.redoStack.pop();
+		if (!next) return false;
+		this.undoStack.push(this.cloneMap(this.map));
+		this.map = this.cloneMap(next);
 		this.rebuildFromSchema();
 		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
@@ -780,11 +1507,13 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	clearMapObjects() {
+		this.pushUndoSnapshot();
 		this.map.objects = [];
 		this.map.vehicles = [];
 		this.map.energyNodes = [];
 		this.map.bots = [];
-		this.undoStack = [];
+		this.map.playerSpawns = [];
+		this.map.interactables = [];
 		this.rebuildFromSchema();
 		this.emitBuilderHud(true);
 	}
@@ -821,15 +1550,26 @@ export class CustomMapWorld implements SceneRuntime {
 	private onMouseDown = (e: MouseEvent) => {
 		if (appState.isInputBlocked() || this.callbacks.isModalOpen()) return;
 		const target = e.target as HTMLElement | null;
-		if (target?.closest('button, input, select, nav, aside, .builder-hud')) return;
+		if (target?.closest('button, input, select, nav, aside, .builder-hud, .settings-popover')) return;
 
 		if (this.buildMode) {
 			if (this.skyCamera) {
-				this.updateGhostFromCursor(e.clientX, e.clientY);
+				this._cursorCoords.clientX = e.clientX;
+				this._cursorCoords.clientY = e.clientY;
+				this._cursorCoords.active = true;
+				this.updateAimAndPlacement(true);
+				if (e.button === 0 && this.dragFillEnabled && this.regionMode === 'off') {
+					e.preventDefault();
+					this.dragFillStart = { x: this.ghostPos.x, y: this.ghostPos.y, z: this.ghostPos.z };
+					this.updateDragPreview();
+					return;
+				}
 			}
 			if (e.button === 0) {
-				e.preventDefault();
-				this.placeAtGhost();
+				if (this.skyCamera || this.controls.isPointerLocked()) {
+					e.preventDefault();
+					this.handlePrimaryBuildAction();
+				}
 			} else if (e.button === 2) {
 				e.preventDefault();
 				this.deleteAtGhost();
@@ -852,7 +1592,9 @@ export class CustomMapWorld implements SceneRuntime {
 
 	private onMouseMove = (e: MouseEvent) => {
 		if (!this.buildMode || !this.skyCamera || appState.isInputBlocked()) return;
-		this.updateGhostFromCursor(e.clientX, e.clientY);
+		this._cursorCoords.clientX = e.clientX;
+		this._cursorCoords.clientY = e.clientY;
+		this._cursorCoords.active = true;
 	};
 
 	private onWindowMouseMove = (e: MouseEvent) => {
@@ -865,7 +1607,25 @@ export class CustomMapWorld implements SceneRuntime {
 	};
 
 	private onMouseUp = (e: MouseEvent) => {
-		if (this.buildMode) return;
+		if (this.buildMode) {
+			if (e.button === 0 && this.dragFillStart) {
+				const start = this.dragFillStart;
+				this.dragFillStart = null;
+				this.dragPreviewGroup.clear();
+				const spec = this.toolSizes[this.currentTool];
+				const line = generateDragFillLine(start, this.ghostPos, spec.sx, spec.sz, 32);
+				if (line.length > 0) {
+					this.pushUndoSnapshot();
+					for (const pt of line) {
+						this.ghostPos.set(pt.x, pt.y, pt.z);
+						this.placeAtGhost(true);
+					}
+					soundEngine.playEnergyPickup();
+					this.emitBuilderHud(true);
+				}
+			}
+			return;
+		}
 		if ((e.button === 0 && this.controls.isPointerLocked()) || (e.button === 2 && this.rmbCharging)) {
 			this.rmbCharging = false;
 			if (this.charging) this.releaseCharge();
@@ -875,7 +1635,7 @@ export class CustomMapWorld implements SceneRuntime {
 	private onWheel = (e: WheelEvent) => {
 		if (!this.buildMode || !this.skyCamera || appState.isInputBlocked()) return;
 		e.preventDefault();
-		this.zoomSky(e.deltaY > 0 ? 3 : -3);
+		this.zoomSky(e.deltaY > 0 ? 4 : -4);
 	};
 
 	private onKeyDown = (e: KeyboardEvent) => {
@@ -904,7 +1664,27 @@ export class CustomMapWorld implements SceneRuntime {
 				this.undoLast();
 				return;
 			}
-			// Hotkeys 1..9, 0 for 10 palette items
+			if (e.code === 'KeyY' || e.key.toLowerCase() === 'y') {
+				e.preventDefault();
+				this.redoLast();
+				return;
+			}
+			if (e.code === 'KeyI' || e.key.toLowerCase() === 'i') {
+				e.preventDefault();
+				this.eyedropHovered();
+				return;
+			}
+			if (e.code === 'BracketLeft') {
+				e.preventDefault();
+				this.nudgeLayerY(-1);
+				return;
+			}
+			if (e.code === 'BracketRight') {
+				e.preventDefault();
+				this.nudgeLayerY(1);
+				return;
+			}
+			// Hotkeys 1..9, 0 select tools
 			if (/^Digit[0-9]$/.test(e.code)) {
 				const num = Number(e.code.replace('Digit', ''));
 				const idx = num === 0 ? 9 : num - 1;
@@ -930,29 +1710,7 @@ export class CustomMapWorld implements SceneRuntime {
 		}
 	};
 
-	private updateGhostFromCursor(clientX: number, clientY: number) {
-		const rect = this.renderer.domElement.getBoundingClientRect();
-		if (rect.width <= 0 || rect.height <= 0) return;
-		this.ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
-		this.raycaster.setFromCamera(this.ndc, this.camera);
-		if (this.raycaster.ray.intersectPlane(this.groundPlane, this.rayHit)) {
-			const gx = THREE.MathUtils.clamp(
-				Math.round(this.rayHit.x / GRID_STEP) * GRID_STEP,
-				this.map.bounds.minX + 2,
-				this.map.bounds.maxX - 2
-			);
-			const gz = THREE.MathUtils.clamp(
-				Math.round(this.rayHit.z / GRID_STEP) * GRID_STEP,
-				this.map.bounds.minZ + 2,
-				this.map.bounds.maxZ - 2
-			);
-			const baseY = this.currentTool === 'cycle' || this.currentTool === 'bot' ? 0 : this.findSupportYAt(gx, gz);
-			this.ghostPos.set(gx, baseY, gz);
-			this.updateGhostVisual();
-		}
-	}
-
-	// ---- Play Mode Disc & Combat ----
+	// ---- Play Mode Disc, Teleporters, Race & Combat ----
 	private hasActiveDisc(ownerId: string): boolean {
 		for (const d of this.discs.values()) {
 			if (d.state.ownerId === ownerId && d.state.active) return true;
@@ -1237,6 +1995,64 @@ export class CustomMapWorld implements SceneRuntime {
 		}
 	}
 
+	private updateInteractableTriggers(dt: number, px: number, py: number, pz: number) {
+		if (this.teleportCooldown > 0) this.teleportCooldown = Math.max(0, this.teleportCooldown - dt);
+		const interactables = this.map.interactables ?? [];
+		if (interactables.length === 0) return;
+
+		if (this.raceActive) {
+			this.raceElapsedSec += dt;
+		}
+
+		for (let i = 0; i < interactables.length; i++) {
+			const ia = interactables[i];
+			const distXZ = Math.hypot(px - ia.x, pz - ia.z);
+			const dy = Math.abs(py - 1.5 - ia.y);
+
+			if (ia.t === 'teleporter' && this.teleportCooldown <= 0 && distXZ < 1.5 && dy < 2.2) {
+				const samePair = interactables.filter((o, idx) => idx !== i && o.t === 'teleporter' && o.pairId === ia.pairId);
+				const dest = samePair[0] ?? interactables.find((o, idx) => idx !== i && o.t === 'teleporter');
+				if (dest) {
+					this.teleportCooldown = 1.3;
+					const cycle = this.vehicles.getActiveCycle();
+					if (cycle) {
+						cycle.pos.set(dest.x, dest.y + 0.1, dest.z);
+					} else {
+						this.controls.setPose(dest.x, dest.y + 1.75, dest.z, this.controls.getYaw(), this.controls.getPitch());
+					}
+					soundEngine.playEnergyPickup();
+					this.emitSparks(new THREE.Vector3(dest.x, dest.y + 1, dest.z), ia.color || '#00f0ff', 14);
+					break;
+				}
+			} else if (ia.t === 'checkpoint' && distXZ < 2.3 && dy < 3.0) {
+				if (!this.raceActive) {
+					this.raceActive = true;
+					this.raceElapsedSec = 0;
+				}
+				if (!this.passedCheckpoints.has(ia.id)) {
+					this.passedCheckpoints.add(ia.id);
+					soundEngine.playEnergyPickup();
+					this.emitSparks(new THREE.Vector3(ia.x, ia.y + 1.6, ia.z), '#ffe600', 10);
+				}
+			} else if (ia.t === 'finish' && distXZ < 2.6 && dy < 3.2) {
+				const allCheckpoints = interactables.filter((x) => x.t === 'checkpoint');
+				if (this.passedCheckpoints.size >= allCheckpoints.length) {
+					if (this.raceActive) {
+						const finishSec = Number(this.raceElapsedSec.toFixed(2));
+						if (this.bestRaceSec === null || finishSec < this.bestRaceSec) {
+							this.bestRaceSec = finishSec;
+						}
+						this.raceActive = false;
+						this.passedCheckpoints.clear();
+						soundEngine.playGoal(true);
+						this.emitSparks(new THREE.Vector3(ia.x, ia.y + 1.8, ia.z), '#00ff9d', 16);
+						appState.showToast(`FINISH! ${finishSec.toFixed(2)}s`, 2800);
+					}
+				}
+			}
+		}
+	}
+
 	private updatePreviewAndSparks(dt: number) {
 		if (this.charging && this.previewLine.visible) {
 			this.camera.getWorldDirection(this._fwd).normalize();
@@ -1318,7 +2134,8 @@ export class CustomMapWorld implements SceneRuntime {
 				if (this.desyncTimer > 0) {
 					this.desyncTimer = Math.max(0, this.desyncTimer - dt);
 					if (this.desyncTimer <= 0) {
-						this.controls.setPose(0, 1.75, 16, 0, -0.02);
+						const sp = this.pickPlaySpawn(true);
+						this.controls.setPose(sp.x, Math.max(1.75, sp.y + 1.75), sp.z, sp.ry ?? 0, -0.02);
 						soundEngine.playRespawn();
 						this.emitCombatHud(true);
 					}
@@ -1346,6 +2163,7 @@ export class CustomMapWorld implements SceneRuntime {
 					}
 					this.camera.position.set(this.skyX, this.skyHeight, this.skyZ + this.skyHeight * 0.42);
 					this.camera.lookAt(this.skyX, 0, this.skyZ);
+					this.updateAimAndPlacement(true);
 				} else if (this.desyncTimer <= 0) {
 					if (!this.buildMode && this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 						const moveIn = this.controls.getMoveInput();
@@ -1379,8 +2197,8 @@ export class CustomMapWorld implements SceneRuntime {
 					} else {
 						this.controls.update(dt);
 					}
-					if (this.buildMode && !this.skyCamera) {
-						this.computeGhostFromFirstPerson();
+					if (this.buildMode && !this.skyCamera && this.frameCounterMod2()) {
+						this.updateAimAndPlacement(false);
 					}
 				}
 
@@ -1389,23 +2207,23 @@ export class CustomMapWorld implements SceneRuntime {
 					appState.addEnergy(dt * 7 * regenMul);
 				}
 
-				// Map jump pads
-				if (!this.buildMode && this.jumpPadCooldown <= 0) {
-					const pos = this.getPlayerPosition();
-					const pads = this.mapRenderer.getJumpPads();
-					for (let i = 0; i < pads.length; i++) {
-						const pad = pads[i];
-						if (Math.hypot(pos.x - pad.x, pos.z - pad.z) <= pad.radius && Math.abs(pos.y - 1.75 - pad.y) < 1.8) {
-							this.jumpPadCooldown = 0.55;
-							if (this.vehicles.isMounted()) this.vehicles.applyVerticalImpulse(16);
-							else this.controls.applyVerticalImpulse(16);
-							break;
+				const pPos = this.getPlayerPosition();
+				if (!this.buildMode) {
+					if (this.jumpPadCooldown <= 0) {
+						const pads = this.mapRenderer.getJumpPads();
+						for (let i = 0; i < pads.length; i++) {
+							const pad = pads[i];
+							if (Math.hypot(pPos.x - pad.x, pPos.z - pad.z) <= pad.radius && Math.abs(pPos.y - 1.75 - pad.y) < 1.8) {
+								this.jumpPadCooldown = 0.55;
+								if (this.vehicles.isMounted()) this.vehicles.applyVerticalImpulse(16);
+								else this.controls.applyVerticalImpulse(16);
+								break;
+							}
 						}
 					}
+					this.updateInteractableTriggers(dt, pPos.x, pPos.y, pPos.z);
 				}
 
-				// Map energy nodes
-				const pPos = this.getPlayerPosition();
 				for (let i = 0; i < this.mapEnergyNodes.length; i++) {
 					const n = this.mapEnergyNodes[i];
 					if (n.cooldown > 0) {
@@ -1440,7 +2258,7 @@ export class CustomMapWorld implements SceneRuntime {
 				});
 			}
 
-			this.mapRenderer.updateCulling(this.camera, 120);
+			this.mapRenderer.updateCulling(this.camera, 140);
 
 			const activeCycle = this.vehicles.getActiveCycle();
 			const pose = activeCycle
@@ -1515,7 +2333,10 @@ export class CustomMapWorld implements SceneRuntime {
 				desynced: this.desyncTimer > 0
 			});
 			const botPeers = this.botManager.getRemotePeerStates('custom');
-			this.remoteAvatars.update(dt, botPeers.length > 0 ? [...humanPeers, ...botPeers] : humanPeers);
+			this.remoteAvatars.update(
+				dt,
+				this.buildMode ? humanPeers : botPeers.length > 0 ? [...humanPeers, ...botPeers] : humanPeers
+			);
 
 			if (!simPaused && !this.buildMode) {
 				if (this.charging && !inputBlocked) this.chargeTime += dt;
@@ -1531,6 +2352,12 @@ export class CustomMapWorld implements SceneRuntime {
 			this.updateTelemetry(dt);
 		};
 		tick();
+	}
+
+	private _aimTick = 0;
+	private frameCounterMod2(): boolean {
+		this._aimTick = (this._aimTick + 1) & 1;
+		return this._aimTick === 0;
 	}
 
 	private updateTelemetry(dt: number) {
@@ -1575,15 +2402,40 @@ export class CustomMapWorld implements SceneRuntime {
 		const now = performance.now();
 		if (!force && now - this.lastBuilderHudAt < 90) return;
 		this.lastBuilderHudAt = now;
+		const regionSelectedCount =
+			this.regionCornerA && this.regionCornerB
+				? extractRegionPrefab(this.map.objects, this.regionCornerA, this.regionCornerB).blocks.length
+				: 0;
+		const interactables = this.map.interactables ?? [];
+		const totalCheckpoints = interactables.filter((x) => x.t === 'checkpoint').length;
+		const hasFinish = interactables.some((x) => x.t === 'finish');
+
 		this.callbacks.onBuilderHud?.({
 			buildMode: this.buildMode,
 			skyCamera: this.skyCamera,
 			skyHeight: this.skyHeight,
 			tool: this.currentTool,
-			rotationDeg: this.rotationDeg,
+			rotationDeg: this.regionMode === 'stamp' ? this.regionStampRotDeg : this.rotationDeg,
+			gridStep: this.gridStep,
+			layerLockEnabled: this.layerLockEnabled,
+			layerLockY: this.layerLockY,
+			dragFillEnabled: this.dragFillEnabled,
+			brushSize: { ...this.toolSizes[this.currentTool] },
+			brushColor: this.toolColors[this.currentTool],
+			botFaction: this.botFaction,
+			botKit: this.botKit,
+			botImmortal: this.botImmortal,
+			regionMode: this.regionMode,
+			regionCount: regionSelectedCount,
+			copiedCount: this.copiedPrefab.length,
+			hasHoverTarget: Boolean(this.hoveredTarget),
+			hoverLabel: this.hoveredTarget?.label ?? '',
 			objectCount: this.map.objects.length,
 			maxObjects: MAX_MAP_OBJECTS,
+			playerSpawnCount: this.map.playerSpawns?.length ?? 0,
+			botCount: this.map.bots?.length ?? 0,
 			canUndo: this.undoStack.length > 0,
+			canRedo: this.redoStack.length > 0,
 			ghostPos: {
 				x: Number(this.ghostPos.x.toFixed(1)),
 				y: Number(this.ghostPos.y.toFixed(1)),
@@ -1591,11 +2443,19 @@ export class CustomMapWorld implements SceneRuntime {
 			},
 			mapName: this.map.name,
 			mapMode: this.map.mode,
+			mapHalfSize: Math.round((this.map.bounds.maxX - this.map.bounds.minX) * 0.5),
+			rules: { ...this.rules },
 			themeColor: this.map.theme || '#00f0ff',
 			charging: this.charging,
 			chargeStyle: this.chargeStyle,
 			chargePct: Math.min(1, this.chargeTime / 0.55),
-			discReady: !this.hasActiveDisc(networkManager.getLocalId())
+			discReady: !this.hasActiveDisc(networkManager.getLocalId()),
+			raceActive: this.raceActive,
+			raceElapsedSec: Number(this.raceElapsedSec.toFixed(2)),
+			checkpointsPassed: this.passedCheckpoints.size,
+			totalCheckpoints,
+			hasFinish,
+			bestRaceSec: this.bestRaceSec
 		});
 	}
 
@@ -1662,12 +2522,13 @@ export class CustomMapWorld implements SceneRuntime {
 
 	setThemeColor(hex: string) {
 		this.map.theme = hex;
-		this.floorMat.uniforms.uGridColor.value.set(hex);
+		if (this.floorMat) this.floorMat.uniforms.uGridColor.value.set(hex);
 		if (this.borderWallEdges) {
 			(this.borderWallEdges.material as THREE.LineBasicMaterial).color.set(hex);
 		}
 		this.handMat.color.set(hex);
 		this.previewMat.color.set(hex);
+		this.emitBuilderHud(true);
 	}
 
 	setBuffMultipliers(speedMul: number, jumpMul: number) {
@@ -1738,6 +2599,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.scene.fog.density = this.rules.fog;
 		}
 		this.emitCombatHud(true);
+		this.emitBuilderHud(true);
 		return { ...this.rules };
 	}
 
@@ -1750,6 +2612,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.scene.fog.density = fresh.fog;
 		}
 		this.emitCombatHud(true);
+		this.emitBuilderHud(true);
 		return { ...fresh };
 	}
 
@@ -1811,6 +2674,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.spawner.dispose();
 		this.remoteAvatars.dispose();
 		this.mapRenderer.dispose();
+		this.clearGroups();
 		for (const d of this.discs.values()) this.removeDisc(d);
 		this.discs.clear();
 		for (const n of this.mapEnergyNodes) {
@@ -1829,8 +2693,17 @@ export class CustomMapWorld implements SceneRuntime {
 		this.ghostUnitEdgesGeo.dispose();
 		this.ghostFillMat.dispose();
 		this.ghostLineMat.dispose();
+		this.pickBoxGeo.dispose();
+		this.pickMat.dispose();
+		this.hoverWireGeo.dispose();
+		this.hoverWireMat.dispose();
+		this.regionWireMat.dispose();
+		this.dragPreviewGeo.dispose();
+		this.dragPreviewMat.dispose();
+		this.stampPreviewMat.dispose();
 		for (const sp of this.sparks) sp.mat.dispose();
-		for (const d of this.borderDisposables) d.dispose();
+		for (const d of this.floorDisposables) d.dispose();
+		for (const d of this.coreDisposables) d.dispose();
 		this.disposeContextListeners?.();
 		disposeWebGLRenderer(this.renderer);
 		this.renderer.domElement.remove();

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { controlBindings } from '$lib/engine/ControlBindings';
-import { computeObstacleSurfaceY, type BoxObstacle } from '$lib/engine/SlopeMath';
+import {
+	computeCeilingClampY,
+	computeObstacleSurfaceY,
+	doesVerticalRangeOverlap,
+	type BoxObstacle
+} from '$lib/engine/SlopeMath';
 import type { GravityMode } from '$lib/types';
 
 export { computeObstacleSurfaceY, type BoxObstacle };
@@ -573,21 +578,40 @@ export class ControlsManager {
 
 		if (this.flyMode) {
 			const climb = (this.keys.has('up') ? 1 : 0) - (this.crouchHeld ? 1 : 0);
-			this.feetY = Math.max(0, Math.min(48, this.feetY + climb * 10.5 * clampedDt));
+			this.feetY = Math.max(0, Math.min(64, this.feetY + climb * 12.5 * clampedDt));
 			this.velY = 0;
 			this.grounded = false;
 			this.camera.position.y = this.feetY + this.currentEyeHeight;
 			return;
 		}
 
-		// Vertical physics + 3D roof/slope platform support
+		// Vertical physics + 3D roof/slope platform support & floating block underside clearance
+		const actorHeight = this.crouchHeld ? 1.18 : 1.82;
 		const supportY = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
 		if (!this.grounded || this.feetY > supportY + 0.01 || this.velY > 0) {
+			const prevFeetY = this.feetY;
 			this.velY += this.gravity * clampedDt;
 			if (this.gravityMode === 'zero') {
 				this.velY *= Math.pow(0.88, clampedDt * 10);
 			}
 			this.feetY += this.velY * clampedDt;
+
+			if (this.velY > 0) {
+				const r = this.playerRadius;
+				const px = this.camera.position.x;
+				const pz = this.camera.position.z;
+				for (let i = 0; i < this.obstacles.length; i++) {
+					const obs = this.obstacles[i];
+					if (px + r > obs.minX && px - r < obs.maxX && pz + r > obs.minZ && pz - r < obs.maxZ) {
+						const clampedCeiling = computeCeilingClampY(prevFeetY, this.feetY, actorHeight, obs);
+						if (clampedCeiling !== null) {
+							this.feetY = clampedCeiling;
+							this.velY = 0;
+							break;
+						}
+					}
+				}
+			}
 
 			const landedSupport = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
 			if (this.feetY <= landedSupport) {
@@ -633,8 +657,9 @@ export class ControlsManager {
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];
 			if (x + margin > obs.minX && x - margin < obs.maxX && z + margin > obs.minZ && z - margin < obs.maxZ) {
+				if (feetY < (obs.baseY ?? 0) - 0.15) continue;
 				const surfY = computeObstacleSurfaceY(x, z, obs);
-				const tol = obs.slopeDirX !== undefined ? 0.85 : 0.35;
+				const tol = obs.slopeDirX !== undefined ? 0.85 : 0.45;
 				if (feetY >= surfY - tol && surfY > bestY) {
 					bestY = surfY;
 				}
@@ -645,12 +670,13 @@ export class ControlsManager {
 
 	private findCollidingObstacle(x: number, z: number, feetY: number): BoxObstacle | null {
 		const r = this.playerRadius;
+		const actorHeight = this.crouchHeld ? 1.18 : 1.82;
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];
 			if (x + r > obs.minX && x - r < obs.maxX && z + r > obs.minZ && z - r < obs.maxZ) {
 				const surfY = computeObstacleSurfaceY(x, z, obs);
-				const stepTol = obs.slopeDirX !== undefined ? 0.72 : 0.25;
-				if (feetY >= surfY - stepTol) continue;
+				const stepTol = obs.slopeDirX !== undefined ? 0.78 : 0.42;
+				if (!doesVerticalRangeOverlap(feetY, actorHeight, obs, surfY, stepTol)) continue;
 				return obs;
 			}
 		}
