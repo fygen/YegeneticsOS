@@ -2,13 +2,16 @@
 	import { onMount } from 'svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { commandBus, initCommandNetworkBridge } from '$lib/engine/commandRegistry';
+	import { createStarterMap, mapSlotStore } from '$lib/engine/MapSlotStore';
 	import { networkManager } from '$lib/net/NetworkManager';
+	import { t } from '$lib/i18n';
 	import type { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
 	import ModePortal from '$lib/components/ModePortal.svelte';
 	import TopNavbar from '$lib/components/TopNavbar.svelte';
 	import YegeneticsScene from '$lib/components/YegeneticsScene.svelte';
 	import Timeline2D from '$lib/components/Timeline2D.svelte';
 	import ArcadeScene from '$lib/components/ArcadeScene.svelte';
+	import CustomWorldScene from '$lib/components/CustomWorldScene.svelte';
 	import FullscreenReader from '$lib/components/FullscreenReader.svelte';
 	import HelpModal from '$lib/components/HelpModal.svelte';
 	import ModeTransition from '$lib/components/ModeTransition.svelte';
@@ -18,6 +21,8 @@
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 	import GlobalWorldHud from '$lib/components/GlobalWorldHud.svelte';
 	import SaveProfileModal from '$lib/components/SaveProfileModal.svelte';
+	import PortalSlotModal from '$lib/components/PortalSlotModal.svelte';
+	import GameMenuModal from '$lib/components/GameMenuModal.svelte';
 
 	let worldRef: YegeneticsWorld | null = null;
 	let entering2dFrom3d = $state(false);
@@ -29,7 +34,56 @@
 		if (appState.saveTamperDetected) {
 			appState.showToast('Signed save integrity check failed — reset to sealed defaults.', 4200);
 		}
-		return initCommandNetworkBridge();
+		const unsubBridge = initCommandNetworkBridge();
+		const unsubMap = networkManager.onCustomMapReceived((ev) => {
+			appState.pendingP2pMap = { fromName: ev.fromName, map: ev.map, receivedAt: Date.now() };
+			appState.showToast(`[${ev.fromName}] ${ev.map.name} (.json)`, 3400);
+		});
+
+		const onGlobalKeyDown = (e: KeyboardEvent) => {
+			if (e.key !== 'Escape') return;
+			if (typeof document !== 'undefined' && document.pointerLockElement) return;
+			if (appState.readerItemId) return;
+			if (appState.terminalOpen) {
+				appState.terminalOpen = false;
+				return;
+			}
+			if (appState.helpOpen) {
+				appState.helpOpen = false;
+				return;
+			}
+			if (appState.saveModalOpen) {
+				appState.saveModalOpen = false;
+				return;
+			}
+			if (appState.portalModalOpen) {
+				appState.portalModalOpen = false;
+				return;
+			}
+			if (appState.netDrawerOpen) {
+				appState.netDrawerOpen = false;
+				return;
+			}
+			if (appState.pdfMenuOpen) {
+				appState.pdfMenuOpen = false;
+				return;
+			}
+			if (appState.gameMenuOpen) {
+				appState.gameMenuOpen = false;
+				return;
+			}
+			if (appState.mode !== 'portal') {
+				appState.gameMenuTab = 'system';
+				appState.gameMenuOpen = true;
+			}
+		};
+
+		window.addEventListener('keydown', onGlobalKeyDown);
+		return () => {
+			unsubBridge();
+			unsubMap();
+			window.removeEventListener('keydown', onGlobalKeyDown);
+		};
 	});
 
 	$effect(() => {
@@ -46,11 +100,16 @@
 		return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	}
 
-	async function switchMode(target: '3d' | '2d' | 'arcade' | 'portal') {
+	async function switchMode(target: '3d' | '2d' | 'arcade' | 'portal' | 'custom') {
 		if (target === appState.mode || appState.transition !== 'idle') return;
 		appState.pdfMenuOpen = false;
 
-		if (target === 'portal' || target === 'arcade') {
+		if (target === 'custom' && !appState.activeCustomMap) {
+			appState.activeCustomMap = createStarterMap('stunt');
+			appState.customStartInBuilder = true;
+		}
+
+		if (target === 'portal' || target === 'arcade' || target === 'custom') {
 			entering2dFrom3d = false;
 			entering3dFrom2d = false;
 			exiting2dTo3d = false;
@@ -119,7 +178,54 @@
 		<Timeline2D enteringFrom3d={entering2dFrom3d} exitingTo3d={exiting2dTo3d} />
 	{:else if appState.mode === 'arcade'}
 		<ArcadeScene onExitTo3d={() => switchMode('3d')} />
+	{:else if appState.mode === 'custom'}
+		<CustomWorldScene onExitTo3d={() => switchMode('3d')} />
 	{/if}
+{/if}
+
+{#if appState.pendingP2pMap}
+	{@const invite = appState.pendingP2pMap}
+	<div class="p2p-map-banner" role="dialog" aria-label={t('builder.p2pInviteTitle', appState.lang)}>
+		<div class="invite-info">
+			<strong>{t('builder.p2pInviteTitle', appState.lang)}</strong>
+			<span>[{invite.fromName}] → {invite.map.name} ({invite.map.objects.length} OBJ)</span>
+		</div>
+		<div class="invite-actions">
+			<button
+				type="button"
+				class="inv-btn join"
+				onclick={() => {
+					appState.pendingP2pMap = null;
+					appState.openCustomMap(invite.map, { slotIndex: null, builder: false });
+				}}
+			>
+				{t('builder.joinNow', appState.lang)}
+			</button>
+			<button
+				type="button"
+				class="inv-btn save"
+				onclick={() => {
+					const rawEmpty = mapSlotStore.findFirstEmptySlot();
+					const emptyIdx = rawEmpty >= 0 ? rawEmpty : 0;
+					mapSlotStore.setSlot(emptyIdx, invite.map);
+					appState.notifyPortalSlotsChanged();
+					appState.pendingP2pMap = null;
+					appState.openCustomMap(invite.map, { slotIndex: emptyIdx, builder: false });
+				}}
+			>
+				{t('builder.saveAndJoin', appState.lang)}
+			</button>
+			<button
+				type="button"
+				class="inv-btn"
+				onclick={() => {
+					appState.pendingP2pMap = null;
+				}}
+			>
+				{t('builder.dismiss', appState.lang)}
+			</button>
+		</div>
+	</div>
 {/if}
 
 {#if appState.toastMessage}
@@ -130,6 +236,8 @@
 <FullscreenReader />
 <GlobalWorldHud />
 <SaveProfileModal />
+<PortalSlotModal />
+<GameMenuModal onSwitchMode={switchMode} />
 <HelpModal />
 <TerminalOverlay />
 <PwaManager />
@@ -153,5 +261,62 @@
 		max-width: 92vw;
 		text-align: center;
 		box-shadow: 0 0 22px rgba(255, 158, 0, 0.35);
+	}
+
+	.p2p-map-banner {
+		position: fixed;
+		right: 16px;
+		bottom: 18px;
+		z-index: 920;
+		max-width: min(400px, 92vw);
+		padding: 12px 14px;
+		border-radius: 12px;
+		background: rgba(3, 15, 26, 0.96);
+		border: 1px solid rgba(0, 255, 157, 0.65);
+		box-shadow: 0 12px 32px rgba(0, 0, 0, 0.8), 0 0 20px rgba(0, 255, 157, 0.22);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		font-family: var(--font-mono);
+		color: #d8fff0;
+	}
+
+	.invite-info {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 0.78rem;
+	}
+
+	.invite-info strong {
+		color: #00ff9d;
+	}
+
+	.invite-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.inv-btn {
+		padding: 6px 10px;
+		border-radius: 6px;
+		border: 1px solid rgba(0, 240, 255, 0.4);
+		background: rgba(0, 24, 38, 0.85);
+		color: #cdefff;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		cursor: pointer;
+	}
+
+	.inv-btn.join {
+		border-color: rgba(0, 255, 157, 0.75);
+		background: rgba(0, 255, 157, 0.16);
+		color: #b5ffe1;
+	}
+
+	.inv-btn.save {
+		border-color: rgba(0, 240, 255, 0.75);
+		color: var(--neon-cyan);
 	}
 </style>

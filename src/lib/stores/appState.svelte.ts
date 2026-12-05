@@ -8,6 +8,7 @@ import {
 	encodeSignedSave,
 	type PlayerSaveProfile
 } from '$lib/engine/SaveProfileCodec';
+import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
@@ -117,6 +118,15 @@ class AppState {
 	resumeFpsOnClose = $state<boolean>(false);
 	helpOpen = $state<boolean>(false);
 	terminalOpen = $state<boolean>(false);
+	gameMenuOpen = $state<boolean>(false);
+	gameMenuTab = $state<'system' | 'controls'>('system');
+	portalModalOpen = $state<boolean>(false);
+	portalModalFocusSlot = $state<number | null>(null);
+	activeCustomMap = $state<WorldMapSchema | null>(null);
+	activeCustomSlotIndex = $state<number | null>(null);
+	customStartInBuilder = $state<boolean>(false);
+	pendingP2pMap = $state<{ fromName: string; map: WorldMapSchema; receivedAt: number } | null>(null);
+	portalSlotsVersion = $state<number>(0);
 	fpsLock = $state<boolean>(false);
 	sprinting = $state<boolean>(false);
 	crouching = $state<boolean>(false);
@@ -410,6 +420,52 @@ class AppState {
 			this.arcadeUnlockedIds = [...this.arcadeUnlockedIds, id];
 			this.persistSaveNow();
 		}
+	}
+
+	/**
+	 * Smart Pause: pauses simulation only when playing solo; in multiplayer keeps simulation alive
+	 * while blocking local movement/camera input during ESC Game Menu.
+	 */
+	shouldPauseSimulation(): boolean {
+		if (
+			this.readerItemId ||
+			this.helpOpen ||
+			this.terminalOpen ||
+			this.saveModalOpen ||
+			this.portalModalOpen
+		) {
+			return true;
+		}
+		if (this.gameMenuOpen && this.netPeerCount === 0) {
+			return true;
+		}
+		return false;
+	}
+
+	isInputBlocked(): boolean {
+		return Boolean(
+			this.readerItemId ||
+				this.helpOpen ||
+				this.terminalOpen ||
+				this.saveModalOpen ||
+				this.portalModalOpen ||
+				this.netDrawerOpen ||
+				this.gameMenuOpen
+		);
+	}
+
+	openCustomMap(map: WorldMapSchema, options?: { slotIndex?: number | null; builder?: boolean }) {
+		this.activeCustomMap = map;
+		this.activeCustomSlotIndex = options?.slotIndex ?? null;
+		this.customStartInBuilder = Boolean(options?.builder);
+		this.portalModalOpen = false;
+		this.gameMenuOpen = false;
+		this.terminalOpen = false;
+		this.mode = 'custom';
+	}
+
+	notifyPortalSlotsChanged() {
+		this.portalSlotsVersion += 1;
 	}
 
 	updateCombatHud(next: GlobalCombatHudState) {

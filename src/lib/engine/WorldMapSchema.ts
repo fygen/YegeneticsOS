@@ -4,7 +4,7 @@ import type { WorldRuleConfig } from './WorldRules.ts';
 export const MAX_MAP_OBJECTS = 2000;
 export const MAX_MAP_BOTS = 6;
 
-export type MapObjectKind = 'cube' | 'pillar' | 'wall' | 'platform' | 'ramp' | 'jump-pad';
+export type MapObjectKind = 'cube' | 'pillar' | 'wall' | 'platform' | 'ramp' | 'slope' | 'jump-pad';
 
 export interface MapObjectDef {
 	id?: string;
@@ -73,7 +73,7 @@ export interface WorldMapSchema {
 	bots?: BotSpawnSpec[];
 }
 
-const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'jump-pad']);
+const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
 const VALID_MODES = new Set(['sandbox', 'disc', 'moto', 'purge']);
 
 function isFiniteNum(v: unknown): v is number {

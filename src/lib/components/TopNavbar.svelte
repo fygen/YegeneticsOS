@@ -20,14 +20,16 @@
 		QrCode,
 		Maximize2,
 		Minimize2,
-		Save
+		Save,
+		Layers,
+		Menu
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { withBase } from '$lib/utils/markdown';
 
 	interface Props {
-		onSwitchMode: (target: '3d' | '2d' | 'arcade' | 'portal') => void;
+		onSwitchMode: (target: '3d' | '2d' | 'arcade' | 'portal' | 'custom') => void;
 	}
 
 	let { onSwitchMode }: Props = $props();
@@ -130,32 +132,40 @@
 				<GitBranch size={15} />
 				<span>{t('nav.to2d', appState.lang)}</span>
 			</button>
+		{:else if appState.mode === 'custom'}
+			<button
+				type="button"
+				class="nav-btn"
+				onclick={() => appState.cycleQuality()}
+				title={t('quality.label', appState.lang)}
+			>
+				<Gauge size={14} />
+				<span class="hide-sm">{t(`quality.${appState.quality}`, appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-cyan" onclick={() => onSwitchMode('3d')}>
+				<Box size={15} />
+				<span>{t('nav.to3d', appState.lang)}</span>
+			</button>
+
+			<button type="button" class="nav-btn neon-violet" onclick={() => onSwitchMode('arcade')}>
+				<Gamepad2 size={15} />
+				<span>{t('nav.arcade', appState.lang)}</span>
+			</button>
 		{/if}
 
 		<button
 			type="button"
-			class="nav-btn net-pill"
-			class:net-online={appState.netPeerCount > 0}
+			class="nav-btn neon-cyan"
 			onclick={() => {
-				appState.netDrawerOpen = true;
+				appState.portalModalFocusSlot = null;
+				appState.portalModalOpen = true;
 				appState.pdfMenuOpen = false;
 			}}
-			title={t('net.title', appState.lang)}
+			title={t('portals.navTitle', appState.lang)}
 		>
-			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
-				<QrCode size={14} />
-			{:else}
-				<Wifi size={14} />
-			{/if}
-			<span>
-				{#if appState.netMode === 'offline'}
-					{t('net.pillSolo', appState.lang)}
-				{:else if appState.netPeerCount > 0}
-					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
-				{:else}
-					{appState.netRoomLabel || 'Wi-Fi'}
-				{/if}
-			</span>
+			<Layers size={14} />
+			<span class="hide-xs">{t('portals.navLabel', appState.lang)}</span>
 		</button>
 
 		<button
@@ -175,32 +185,6 @@
 
 		<button
 			type="button"
-			class="nav-btn net-pill"
-			class:net-online={appState.netPeerCount > 0}
-			onclick={() => {
-				appState.netDrawerOpen = true;
-				appState.pdfMenuOpen = false;
-			}}
-			title={t('net.title', appState.lang)}
-		>
-			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
-				<QrCode size={14} />
-			{:else}
-				<Wifi size={14} />
-			{/if}
-			<span>
-				{#if appState.netMode === 'offline'}
-					{t('net.pillSolo', appState.lang)}
-				{:else if appState.netPeerCount > 0}
-					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
-				{:else}
-					{appState.netRoomLabel || 'Wi-Fi'}
-				{/if}
-			</span>
-		</button>
-
-		<button
-			type="button"
 			class="nav-btn icon-only"
 			class:active-pill={appState.musicEnabled}
 			onclick={() => appState.toggleMusic()}
@@ -208,32 +192,6 @@
 			aria-label="Toggle Ambient Synth"
 		>
 			<Music size={14} />
-		</button>
-
-		<button
-			type="button"
-			class="nav-btn net-pill"
-			class:net-online={appState.netPeerCount > 0}
-			onclick={() => {
-				appState.netDrawerOpen = true;
-				appState.pdfMenuOpen = false;
-			}}
-			title={t('net.title', appState.lang)}
-		>
-			{#if appState.netMode === 'qr-host' || appState.netMode === 'qr-guest'}
-				<QrCode size={14} />
-			{:else}
-				<Wifi size={14} />
-			{/if}
-			<span>
-				{#if appState.netMode === 'offline'}
-					{t('net.pillSolo', appState.lang)}
-				{:else if appState.netPeerCount > 0}
-					{appState.netRoomLabel || 'P2P'}: {appState.netPeerCount + 1}{appState.netAvgPing > 0 ? ` · ${appState.netAvgPing}ms` : ''}
-				{:else}
-					{appState.netRoomLabel || 'Wi-Fi'}
-				{/if}
-			</span>
 		</button>
 
 		<button
@@ -368,6 +326,19 @@
 		<button
 			type="button"
 			class="nav-btn icon-only"
+			onclick={() => {
+				appState.gameMenuOpen = !appState.gameMenuOpen;
+				appState.pdfMenuOpen = false;
+			}}
+			aria-label={t('menu.title', appState.lang)}
+			title={`${t('menu.title', appState.lang)} [ESC]`}
+		>
+			<Menu size={15} />
+		</button>
+
+		<button
+			type="button"
+			class="nav-btn icon-only"
 			onclick={() => onSwitchMode('portal')}
 			aria-label={t('nav.portal', appState.lang)}
 			title={t('nav.portal', appState.lang)}
@@ -419,11 +390,17 @@
 		align-items: center;
 		gap: 6px;
 		flex: 1 1 auto;
-		justify-content: flex-end;
+		justify-content: flex-start;
 		min-width: 0;
 		overflow-x: auto;
+		overflow-y: hidden;
+		touch-action: pan-x;
 		scrollbar-width: none;
 		-webkit-overflow-scrolling: touch;
+	}
+
+	.nav-right > :global(:first-child) {
+		margin-left: auto;
 	}
 
 	.nav-right::-webkit-scrollbar {
@@ -467,6 +444,7 @@
 	.nav-btn {
 		display: inline-flex;
 		align-items: center;
+		flex-shrink: 0;
 		gap: 5px;
 		height: 34px;
 		padding: 0 9px;
@@ -538,12 +516,13 @@
 
 	.pdf-dropdown-wrap {
 		position: relative;
+		flex-shrink: 0;
 	}
 
 	.pdf-menu {
-		position: absolute;
-		top: 42px;
-		right: 0;
+		position: fixed;
+		top: 58px;
+		right: 16px;
 		min-width: 255px;
 		background: rgba(2, 10, 18, 0.98);
 		border: 1px solid rgba(0, 240, 255, 0.55);

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { controlBindings } from '$lib/engine/ControlBindings';
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent } from '$lib/engine/AiBotManager';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
@@ -263,7 +264,7 @@ export class DiscArena3D implements SceneRuntime {
 			onLand: (imp) => soundEngine.playLand(imp),
 			onSlide: () => soundEngine.playSlide(),
 			onMantle: () => soundEngine.playMantle(),
-			isPaused: () => this.isFrozen()
+			isPaused: () => this.isInputFrozen()
 		});
 		this.controls.setBounds(-ARENA_HALF + 0.75, ARENA_HALF - 0.75, -ARENA_HALF + 0.75, ARENA_HALF - 0.75);
 		this.controls.setPose(0, 1.75, 11.2, 0, -0.02);
@@ -346,7 +347,17 @@ export class DiscArena3D implements SceneRuntime {
 	}
 
 	private isFrozen(): boolean {
-		return this.externalPaused || this.pausedHidden || this.contextLost || Boolean(this.options.isModalOpen?.());
+		return (
+			this.externalPaused ||
+			this.pausedHidden ||
+			this.contextLost ||
+			appState.shouldPauseSimulation() ||
+			(appState.netPeerCount === 0 && Boolean(this.options.isModalOpen?.()))
+		);
+	}
+
+	private isInputFrozen(): boolean {
+		return this.isFrozen() || appState.isInputBlocked() || Boolean(this.options.isModalOpen?.());
 	}
 
 	private targetDpr(q: QualityLevel): number {
@@ -1431,13 +1442,13 @@ export class DiscArena3D implements SceneRuntime {
 	};
 
 	private onKeyDown = (e: KeyboardEvent) => {
-		if (this.isFrozen()) return;
+		if (this.isInputFrozen()) return;
 		const activeTag = document.activeElement?.tagName;
 		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-		if (e.code === 'KeyQ' || e.key.toLowerCase() === 'q') {
+		if (controlBindings.matchesAction('parry', e)) {
 			e.preventDefault();
 			this.triggerParry();
-		} else if ((e.code === 'KeyV' || e.key.toLowerCase() === 'v') && this.vehicles.isMounted()) {
+		} else if (controlBindings.matchesAction('camera', e) && this.vehicles.isMounted()) {
 			e.preventDefault();
 			this.toggleVehicleCamera();
 		}

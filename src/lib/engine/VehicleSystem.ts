@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
-import type { BoxObstacle } from '$lib/three/ControlsManager';
+import { computeObstacleSurfaceY, type BoxObstacle } from '$lib/engine/SlopeMath';
 import type { GravityMode, VehicleKind } from '$lib/types';
 
 export interface VehicleEntity {
@@ -11,6 +11,9 @@ export interface VehicleEntity {
 	velY: number;
 	speed: number;
 	roll: number;
+	wasOnSlope: boolean;
+	lastSlopeRatio: number;
+	lastSlopeTopY: number;
 	color: string;
 	group: THREE.Group;
 	wheelMeshes: THREE.Mesh[];
@@ -119,6 +122,9 @@ export class PulseCycleManager {
 			velY: 0,
 			speed: 0,
 			roll: 0,
+			wasOnSlope: false,
+			lastSlopeRatio: 0.45,
+			lastSlopeTopY: 0,
 			color,
 			group,
 			wheelMeshes: [frontWheel, rearWheel]
@@ -281,11 +287,25 @@ export class PulseCycleManager {
 			active.speed *= 0.35;
 		}
 
-		// Vertical physics + Energy Hop + Gravity compatibility
+		// Vertical physics + Slope Ramp Launch + Energy Hop + Gravity compatibility
 		const g = gravityMode === 'normal' ? -20 : gravityMode === 'low' ? -7.2 : -1.5;
-		const supportY = this.getSupportY(active.pos.x, active.pos.z, active.pos.y, obstacles);
+		const support = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles);
+		const supportY = support.y;
 
-		if (input.jumpPressed && active.pos.y <= supportY + 0.14) {
+		if (support.onSlope) {
+			active.wasOnSlope = true;
+			active.lastSlopeRatio = support.slopeRatio;
+			active.lastSlopeTopY = support.slopeTopY;
+		} else if (active.wasOnSlope) {
+			active.wasOnSlope = false;
+			if (Math.abs(active.speed) > 5.5 && active.pos.y >= active.lastSlopeTopY - 0.65 && supportY < active.pos.y - 0.15) {
+				const launchVy = Math.min(18.5, Math.abs(active.speed) * active.lastSlopeRatio * 1.15);
+				active.velY = Math.max(active.velY, launchVy);
+				soundEngine.playBoostPulse();
+			}
+		}
+
+		if (input.jumpPressed && active.pos.y <= supportY + 0.16) {
 			if (energyOpts.hasInfiniteEnergy || energyOpts.consumeEnergy(14)) {
 				active.velY = (gravityMode === 'zero' ? 6.2 : 9.4) * energyOpts.jumpMul;
 				soundEngine.playJump();
@@ -298,7 +318,7 @@ export class PulseCycleManager {
 				active.velY *= Math.pow(0.9, clampedDt * 10);
 			}
 			active.pos.y += active.velY * clampedDt;
-			const landedY = this.getSupportY(active.pos.x, active.pos.z, active.pos.y, obstacles);
+			const landedY = this.getSupportInfo(active.pos.x, active.pos.z, active.pos.y, obstacles).y;
 			if (active.pos.y <= landedY) {
 				active.pos.y = landedY;
 				active.velY = 0;
@@ -310,6 +330,12 @@ export class PulseCycleManager {
 
 		active.group.rotation.y = active.yaw;
 		active.group.rotation.z = active.roll;
+		const targetPitch = support.onSlope
+			? Math.min(0.46, support.slopeRatio * 0.58)
+			: active.pos.y > supportY + 0.12
+				? THREE.MathUtils.clamp(active.velY * 0.028, -0.28, 0.36)
+				: 0;
+		active.group.rotation.x += (targetPitch - active.group.rotation.x) * Math.min(1, clampedDt * 12);
 		for (let i = 0; i < active.wheelMeshes.length; i++) {
 			active.wheelMeshes[i].rotation.x -= active.speed * clampedDt * 2.1;
 		}
@@ -360,23 +386,46 @@ export class PulseCycleManager {
 	private collidesBox(x: number, z: number, y: number, r: number, obstacles: BoxObstacle[]): boolean {
 		for (let i = 0; i < obstacles.length; i++) {
 			const o = obstacles[i];
-			if (y >= o.topY - 0.28) continue;
 			if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ) {
+				const surfY = computeObstacleSurfaceY(x, z, o);
+				const stepTol = o.slopeDirX !== undefined ? 0.78 : 0.28;
+				if (y >= surfY - stepTol) continue;
 				return true;
 			}
 		}
 		return false;
 	}
 
-	private getSupportY(x: number, z: number, y: number, obstacles: BoxObstacle[]): number {
+	private getSupportInfo(
+		x: number,
+		z: number,
+		y: number,
+		obstacles: BoxObstacle[]
+	): { y: number; onSlope: boolean; slopeRatio: number; slopeTopY: number } {
 		let best = 0;
+		let onSlope = false;
+		let slopeRatio = 0.45;
+		let slopeTopY = 0;
 		for (let i = 0; i < obstacles.length; i++) {
 			const o = obstacles[i];
-			if (x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ && y >= o.topY - 0.4) {
-				if (o.topY > best) best = o.topY;
+			if (x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ) {
+				const surfY = computeObstacleSurfaceY(x, z, o);
+				const tol = o.slopeDirX !== undefined ? 0.95 : 0.4;
+				if (y >= surfY - tol && surfY > best) {
+					best = surfY;
+					if (o.slopeDirX !== undefined && o.slopeDirZ !== undefined) {
+						onSlope = true;
+						const runLen =
+							Math.abs(o.slopeDirX) * (o.maxX - o.minX) + Math.abs(o.slopeDirZ) * (o.maxZ - o.minZ) || 1;
+						slopeRatio = (o.topY - (o.baseY ?? 0)) / runLen;
+						slopeTopY = o.topY;
+					} else {
+						onSlope = false;
+					}
+				}
 			}
 		}
-		return best;
+		return { y: best, onSlope, slopeRatio, slopeTopY };
 	}
 
 	dispose(): void {

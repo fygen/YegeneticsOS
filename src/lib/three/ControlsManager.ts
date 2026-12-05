@@ -1,14 +1,10 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
+import { controlBindings } from '$lib/engine/ControlBindings';
+import { computeObstacleSurfaceY, type BoxObstacle } from '$lib/engine/SlopeMath';
 import type { GravityMode } from '$lib/types';
 
-export interface BoxObstacle {
-	minX: number;
-	maxX: number;
-	minZ: number;
-	maxZ: number;
-	topY: number;
-}
+export { computeObstacleSurfaceY, type BoxObstacle };
 
 export interface ControlsCallbacks {
 	onInteract?: () => void;
@@ -96,6 +92,7 @@ export class ControlsManager {
 	private jumpMul = 1;
 	private externalDrive = false;
 	private externalJumpQueued = false;
+	private flyMode = false;
 
 	constructor(camera: THREE.PerspectiveCamera, domContainer: HTMLElement, callbacks: ControlsCallbacks = {}) {
 		this.camera = camera;
@@ -128,6 +125,18 @@ export class ControlsManager {
 		if (!active) {
 			this.externalJumpQueued = false;
 		}
+	}
+
+	setFlyMode(active: boolean) {
+		this.flyMode = active;
+		if (active) {
+			this.velY = 0;
+			this.grounded = false;
+		}
+	}
+
+	isFlyMode(): boolean {
+		return this.flyMode;
 	}
 
 	consumeJumpPress(): boolean {
@@ -217,11 +226,14 @@ export class ControlsManager {
 		}
 	}
 
-	addLookDelta(dx: number, dy: number) {
+	addLookDelta(dx: number, dy: number, isTouch = false) {
 		if (this.callbacks.isPaused?.()) return;
-		const sensitivity = 0.0042;
+		const cfg = controlBindings.getConfig();
+		const sensMul = isTouch ? cfg.touchSensitivity : cfg.mouseSensitivity;
+		const sensitivity = 0.0042 * sensMul;
+		const ySign = cfg.invertY ? -1 : 1;
 		this.targetYaw -= dx * sensitivity;
-		this.targetPitch = Math.max(-1.32, Math.min(1.15, this.targetPitch - dy * sensitivity));
+		this.targetPitch = Math.max(-1.32, Math.min(1.15, this.targetPitch - dy * sensitivity * ySign));
 	}
 
 	triggerJump() {
@@ -306,15 +318,13 @@ export class ControlsManager {
 
 	private onKeyDown = (e: KeyboardEvent) => {
 		soundEngine.unlock();
-		const keyLower = e.key.toLowerCase();
-		const code = e.code;
 
-		if (code === 'ShiftLeft' || code === 'ShiftRight') {
+		if (controlBindings.matchesAction('sprint', e)) {
 			this.shiftHeld = true;
 		}
 
-		// Backquote toggles live 3D Terminal even from 3D play
-		if (code === 'Backquote' || e.key === '`' || e.key === '~') {
+		// Configurable terminal toggle key (Backquote default) even during FPS lock
+		if (controlBindings.matchesAction('terminal', e)) {
 			const activeTag = document.activeElement?.tagName;
 			if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
 				e.preventDefault();
@@ -328,7 +338,7 @@ export class ControlsManager {
 		const activeTag = document.activeElement?.tagName;
 		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
 
-		if (code === 'KeyW' || keyLower === 'w' || code === 'ArrowUp') {
+		if (controlBindings.matchesAction('forward', e)) {
 			if (!this.keys.has('forward')) {
 				const now = performance.now();
 				if (now - this.lastWTapTime < 260) {
@@ -337,48 +347,48 @@ export class ControlsManager {
 				this.lastWTapTime = now;
 			}
 			this.keys.add('forward');
-		} else if (code === 'KeyS' || keyLower === 's' || code === 'ArrowDown') {
+		} else if (controlBindings.matchesAction('backward', e)) {
 			this.keys.add('backward');
-		} else if (code === 'KeyA' || keyLower === 'a' || code === 'ArrowLeft') {
+		} else if (controlBindings.matchesAction('left', e)) {
 			this.keys.add('left');
-		} else if (code === 'KeyD' || keyLower === 'd' || code === 'ArrowRight') {
+		} else if (controlBindings.matchesAction('right', e)) {
 			this.keys.add('right');
-		} else if (code === 'KeyC' || keyLower === 'c' || code === 'ControlLeft' || code === 'ControlRight') {
+		} else if (controlBindings.matchesAction('crouch', e)) {
 			if (!this.crouchHeld) {
 				this.crouchHeld = true;
-				this.tryTriggerSlide();
+				if (!this.flyMode) this.tryTriggerSlide();
 			}
-		} else if (code === 'Space' || e.key === ' ') {
+		} else if (controlBindings.matchesAction('jump', e)) {
 			e.preventDefault();
-			this.triggerJump();
-		} else if (code === 'KeyE' || keyLower === 'e') {
+			this.keys.add('up');
+			if (!this.flyMode) this.triggerJump();
+		} else if (controlBindings.matchesAction('interact', e)) {
 			e.preventDefault();
 			this.callbacks.onInteract?.();
-		} else if (code === 'KeyF' || keyLower === 'f') {
+		} else if (controlBindings.matchesAction('fpsLock', e)) {
 			e.preventDefault();
 			this.togglePointerLock();
 		}
 	};
 
 	private onKeyUp = (e: KeyboardEvent) => {
-		const keyLower = e.key.toLowerCase();
-		const code = e.code;
-
-		if (code === 'ShiftLeft' || code === 'ShiftRight') {
+		if (controlBindings.matchesAction('sprint', e)) {
 			this.shiftHeld = false;
 		}
-		if (code === 'KeyC' || keyLower === 'c' || code === 'ControlLeft' || code === 'ControlRight') {
+		if (controlBindings.matchesAction('crouch', e)) {
 			this.crouchHeld = false;
 		}
-
-		if (code === 'KeyW' || keyLower === 'w' || code === 'ArrowUp') {
+		if (controlBindings.matchesAction('jump', e)) {
+			this.keys.delete('up');
+		}
+		if (controlBindings.matchesAction('forward', e)) {
 			this.keys.delete('forward');
 			this.doubleWTapSprint = false;
-		} else if (code === 'KeyS' || keyLower === 's' || code === 'ArrowDown') {
+		} else if (controlBindings.matchesAction('backward', e)) {
 			this.keys.delete('backward');
-		} else if (code === 'KeyA' || keyLower === 'a' || code === 'ArrowLeft') {
+		} else if (controlBindings.matchesAction('left', e)) {
 			this.keys.delete('left');
-		} else if (code === 'KeyD' || keyLower === 'd' || code === 'ArrowRight') {
+		} else if (controlBindings.matchesAction('right', e)) {
 			this.keys.delete('right');
 		}
 	};
@@ -561,7 +571,16 @@ export class ControlsManager {
 			}
 		}
 
-		// Vertical physics + 3D roof platform support
+		if (this.flyMode) {
+			const climb = (this.keys.has('up') ? 1 : 0) - (this.crouchHeld ? 1 : 0);
+			this.feetY = Math.max(0, Math.min(48, this.feetY + climb * 10.5 * clampedDt));
+			this.velY = 0;
+			this.grounded = false;
+			this.camera.position.y = this.feetY + this.currentEyeHeight;
+			return;
+		}
+
+		// Vertical physics + 3D roof/slope platform support
 		const supportY = this.getSupportY(this.camera.position.x, this.camera.position.z, this.feetY);
 		if (!this.grounded || this.feetY > supportY + 0.01 || this.velY > 0) {
 			this.velY += this.gravity * clampedDt;
@@ -613,14 +632,12 @@ export class ControlsManager {
 		const margin = 0.28;
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];
-			if (
-				x + margin > obs.minX &&
-				x - margin < obs.maxX &&
-				z + margin > obs.minZ &&
-				z - margin < obs.maxZ &&
-				feetY >= obs.topY - 0.35
-			) {
-				if (obs.topY > bestY) bestY = obs.topY;
+			if (x + margin > obs.minX && x - margin < obs.maxX && z + margin > obs.minZ && z - margin < obs.maxZ) {
+				const surfY = computeObstacleSurfaceY(x, z, obs);
+				const tol = obs.slopeDirX !== undefined ? 0.85 : 0.35;
+				if (feetY >= surfY - tol && surfY > bestY) {
+					bestY = surfY;
+				}
 			}
 		}
 		return bestY;
@@ -630,8 +647,10 @@ export class ControlsManager {
 		const r = this.playerRadius;
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];
-			if (feetY >= obs.topY - 0.25) continue; // Walking above prism roof
 			if (x + r > obs.minX && x - r < obs.maxX && z + r > obs.minZ && z - r < obs.maxZ) {
+				const surfY = computeObstacleSurfaceY(x, z, obs);
+				const stepTol = obs.slopeDirX !== undefined ? 0.72 : 0.25;
+				if (feetY >= surfY - stepTol) continue;
 				return obs;
 			}
 		}

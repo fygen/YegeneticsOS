@@ -16,6 +16,8 @@ import type {
 	WorldPresetId,
 	WorldRulePacket
 } from '$lib/types';
+import { MapTransferAssembler, splitMapIntoChunks } from '$lib/engine/MapTransferCodec';
+import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
 import { resolveAutoWifiRoomId, TrysteroTransport } from './TrysteroTransport';
 
@@ -101,6 +103,8 @@ class NetworkManager {
 	private entitySpawnListeners = new Set<(pkt: EntitySpawnPacket) => void>();
 	private ruleListeners = new Set<(pkt: WorldRulePacket) => void>();
 	private botListeners = new Set<(pkt: BotSyncPacket) => void>();
+	private customMapListeners = new Set<(ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void>();
+	private mapAssembler = new MapTransferAssembler();
 
 	constructor() {
 		if (typeof window !== 'undefined') {
@@ -242,6 +246,38 @@ class NetworkManager {
 	onBotSync(cb: (pkt: BotSyncPacket) => void): () => void {
 		this.botListeners.add(cb);
 		return () => this.botListeners.delete(cb);
+	}
+
+	onCustomMapReceived(cb: (ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void): () => void {
+		this.customMapListeners.add(cb);
+		return () => this.customMapListeners.delete(cb);
+	}
+
+	broadcastCustomMap(map: WorldMapSchema, autoPull = false): boolean {
+		if (this.mode === 'offline' || this.peers.size === 0) return false;
+		const chunks = splitMapIntoChunks(map, this.nickname, autoPull);
+		chunks.forEach((c, idx) => {
+			setTimeout(() => {
+				if (this.mode === 'offline') return;
+				this.sendPacket(
+					{
+						k: 'mchunk',
+						id: this.localId,
+						fn: c.fromName,
+						tx: c.txId,
+						ci: c.chunkIndex,
+						ct: c.totalChunks,
+						mn: c.mapName,
+						mm: c.mapMode,
+						ap: c.autoPull ? 1 : 0,
+						cs: c.checksum,
+						d: c.data
+					},
+					false
+				);
+			}, idx * 14);
+		});
+		return true;
 	}
 
 	broadcastWorldRule(pkt: Omit<WorldRulePacket, 'fromName'>): void {
@@ -837,6 +873,26 @@ class NetworkManager {
 				color: typeof packet.cl === 'string' && packet.cl ? packet.cl : undefined
 			};
 			for (const cb of this.botListeners) cb(pkt);
+			return;
+		}
+
+		if (kind === 'mchunk') {
+			const res = this.mapAssembler.pushChunk({
+				txId: String(packet.tx || ''),
+				fromName: String(packet.fn || 'Peer'),
+				chunkIndex: Number(packet.ci ?? -1),
+				totalChunks: Number(packet.ct ?? 0),
+				mapName: String(packet.mn || 'Custom Map'),
+				mapMode: String(packet.mm || 'sandbox'),
+				autoPull: Boolean(packet.ap),
+				data: String(packet.d || ''),
+				checksum: String(packet.cs || '')
+			});
+			if (res.status === 'ready') {
+				for (const cb of this.customMapListeners) {
+					cb({ fromName: res.fromName, map: res.map, autoPull: res.autoPull });
+				}
+			}
 		}
 	}
 

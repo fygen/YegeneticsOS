@@ -153,7 +153,9 @@
 									appState.terminalOpen ||
 									appState.pdfMenuOpen ||
 									appState.netDrawerOpen ||
-									appState.saveModalOpen
+									appState.saveModalOpen ||
+									appState.portalModalOpen ||
+									appState.gameMenuOpen
 							)
 					});
 					arena3d.setGravityMode(appState.gravityMode);

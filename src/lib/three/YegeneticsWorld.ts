@@ -11,6 +11,8 @@ import {
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent, type BotInteractableNode } from '$lib/engine/AiBotManager';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { controlBindings } from '$lib/engine/ControlBindings';
+import { mapSlotStore } from '$lib/engine/MapSlotStore';
 import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
@@ -63,6 +65,8 @@ export interface WorldCallbacks {
 	onCrouchChange: (crouching: boolean) => void;
 	onToggleTerminal: () => void;
 	onEnterArcade?: () => void;
+	onOpenPortalSlot?: (slotIndex: number) => void;
+	onEnterCustomSlot?: (slotIndex: number) => void;
 	onLobbyDiscHud?: (hud: LobbyDiscHudState) => void;
 	onVehicleHud?: (hud: VehicleHudState) => void;
 	onTelemetry?: (stats: PerfTelemetry) => void;
@@ -112,6 +116,17 @@ export class YegeneticsWorld implements SceneRuntime {
 	private elapsedZeroG = 0;
 	private readonly arcadeGatePos = new THREE.Vector3(-5.6, 0, 2.2);
 	private arcadeGateTriggered = false;
+	private readonly customPortalPositions = [
+		new THREE.Vector3(10.5, 0, 9.0),
+		new THREE.Vector3(10.5, 0, 4.8),
+		new THREE.Vector3(10.5, 0, 0.6),
+		new THREE.Vector3(10.5, 0, -3.6),
+		new THREE.Vector3(10.5, 0, -7.8)
+	];
+	private customPortalsGroup: THREE.Group | null = null;
+	private portalDisposables: Array<{ dispose: () => void }> = [];
+	private portalInteractableMeshes: THREE.Mesh[] = [];
+	private lastPortalWalkIdx = -1;
 
 	private columns: ColumnNode[] = [];
 	private interactableMeshes: THREE.Mesh[] = [];
@@ -284,6 +299,9 @@ export class YegeneticsWorld implements SceneRuntime {
 						this.controls.exitPointerLock();
 						if (hit.itemId === '__arcade__') {
 							this.callbacks.onEnterArcade?.();
+						} else if (hit.itemId.startsWith('__portal_slot_')) {
+							const slotIdx = Number(hit.itemId.replace('__portal_slot_', ''));
+							if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
 						} else {
 							this.callbacks.onOpenFullscreen(hit.itemId, { autoVideo: hit.isVideo, fromFps: true });
 						}
@@ -316,7 +334,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			onSlide: () => soundEngine.playSlide(),
 			onMantle: () => soundEngine.playMantle(),
 			onToggleTerminal: () => this.callbacks.onToggleTerminal(),
-			isPaused: () => this.callbacks.isModalOpen() || this.cameraAnim !== null
+			isPaused: () => appState.isInputBlocked() || this.callbacks.isModalOpen() || this.cameraAnim !== null
 		});
 
 		this.controls.setPose(0, 1.75, 7.6, 0, -0.03);
@@ -627,6 +645,7 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.lobbyObstacles = obstacles;
 		this.createGroundPathRibbon(pathPoints);
 		this.createArcadeGate(lang);
+		this.buildCustomPortals(lang);
 		this.syncDynamicObstacles();
 	}
 
@@ -851,7 +870,129 @@ export class YegeneticsWorld implements SceneRuntime {
 		};
 	}
 
+	private clearCustomPortals() {
+		if (this.portalInteractableMeshes.length > 0) {
+			const toRemove = new Set(this.portalInteractableMeshes);
+			this.interactableMeshes = this.interactableMeshes.filter((m) => !toRemove.has(m));
+			this.portalInteractableMeshes = [];
+		}
+		if (this.customPortalsGroup) {
+			this.worldGroup.remove(this.customPortalsGroup);
+			this.customPortalsGroup = null;
+		}
+		for (const d of this.portalDisposables) d.dispose();
+		this.portalDisposables = [];
+	}
+
+	refreshCustomPortals() {
+		this.buildCustomPortals(this.storedLang);
+	}
+
+	private handlePortalSlotAction(slotIdx: number) {
+		const map = mapSlotStore.getSlot(slotIdx);
+		if (map) {
+			this.callbacks.onEnterCustomSlot?.(slotIdx);
+		} else {
+			this.callbacks.onOpenPortalSlot?.(slotIdx);
+		}
+	}
+
+	private buildCustomPortals(lang: LangCode) {
+		this.clearCustomPortals();
+		const group = new THREE.Group();
+		const slots = mapSlotStore.getSlots();
+		const pillarGeo = new THREE.BoxGeometry(0.22, 3.4, 0.22);
+		const topGeo = new THREE.BoxGeometry(2.7, 0.24, 0.26);
+		const portalGeo = new THREE.PlaneGeometry(2.14, 3.2);
+		const signGeo = new THREE.PlaneGeometry(2.9, 0.85);
+		this.portalDisposables.push(pillarGeo, topGeo, portalGeo, signGeo);
+
+		for (let i = 0; i < this.customPortalPositions.length; i++) {
+			const slotMap = slots[i];
+			const filled = Boolean(slotMap);
+			const accentHex = filled ? 0x00ff9d : 0x00a8cc;
+			const pos = this.customPortalPositions[i];
+
+			const gate = new THREE.Group();
+			gate.position.copy(pos);
+			gate.rotation.y = -Math.PI / 2;
+
+			const pillarMat = new THREE.MeshBasicMaterial({ color: accentHex });
+			const portalMat = new THREE.MeshBasicMaterial({
+				color: filled ? 0x00f0ff : 0x005870,
+				transparent: true,
+				opacity: filled ? 0.3 : 0.12,
+				side: THREE.DoubleSide
+			});
+
+			const leftP = new THREE.Mesh(pillarGeo, pillarMat);
+			leftP.position.set(-1.18, 1.7, 0);
+			const rightP = new THREE.Mesh(pillarGeo, pillarMat);
+			rightP.position.set(1.18, 1.7, 0);
+			const topBar = new THREE.Mesh(topGeo, pillarMat);
+			topBar.position.set(0, 3.46, 0);
+
+			const portalPlane = new THREE.Mesh(portalGeo, portalMat);
+			portalPlane.position.set(0, 1.65, 0);
+			const gateTitle = slotMap
+				? `SLOT ${i + 1}: ${slotMap.name} [${slotMap.mode.toUpperCase()}]`
+				: lang === 'tr'
+					? `PORTAL SLOT ${i + 1} (BOŞ - ATAMA YAP)`
+					: `PORTAL SLOT ${i + 1} (EMPTY - ASSIGN)`;
+			portalPlane.userData = {
+				itemId: `__portal_slot_${i}`,
+				title: gateTitle,
+				face: 'front',
+				hasVideo: false
+			};
+			this.interactableMeshes.push(portalPlane);
+			this.portalInteractableMeshes.push(portalPlane);
+
+			const canvas = document.createElement('canvas');
+			canvas.width = 512;
+			canvas.height = 148;
+			const c2d = canvas.getContext('2d')!;
+			c2d.fillStyle = filled ? '#04171d' : '#050c14';
+			c2d.fillRect(4, 6, 504, 136);
+			c2d.strokeStyle = filled ? '#00ff9d' : '#00a8cc';
+			c2d.lineWidth = 4;
+			c2d.strokeRect(4, 6, 504, 136);
+			c2d.fillStyle = filled ? '#b5ffe1' : '#85c6dd';
+			c2d.font = 'bold 28px ui-monospace, Menlo, monospace';
+			c2d.textAlign = 'center';
+			c2d.textBaseline = 'middle';
+			const topLine = slotMap
+				? `SLOT ${i + 1} // ${slotMap.name.slice(0, 20)}`
+				: `SLOT ${i + 1} // ${lang === 'tr' ? 'BOŞ PORTAL' : 'EMPTY PORTAL'}`;
+			const subLine = slotMap
+				? `${slotMap.mode.toUpperCase()} · ${slotMap.objects.length} OBJ`
+				: lang === 'tr'
+					? '[E] / TIKLA -> JSON ATA'
+					: '[E] / CLICK -> ASSIGN JSON';
+			c2d.fillText(topLine, 256, 52);
+			c2d.fillStyle = filled ? '#00f0ff' : '#5e96ad';
+			c2d.font = '22px ui-monospace, Menlo, monospace';
+			c2d.fillText(subLine, 256, 102);
+
+			const signTex = new THREE.CanvasTexture(canvas);
+			signTex.generateMipmaps = false;
+			signTex.minFilter = THREE.LinearFilter;
+			signTex.colorSpace = THREE.SRGBColorSpace;
+			const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
+			const signMesh = new THREE.Mesh(signGeo, signMat);
+			signMesh.position.set(0, 4.12, 0);
+
+			gate.add(leftP, rightP, topBar, portalPlane, signMesh);
+			group.add(gate);
+			this.portalDisposables.push(pillarMat, portalMat, signTex, signMat);
+		}
+
+		this.customPortalsGroup = group;
+		this.worldGroup.add(group);
+	}
+
 	private clearWorld() {
+		this.clearCustomPortals();
 		this.pathRibbonMat = null;
 		for (const col of this.columns) {
 			this.releaseColumnTextures(col);
@@ -915,6 +1056,11 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.callbacks.onEnterArcade?.();
 			return;
 		}
+		if (itemId.startsWith('__portal_slot_')) {
+			const slotIdx = Number(itemId.replace('__portal_slot_', ''));
+			if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
+			return;
+		}
 		const isVideoHotspot = face === 'left' && hasVideo && uvY > 0.3 && uvY < 0.85;
 		this.callbacks.onOpenFullscreen(itemId, { autoVideo: isVideoHotspot, fromFps: false });
 	}
@@ -941,6 +1087,11 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.controls.exitPointerLock();
 		if (target.itemId === '__arcade__') {
 			this.callbacks.onEnterArcade?.();
+			return;
+		}
+		if (target.itemId.startsWith('__portal_slot_')) {
+			const slotIdx = Number(target.itemId.replace('__portal_slot_', ''));
+			if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
 			return;
 		}
 		this.callbacks.onOpenFullscreen(target.itemId, { autoVideo: target.isVideo, fromFps: true });
@@ -1030,15 +1181,20 @@ export class YegeneticsWorld implements SceneRuntime {
 			const dt = this.clock.getDelta();
 			this.frameCounter++;
 
-			if (this.lobbyParryTimer > 0) this.lobbyParryTimer = Math.max(0, this.lobbyParryTimer - dt);
-			if (this.lobbyParryCooldown > 0) this.lobbyParryCooldown = Math.max(0, this.lobbyParryCooldown - dt);
-			if (this.lobbyHurtCooldown > 0) this.lobbyHurtCooldown = Math.max(0, this.lobbyHurtCooldown - dt);
-			if (this.lobbyDesyncTimer > 0) {
-				this.lobbyDesyncTimer = Math.max(0, this.lobbyDesyncTimer - dt);
-				if (this.lobbyDesyncTimer <= 0) {
-					this.controls.setPose(0, 1.75, 6, 0, -0.02);
-					soundEngine.playRespawn();
-					this.emitGlobalCombatHud(true);
+			const simPaused = appState.shouldPauseSimulation();
+			const inputBlocked = appState.isInputBlocked();
+
+			if (!simPaused) {
+				if (this.lobbyParryTimer > 0) this.lobbyParryTimer = Math.max(0, this.lobbyParryTimer - dt);
+				if (this.lobbyParryCooldown > 0) this.lobbyParryCooldown = Math.max(0, this.lobbyParryCooldown - dt);
+				if (this.lobbyHurtCooldown > 0) this.lobbyHurtCooldown = Math.max(0, this.lobbyHurtCooldown - dt);
+				if (this.lobbyDesyncTimer > 0) {
+					this.lobbyDesyncTimer = Math.max(0, this.lobbyDesyncTimer - dt);
+					if (this.lobbyDesyncTimer <= 0) {
+						this.controls.setPose(0, 1.75, 6, 0, -0.02);
+						soundEngine.playRespawn();
+						this.emitGlobalCombatHud(true);
+					}
 				}
 			}
 
@@ -1054,8 +1210,8 @@ export class YegeneticsWorld implements SceneRuntime {
 
 			let ridingBoosting = false;
 			let ridingSpeedKmh = 0;
-			if (this.lobbyDesyncTimer > 0) {
-				// Frozen briefly during DE-SYNCED respawn countdown
+			if (simPaused || this.lobbyDesyncTimer > 0) {
+				// Frozen during solo pause or DE-SYNCED respawn countdown
 			} else if (this.cameraAnim) {
 				const elapsed = performance.now() - this.cameraAnim.startTime;
 				const rawT = Math.min(1, elapsed / this.cameraAnim.duration);
@@ -1069,7 +1225,7 @@ export class YegeneticsWorld implements SceneRuntime {
 					this.cameraAnim = null;
 					done?.();
 				}
-			} else if (this.vehicles.isMounted() && !this.callbacks.isModalOpen()) {
+			} else if (this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 				const moveIn = this.controls.getMoveInput();
 				const jumpPressed = this.controls.consumeJumpPress();
 				const stepRes = this.vehicles.update(
@@ -1102,28 +1258,30 @@ export class YegeneticsWorld implements SceneRuntime {
 				this.controls.update(dt);
 			}
 
-			if (!ridingBoosting) {
+			if (!simPaused && !ridingBoosting) {
 				const regenMul = SKILL_KITS[appState.playerKit].energyRegenMul;
 				appState.addEnergy(dt * 7 * regenMul);
 			}
 
-			this.updateEnergyNodes(dt);
-			this.spawner.update(dt, this.getPlayerPosition(), {
-				onJumpPad: (vy) => {
-					if (this.vehicles.isMounted()) {
-						this.vehicles.applyVerticalImpulse(vy);
-					} else {
-						this.controls.applyVerticalImpulse(vy);
+			if (!simPaused) {
+				this.updateEnergyNodes(dt);
+				this.spawner.update(dt, this.getPlayerPosition(), {
+					onJumpPad: (vy) => {
+						if (this.vehicles.isMounted()) {
+							this.vehicles.applyVerticalImpulse(vy);
+						} else {
+							this.controls.applyVerticalImpulse(vy);
+						}
+					},
+					onEnergyPickup: (x, y, z) => {
+						appState.addEnergy(35);
+						appState.addCredits(15);
+						soundEngine.playEnergyPickup();
+						this._sparkVec.set(x, y, z);
+						this.emitLobbySparks(this._sparkVec, '#00ff9d', 10);
 					}
-				},
-				onEnergyPickup: (x, y, z) => {
-					appState.addEnergy(35);
-					appState.addCredits(15);
-					soundEngine.playEnergyPickup();
-					this._sparkVec.set(x, y, z);
-					this.emitLobbySparks(this._sparkVec, '#00ff9d', 10);
-				}
-			});
+				});
+			}
 			this.updateProximityPoolAndLights();
 
 			// Sync Safe-Lobby Neon Cyber Avatars, Vehicles, AI/Companion Bots & Practice/Combat Discs
@@ -1140,37 +1298,39 @@ export class YegeneticsWorld implements SceneRuntime {
 					}
 				: this.controls.getPoseSnapshot();
 			const humanPeers = networkManager.getPeersForScene('3d');
-			this.syncLobbyBotInteractables();
-			this.botManager.update(dt, {
-				scene: '3d',
-				rules: this.rules,
-				bounds: {
-					minX: this.lobbyBounds.minX + 1,
-					maxX: this.lobbyBounds.maxX - 1,
-					minZ: this.lobbyBounds.minZ + 1,
-					maxZ: this.lobbyBounds.maxZ - 1
-				},
-				localPlayer: {
-					id: networkManager.getLocalId(),
-					name: networkManager.getNickname(),
-					x: pose.x,
-					y: this.camera.position.y,
-					z: pose.z,
-					desynced: this.lobbyDesyncTimer > 0
-				},
-				humanPeers: humanPeers.map((p) => ({
-					id: p.id,
-					name: p.name,
-					x: p.x,
-					y: p.y + 1.35,
-					z: p.z,
-					desynced: p.desynced
-				})),
-				obstacles: this.lobbyObstacles,
-				interactables: this.cachedInteractables,
-				onThrowDisc: (bot, tx, ty, tz, style, speedMul) => this.throwLobbyBotDisc(bot, tx, ty, tz, style, speedMul),
-				onCompanionInteract: (bot, interactableId) => this.handleCompanionInteract(bot, interactableId)
-			});
+			if (!simPaused) {
+				this.syncLobbyBotInteractables();
+				this.botManager.update(dt, {
+					scene: '3d',
+					rules: this.rules,
+					bounds: {
+						minX: this.lobbyBounds.minX + 1,
+						maxX: this.lobbyBounds.maxX - 1,
+						minZ: this.lobbyBounds.minZ + 1,
+						maxZ: this.lobbyBounds.maxZ - 1
+					},
+					localPlayer: {
+						id: networkManager.getLocalId(),
+						name: networkManager.getNickname(),
+						x: pose.x,
+						y: this.camera.position.y,
+						z: pose.z,
+						desynced: this.lobbyDesyncTimer > 0
+					},
+					humanPeers: humanPeers.map((p) => ({
+						id: p.id,
+						name: p.name,
+						x: p.x,
+						y: p.y + 1.35,
+						z: p.z,
+						desynced: p.desynced
+					})),
+					obstacles: this.lobbyObstacles,
+					interactables: this.cachedInteractables,
+					onThrowDisc: (bot, tx, ty, tz, style, speedMul) => this.throwLobbyBotDisc(bot, tx, ty, tz, style, speedMul),
+					onCompanionInteract: (bot, interactableId) => this.handleCompanionInteract(bot, interactableId)
+				});
+			}
 
 			networkManager.publishPose('3d', {
 				...pose,
@@ -1183,8 +1343,8 @@ export class YegeneticsWorld implements SceneRuntime {
 			const botPeers = this.botManager.getRemotePeerStates('3d');
 			this.remoteAvatars.update(dt, botPeers.length > 0 ? [...humanPeers, ...botPeers] : humanPeers);
 			this.emitGlobalCombatHud();
-			if (!this.callbacks.isModalOpen()) {
-				if (this.lobbyCharging) this.lobbyChargeTime += dt;
+			if (!simPaused && !this.callbacks.isModalOpen()) {
+				if (this.lobbyCharging && !inputBlocked) this.lobbyChargeTime += dt;
 				this.updateLobbyDiscs(dt);
 				this.updateLobbyPreviewAndSparks(dt);
 			}
@@ -1252,12 +1412,34 @@ export class YegeneticsWorld implements SceneRuntime {
 		}
 
 		// Walk-through ARCADE GATE trigger
-		if (!this.arcadeGateTriggered && !this.callbacks.isModalOpen()) {
+		if (!this.arcadeGateTriggered && !appState.isInputBlocked() && !this.callbacks.isModalOpen()) {
 			const gateDist = Math.hypot(px - this.arcadeGatePos.x, pz - this.arcadeGatePos.z);
 			if (gateDist < 1.8 && this.camera.position.y < 4.5) {
 				this.arcadeGateTriggered = true;
 				this.controls.exitPointerLock();
 				this.callbacks.onEnterArcade?.();
+			}
+		}
+
+		// Walk-through 5 Custom Portal Gates (East Plaza)
+		if (!appState.isInputBlocked() && !this.callbacks.isModalOpen() && this.camera.position.y < 4.5) {
+			let nearIdx = -1;
+			for (let i = 0; i < this.customPortalPositions.length; i++) {
+				const pp = this.customPortalPositions[i];
+				if (Math.hypot(px - pp.x, pz - pp.z) < 1.75) {
+					nearIdx = i;
+					break;
+				}
+			}
+			if (nearIdx >= 0 && nearIdx !== this.lastPortalWalkIdx) {
+				this.lastPortalWalkIdx = nearIdx;
+				this.controls.exitPointerLock();
+				this.handlePortalSlotAction(nearIdx);
+			} else if (nearIdx < 0 && this.lastPortalWalkIdx >= 0) {
+				const lastPos = this.customPortalPositions[this.lastPortalWalkIdx];
+				if (Math.hypot(px - lastPos.x, pz - lastPos.z) > 2.6) {
+					this.lastPortalWalkIdx = -1;
+				}
 			}
 		}
 	}
@@ -2062,13 +2244,13 @@ export class YegeneticsWorld implements SceneRuntime {
 	}
 
 	private onLobbyExtraKey = (e: KeyboardEvent) => {
-		if (this.callbacks.isModalOpen()) return;
+		if (appState.isInputBlocked() || this.callbacks.isModalOpen()) return;
 		const activeTag = document.activeElement?.tagName;
 		if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-		if ((e.code === 'KeyV' || e.key.toLowerCase() === 'v') && this.vehicles.isMounted()) {
+		if (controlBindings.matchesAction('camera', e) && this.vehicles.isMounted()) {
 			e.preventDefault();
 			this.toggleVehicleCamera();
-		} else if ((e.code === 'KeyQ' || e.key.toLowerCase() === 'q') && this.rules.combat) {
+		} else if (controlBindings.matchesAction('parry', e) && this.rules.combat) {
 			if (this.lobbyParryCooldown <= 0 && this.lobbyParryTimer <= 0) {
 				e.preventDefault();
 				this.lobbyParryTimer = 0.36 * SKILL_KITS[appState.playerKit].parryRadiusMul;

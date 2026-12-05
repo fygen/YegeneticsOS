@@ -1,4 +1,4 @@
-export type ViewMode = 'portal' | '3d' | '2d' | 'arcade';
+export type ViewMode = 'portal' | '3d' | '2d' | 'arcade' | 'custom';
 export type TransitionDirection = 'idle' | 'to-2d' | 'to-3d';
 export type ItemCategory = 'experience' | 'project' | 'education';
 export type LangCode = 'en' | 'tr';
@@ -126,7 +126,7 @@ export interface DiscThrowEvent {
 	discId: string;
 	ownerId: string;
 	ownerColor: string;
-	scene?: '3d' | 'arcade';
+	scene?: '3d' | 'arcade' | 'custom';
 	px: number;
 	py: number;
 	pz: number;

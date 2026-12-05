@@ -1,0 +1,442 @@
+<script lang="ts">
+	import {
+		X,
+		Play,
+		Pencil,
+		Download,
+		Upload,
+		Trash2,
+		Layers,
+		Plus,
+		Sparkles
+	} from 'lucide-svelte';
+	import { appState } from '$lib/stores/appState.svelte';
+	import { t } from '$lib/i18n';
+	import { soundEngine } from '$lib/audio/SoundEngine';
+	import {
+		mapSlotStore,
+		createStarterMap,
+		PORTAL_SLOT_COUNT
+	} from '$lib/engine/MapSlotStore';
+	import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
+
+	let slots = $state<Array<WorldMapSchema | null>>(mapSlotStore.getSlots());
+	let statusMsg = $state<string | null>(null);
+	let uploadTargetSlot = $state<number>(0);
+	let fileInputEl = $state<HTMLInputElement | null>(null);
+
+	$effect(() => {
+		// Re-read whenever modal opens or slot version bumps
+		void appState.portalSlotsVersion;
+		if (appState.portalModalOpen) {
+			slots = mapSlotStore.getSlots();
+			statusMsg = null;
+		}
+	});
+
+	function refresh() {
+		slots = mapSlotStore.getSlots();
+		appState.notifyPortalSlotsChanged();
+	}
+
+	function close() {
+		soundEngine.playUiClick();
+		appState.portalModalOpen = false;
+	}
+
+	function playSlot(idx: number) {
+		const map = slots[idx];
+		if (!map) return;
+		soundEngine.playUiClick();
+		appState.portalModalOpen = false;
+		appState.openCustomMap(map, { slotIndex: idx, builder: false });
+	}
+
+	function editSlot(idx: number) {
+		const map = slots[idx] ?? createStarterMap('empty', String(idx + 1));
+		if (!slots[idx]) {
+			mapSlotStore.setSlot(idx, map);
+			refresh();
+		}
+		soundEngine.playUiClick();
+		appState.portalModalOpen = false;
+		appState.openCustomMap(map, { slotIndex: idx, builder: true });
+	}
+
+	function assignTemplate(idx: number, template: 'empty' | 'stunt' | 'arena') {
+		soundEngine.playUiClick();
+		const map = createStarterMap(template, String(idx + 1));
+		const res = mapSlotStore.setSlot(idx, map);
+		if (res.ok) {
+			statusMsg = `${t('portals.assigned', appState.lang)}: SLOT ${idx + 1}`;
+			refresh();
+		} else {
+			statusMsg = res.error ?? 'Error';
+		}
+	}
+
+	function clearSlot(idx: number) {
+		soundEngine.playUiClick();
+		mapSlotStore.clearSlot(idx);
+		statusMsg = `${t('portals.cleared', appState.lang)}: SLOT ${idx + 1}`;
+		refresh();
+	}
+
+	function downloadSlot(idx: number) {
+		soundEngine.playUiClick();
+		const json = mapSlotStore.exportSlotJson(idx);
+		if (!json) return;
+		const map = slots[idx];
+		const safeName = (map?.name || `slot-${idx + 1}`)
+			.toLowerCase()
+			.replace(/[^a-z0-9-_]+/g, '-');
+		const blob = new Blob([json], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `${safeName}.json`;
+		a.click();
+		URL.revokeObjectURL(url);
+	}
+
+	function triggerUpload(idx: number) {
+		soundEngine.playUiClick();
+		uploadTargetSlot = idx;
+		fileInputEl?.click();
+	}
+
+	async function onFileSelected(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		try {
+			const text = await file.text();
+			const parsed = JSON.parse(text);
+			const res = mapSlotStore.setSlot(uploadTargetSlot, parsed);
+			if (res.ok) {
+				statusMsg = `${t('portals.imported', appState.lang)}: SLOT ${uploadTargetSlot + 1}`;
+				refresh();
+			} else {
+				statusMsg = `${t('portals.invalidJson', appState.lang)}: ${res.error}`;
+			}
+		} catch (err) {
+			statusMsg = `${t('portals.invalidJson', appState.lang)}: ${(err as Error).message}`;
+		}
+	}
+
+	function openFreshBuilder() {
+		const rawIdx = mapSlotStore.findFirstEmptySlot();
+		const target = rawIdx >= 0 ? rawIdx : 0;
+		editSlot(target);
+	}
+</script>
+
+<input
+	bind:this={fileInputEl}
+	type="file"
+	accept=".json,application/json"
+	style="display:none"
+	onchange={onFileSelected}
+/>
+
+{#if appState.portalModalOpen}
+	<div
+		class="portal-backdrop"
+		role="dialog"
+		aria-modal="true"
+		aria-label={t('portals.title', appState.lang)}
+	>
+		<div class="portal-panel">
+			<header class="portal-header">
+				<div class="title-row">
+					<Layers size={18} />
+					<span>{t('portals.title', appState.lang)}</span>
+				</div>
+				<button type="button" class="close-btn" onclick={close} aria-label="Close">
+					<X size={16} />
+				</button>
+			</header>
+
+			<div class="portal-subbar">
+				<p class="sub-desc">{t('portals.subtitle', appState.lang)}</p>
+				<button type="button" class="new-builder-btn" onclick={openFreshBuilder}>
+					<Plus size={14} />
+					<span>{t('portals.newMap', appState.lang)}</span>
+				</button>
+			</div>
+
+			{#if statusMsg}
+				<div class="status-banner">{statusMsg}</div>
+			{/if}
+
+			<div class="slots-list">
+				{#each Array.from({ length: PORTAL_SLOT_COUNT }, (_, i) => i) as idx}
+					{@const slotMap = slots[idx]}
+					{@const focused = appState.portalModalFocusSlot === idx}
+					<div class="slot-card" class:focused class:filled={Boolean(slotMap)}>
+						<div class="slot-head">
+							<div class="slot-id">
+								<span class="slot-badge">SLOT {idx + 1}</span>
+								{#if slotMap}
+									<strong class="slot-name">{slotMap.name}</strong>
+									<span class="mode-tag">{slotMap.mode.toUpperCase()}</span>
+									<span class="obj-tag">{slotMap.objects.length} {t('portals.objects', appState.lang)}</span>
+								{:else}
+									<span class="empty-label">{t('portals.emptySlot', appState.lang)}</span>
+								{/if}
+							</div>
+						</div>
+
+						<div class="slot-actions">
+							{#if slotMap}
+								<button type="button" class="act-btn play" onclick={() => playSlot(idx)}>
+									<Play size={13} />
+									<span>{t('portals.play', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
+									<Pencil size={13} />
+									<span>{t('portals.edit', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn" onclick={() => downloadSlot(idx)}>
+									<Download size={13} />
+									<span>{t('portals.downloadJson', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
+									<Upload size={13} />
+									<span>{t('portals.loadJson', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn danger" onclick={() => clearSlot(idx)}>
+									<Trash2 size={13} />
+									<span>{t('portals.clear', appState.lang)}</span>
+								</button>
+							{:else}
+								<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
+									<Pencil size={13} />
+									<span>{t('portals.createInBuilder', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
+									<Upload size={13} />
+									<span>{t('portals.loadJson', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'stunt')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplStunt', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'arena')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplArena', appState.lang)}</span>
+								</button>
+							{/if}
+						</div>
+					</div>
+				{/each}
+			</div>
+		</div>
+	</div>
+{/if}
+
+<style>
+	.portal-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 940;
+		background: rgba(0, 6, 14, 0.78);
+		backdrop-filter: blur(8px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 16px;
+	}
+
+	.portal-panel {
+		width: min(760px, 100%);
+		max-height: 90vh;
+		display: flex;
+		flex-direction: column;
+		background: rgba(3, 13, 24, 0.97);
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		border-radius: 14px;
+		box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), 0 0 28px rgba(0, 240, 255, 0.16);
+		font-family: var(--font-mono);
+		color: #e4f6ff;
+		overflow: hidden;
+	}
+
+	.portal-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 14px 18px;
+		background: rgba(0, 22, 38, 0.85);
+		border-bottom: 1px solid rgba(0, 240, 255, 0.25);
+	}
+
+	.title-row {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		font-family: var(--font-display);
+		font-size: 1rem;
+		color: var(--neon-cyan);
+	}
+
+	.close-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		border-radius: 8px;
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		background: rgba(0, 24, 40, 0.7);
+		color: #bfefff;
+		cursor: pointer;
+	}
+
+	.portal-subbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+		padding: 10px 18px;
+		border-bottom: 1px solid rgba(0, 240, 255, 0.15);
+	}
+
+	.sub-desc {
+		margin: 0;
+		font-size: 0.76rem;
+		color: #93bed1;
+	}
+
+	.new-builder-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 7px 12px;
+		border-radius: 7px;
+		border: 1px solid rgba(0, 255, 157, 0.65);
+		background: rgba(0, 255, 157, 0.15);
+		color: #a9ffdc;
+		font-family: var(--font-mono);
+		font-size: 0.76rem;
+		cursor: pointer;
+	}
+
+	.status-banner {
+		margin: 10px 18px 0;
+		padding: 8px 12px;
+		border-radius: 7px;
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		background: rgba(0, 240, 255, 0.12);
+		color: #baf4ff;
+		font-size: 0.76rem;
+	}
+
+	.slots-list {
+		padding: 14px 18px 18px;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.slot-card {
+		padding: 12px 14px;
+		border-radius: 10px;
+		border: 1px solid rgba(0, 240, 255, 0.22);
+		background: rgba(0, 18, 32, 0.72);
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.slot-card.filled {
+		border-color: rgba(0, 240, 255, 0.45);
+		background: rgba(0, 28, 46, 0.72);
+	}
+
+	.slot-card.focused {
+		border-color: #00ff9d;
+		box-shadow: 0 0 18px rgba(0, 255, 157, 0.22);
+	}
+
+	.slot-id {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.slot-badge {
+		font-size: 0.7rem;
+		padding: 2px 8px;
+		border-radius: 5px;
+		background: rgba(0, 240, 255, 0.18);
+		border: 1px solid rgba(0, 240, 255, 0.4);
+		color: var(--neon-cyan);
+	}
+
+	.slot-name {
+		font-size: 0.88rem;
+		color: #ffffff;
+	}
+
+	.mode-tag {
+		font-size: 0.68rem;
+		padding: 2px 7px;
+		border-radius: 999px;
+		background: rgba(168, 85, 247, 0.22);
+		border: 1px solid rgba(168, 85, 247, 0.5);
+		color: #e4bfff;
+	}
+
+	.obj-tag,
+	.empty-label {
+		font-size: 0.74rem;
+		color: #88b5c9;
+	}
+
+	.slot-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.act-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 6px 10px;
+		border-radius: 6px;
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		background: rgba(0, 22, 38, 0.85);
+		color: #ccefff;
+		font-family: var(--font-mono);
+		font-size: 0.74rem;
+		cursor: pointer;
+	}
+
+	.act-btn.play {
+		border-color: rgba(0, 255, 157, 0.75);
+		background: rgba(0, 255, 157, 0.16);
+		color: #b5ffe1;
+	}
+
+	.act-btn.edit {
+		border-color: rgba(0, 240, 255, 0.7);
+		background: rgba(0, 240, 255, 0.16);
+		color: var(--neon-cyan);
+	}
+
+	.act-btn.tpl {
+		border-color: rgba(255, 190, 60, 0.55);
+		color: #ffd88a;
+	}
+
+	.act-btn.danger {
+		border-color: rgba(255, 100, 100, 0.45);
+		color: #ffb0b0;
+	}
+</style>

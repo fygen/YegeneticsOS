@@ -1,6 +1,7 @@
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { hashAdminCode, verifyAdminCode } from '$lib/net/AdminAuth';
 import { networkManager } from '$lib/net/NetworkManager';
+import { createStarterMap, mapSlotStore } from './MapSlotStore';
 import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 import { withBase } from '$lib/utils/markdown';
 import type {
@@ -1056,6 +1057,68 @@ const coreDefinitions: CommandDefinition[] = [
 			if (!ctx.rawArg) return { ok: false, error: 'Usage: genhash <new_secret>' };
 			const hex = await hashAdminCode(ctx.rawArg);
 			return { ok: true, output: `SHA-256 for VITE_ADMIN_HASH:\n${hex}` };
+		}
+	},
+	{
+		name: 'portals',
+		usage: 'portals',
+		description: 'Open the 5-slot Lobby Portal & JSON Map Manager',
+		minRole: 'user',
+		remoteAllowed: false,
+		handler: () => {
+			appState.portalModalFocusSlot = null;
+			appState.portalModalOpen = true;
+			return { ok: true, output: 'Opened 5-Slot Portal Manager.' };
+		}
+	},
+	{
+		name: 'builder',
+		usage: 'builder [empty|stunt|arena]',
+		description: 'Launch 3D Map Builder & Stunt/Arena Creator',
+		minRole: 'user',
+		remoteAllowed: false,
+		completions: () => ['stunt', 'arena', 'empty'],
+		handler: (ctx) => {
+			const tplRaw = (ctx.args[0] || 'stunt').toLowerCase();
+			const tpl = tplRaw === 'empty' || tplRaw === 'arena' ? tplRaw : 'stunt';
+			const rawSlot = mapSlotStore.findFirstEmptySlot();
+			const slot = rawSlot >= 0 ? rawSlot : null;
+			const map = createStarterMap(tpl, slot !== null ? String(slot + 1) : undefined);
+			appState.openCustomMap(map, { slotIndex: slot, builder: true });
+			return { ok: true, output: `Opening 3D Map Builder (${tpl.toUpperCase()})...` };
+		}
+	},
+	{
+		name: 'controls',
+		usage: 'controls',
+		description: 'Open ESC Game Menu on Device Controls & Keybinds tab',
+		minRole: 'user',
+		remoteAllowed: false,
+		handler: () => {
+			appState.gameMenuTab = 'controls';
+			appState.gameMenuOpen = true;
+			return { ok: true, output: 'Opened Controls & Keybinds settings.' };
+		}
+	},
+	{
+		name: 'publish-map',
+		usage: 'publish-map [slot 1-5]',
+		description: 'Broadcast active custom map JSON over P2P Wi-Fi/WebRTC room',
+		minRole: 'user',
+		remoteAllowed: false,
+		handler: (ctx) => {
+			const slotArg = ctx.args[0] ? Number(ctx.args[0]) - 1 : null;
+			const targetMap =
+				slotArg !== null && Number.isInteger(slotArg)
+					? mapSlotStore.getSlot(slotArg)
+					: appState.activeCustomMap;
+			if (!targetMap) {
+				return { ok: false, error: 'No custom map active or slot is empty. Usage: publish-map [1-5]' };
+			}
+			const ok = networkManager.broadcastCustomMap(targetMap, true);
+			return ok
+				? { ok: true, output: `Broadcasted '${targetMap.name}' to connected P2P peers.` }
+				: { ok: false, error: 'No P2P room active. Connect in Wi-Fi / QR Drawer first.' };
 		}
 	}
 ];

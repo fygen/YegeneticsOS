@@ -5,6 +5,7 @@
 	import { t } from '$lib/i18n';
 	import { GyroManager } from '$lib/three/GyroManager';
 	import { YegeneticsWorld } from '$lib/three/YegeneticsWorld';
+	import { mapSlotStore } from '$lib/engine/MapSlotStore';
 	import type { LobbyDiscHudState } from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
@@ -68,6 +69,19 @@
 					onEnterArcade: () => {
 						onEnterArcade?.();
 					},
+					onOpenPortalSlot: (slotIndex) => {
+						appState.portalModalFocusSlot = slotIndex;
+						appState.portalModalOpen = true;
+					},
+					onEnterCustomSlot: (slotIndex) => {
+						const slotMap = mapSlotStore.getSlot(slotIndex);
+						if (slotMap) {
+							appState.openCustomMap(slotMap, { slotIndex, builder: false });
+						} else {
+							appState.portalModalFocusSlot = slotIndex;
+							appState.portalModalOpen = true;
+						}
+					},
 					onLobbyDiscHud: (next) => {
 						lobbyDiscHud = next;
 					},
@@ -95,7 +109,9 @@
 								appState.pdfMenuOpen ||
 								appState.terminalOpen ||
 								appState.saveModalOpen ||
-								appState.netDrawerOpen
+								appState.netDrawerOpen ||
+								appState.portalModalOpen ||
+								appState.gameMenuOpen
 						)
 				},
 				appState.quality,
@@ -183,6 +199,11 @@
 	$effect(() => {
 		const grav = appState.gravityMode;
 		if (world) world.setGravityMode(grav);
+	});
+
+	$effect(() => {
+		void appState.portalSlotsVersion;
+		if (world) world.refreshCustomPortals();
 	});
 
 	async function handleLandscapeToggle() {
