@@ -258,33 +258,46 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 			infinite: true,
 			seed: 2027,
 			biome: 'cyber-city',
-			bounds: { minX: -256, maxX: 256, minZ: -256, maxZ: 256, maxY: 64 },
+			bounds: { minX: -256, maxX: 256, minZ: -256, maxZ: 256, maxY: 160 },
 			objects: [
 				// Open Legacy Boulevard Spine
 				{ t: 'pcb-trace', x: 0, y: 0, z: -2, sx: 4.2, sy: 0.1, sz: 28, ry: 0, c: '#00d8ff' },
-				// West 3-Story Minimalist Atrium Tower + Real Stairs (x = -12, z = -6)
-				{ t: 'pillar', x: -16.5, y: 0, z: -10.5, sx: 1.0, sy: 26, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'pillar', x: -7.5, y: 0, z: -10.5, sx: 1.0, sy: 26, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'pillar', x: -16.5, y: 0, z: -1.5, sx: 1.0, sy: 26, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'pillar', x: -7.5, y: 0, z: -1.5, sx: 1.0, sy: 26, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'wall', x: -16.7, y: 0, z: -6, sx: 0.65, sy: 8.2, sz: 9.2, ry: 0, c: '#00d8ff' },
-				{ t: 'platform', x: -12, y: 3.7, z: -6, sx: 9.4, sy: 0.45, sz: 9.6, ry: 0, c: '#00d8ff' },
-				{ t: 'platform', x: -12, y: 7.75, z: -6, sx: 9.4, sy: 0.45, sz: 9.6, ry: 0, c: '#00f0ff' },
-				{ t: 'ramp', x: -9.5, y: 0, z: -4, sx: 2.6, sy: 3.9, sz: 6.2, ry: 0, c: '#00f0ff' },
-				{ t: 'ramp', x: -14.2, y: 4.15, z: -6.5, sx: 2.6, sy: 3.9, sz: 6.2, ry: Math.PI, c: '#00ff9d' },
-				// East 3-Story Atrium Tower + Real Stairs + Motor Slope (x = 12, z = -6)
-				{ t: 'pillar', x: 7.5, y: 0, z: -10.5, sx: 1.0, sy: 32, sz: 1.0, ry: 0, c: '#ff9e00' },
-				{ t: 'pillar', x: 16.5, y: 0, z: -10.5, sx: 1.0, sy: 32, sz: 1.0, ry: 0, c: '#ff9e00' },
-				{ t: 'pillar', x: 7.5, y: 0, z: -1.5, sx: 1.0, sy: 32, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'pillar', x: 16.5, y: 0, z: -1.5, sx: 1.0, sy: 32, sz: 1.0, ry: 0, c: '#00f0ff' },
-				{ t: 'wall', x: 16.7, y: 0, z: -6, sx: 0.65, sy: 8.2, sz: 9.2, ry: 0, c: '#ff9e00' },
-				{ t: 'platform', x: 12, y: 3.7, z: -6, sx: 9.4, sy: 0.45, sz: 9.6, ry: 0, c: '#00d8ff' },
-				{ t: 'platform', x: 12, y: 7.75, z: -6, sx: 9.4, sy: 0.45, sz: 9.6, ry: 0, c: '#ff9e00' },
-				{ t: 'ramp', x: 9.5, y: 0, z: -4, sx: 2.6, sy: 3.9, sz: 6.2, ry: 0, c: '#00f0ff' },
-				{ t: 'ramp', x: 14.2, y: 4.15, z: -6.5, sx: 2.6, sy: 3.9, sz: 6.2, ry: Math.PI, c: '#00ff9d' },
-				{ t: 'slope', x: 12, y: 0, z: 3.2, sx: 4.6, sy: 3.95, sz: 8.4, ry: 0, c: '#ffe600' },
-				// Overhead 3rd-Floor Skybridge linking West & East Atrium Towers across the boulevard
-				{ t: 'platform', x: 0, y: 7.75, z: -6, sx: 15.2, sy: 0.5, sz: 4.4, ry: 0, c: '#00d8ff' },
+				// West 3-Story Obsidian Megatower (66m) with Split-Slab Open Stairwell (x = -12, z = -6)
+				{ t: 'pillar', x: -16.6, y: 0, z: -10.8, sx: 1.1, sy: 66, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'pillar', x: -7.4, y: 0, z: -10.8, sx: 1.1, sy: 66, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'pillar', x: -16.6, y: 0, z: -1.2, sx: 1.1, sy: 66, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'pillar', x: -7.4, y: 0, z: -1.2, sx: 1.1, sy: 66, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'cube', x: -12, y: 24, z: -6, sx: 6.2, sy: 34, sz: 6.4, ry: 0, c: '#00d8ff' },
+				{ t: 'wall', x: -16.8, y: 0, z: -6, sx: 0.55, sy: 8.8, sz: 9.2, ry: 0, c: '#00d8ff' },
+				// West 2F (yTop=4.2): East Gallery + North Landing flush at Z=-7.5
+				{ t: 'platform', x: -10.45, y: 3.75, z: -6, sx: 6.5, sy: 0.45, sz: 10.0, ry: 0, c: '#00d8ff' },
+				{ t: 'platform', x: -15.25, y: 3.75, z: -9.25, sx: 3.1, sy: 0.45, sz: 3.5, ry: 0, c: '#00d8ff' },
+				{ t: 'ramp', x: -15.2, y: 0, z: -4.4, sx: 2.6, sy: 4.2, sz: 6.2, ry: 0, c: '#00f0ff' },
+				// West 3F (yTop=8.4): West Gallery + South Landing flush at Z=-4.5
+				{ t: 'platform', x: -13.55, y: 7.95, z: -6, sx: 6.5, sy: 0.45, sz: 10.0, ry: 0, c: '#00f0ff' },
+				{ t: 'platform', x: -8.75, y: 7.95, z: -2.75, sx: 3.1, sy: 0.45, sz: 3.5, ry: 0, c: '#00f0ff' },
+				{ t: 'ramp', x: -8.8, y: 4.2, z: -7.5, sx: 2.6, sy: 4.2, sz: 6.0, ry: Math.PI, c: '#00ff9d' },
+				// East 3-Story Obsidian Megatower (78m) with Split-Slab Open Stairwell + Motor Slope (x = 12, z = -6)
+				{ t: 'pillar', x: 7.4, y: 0, z: -10.8, sx: 1.1, sy: 78, sz: 1.1, ry: 0, c: '#ff9e00' },
+				{ t: 'pillar', x: 16.6, y: 0, z: -10.8, sx: 1.1, sy: 78, sz: 1.1, ry: 0, c: '#ff9e00' },
+				{ t: 'pillar', x: 7.4, y: 0, z: -1.2, sx: 1.1, sy: 78, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'pillar', x: 16.6, y: 0, z: -1.2, sx: 1.1, sy: 78, sz: 1.1, ry: 0, c: '#00f0ff' },
+				{ t: 'cube', x: 12, y: 28, z: -6, sx: 6.4, sy: 42, sz: 6.4, ry: 0, c: '#ff9e00' },
+				{ t: 'wall', x: 16.8, y: 0, z: -6, sx: 0.55, sy: 8.8, sz: 9.2, ry: 0, c: '#ff9e00' },
+				// East 2F (yTop=4.2): East Gallery + North Landing flush at Z=-7.5
+				{ t: 'platform', x: 13.55, y: 3.75, z: -6, sx: 6.5, sy: 0.45, sz: 10.0, ry: 0, c: '#00d8ff' },
+				{ t: 'platform', x: 8.75, y: 3.75, z: -9.25, sx: 3.1, sy: 0.45, sz: 3.5, ry: 0, c: '#00d8ff' },
+				{ t: 'ramp', x: 8.8, y: 0, z: -4.4, sx: 2.6, sy: 4.2, sz: 6.2, ry: 0, c: '#00f0ff' },
+				// East 3F (yTop=8.4): West Gallery + South Landing flush at Z=-4.5
+				{ t: 'platform', x: 10.45, y: 7.95, z: -6, sx: 6.5, sy: 0.45, sz: 10.0, ry: 0, c: '#ff9e00' },
+				{ t: 'platform', x: 15.25, y: 7.95, z: -2.75, sx: 3.1, sy: 0.45, sz: 3.5, ry: 0, c: '#ff9e00' },
+				{ t: 'ramp', x: 15.2, y: 4.2, z: -7.5, sx: 2.6, sy: 4.2, sz: 6.0, ry: Math.PI, c: '#00ff9d' },
+				// Motor Slope rising flush to East 2F South Edge (Z = -1.0, Y = 4.2)
+				{ t: 'slope', x: 13.5, y: 0, z: 3.2, sx: 4.6, sy: 4.2, sz: 8.4, ry: 0, c: '#ffe600' },
+				// Plaza Jump Pad (active immediately at spawn)
+				{ t: 'jump-pad', x: 5.2, y: 0, z: 1.5, sx: 2.8, sy: 0.35, sz: 2.8, ry: 0, c: '#ff3366' },
+				// Overhead 3rd-Floor Skybridge linking West & East South Landings flush across the boulevard
+				{ t: 'platform', x: 0, y: 7.95, z: -2.75, sx: 14.4, sy: 0.45, sz: 3.5, ry: 0, c: '#00d8ff' },
 				// South-West Enterable Firewall Sanctuary + South-East Energy Column + Speed Bus
 				{ t: 'firewall-bldg', x: -12, y: 0, z: 8.5, sx: 8.6, sy: 6.2, sz: 8.6, ry: Math.PI * 0.5, c: '#00d8ff' },
 				{ t: 'gc-tree', x: 12, y: 0, z: 12.5, sx: 3.4, sy: 7.5, sz: 3.4, ry: 0, c: '#00f0ff' },
@@ -296,12 +309,12 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 				{ t: 'copter', x: 4.2, y: 0.05, z: 8.5, ry: 0, c: '#ffe600' }
 			],
 			energyNodes: [
-				{ x: 0, y: 9.2, z: -6, energy: 65, credits: 30 },
+				{ x: 0, y: 9.4, z: -2.75, energy: 65, credits: 30 },
 				{ x: 0, y: 1.4, z: -1, energy: 45, credits: 20 }
 			],
 			interactables: [
 				{ id: 'tp-city-1a', t: 'teleporter', x: -5.5, y: 0.05, z: 2, pairId: '1A', color: '#00f0ff' },
-				{ id: 'tp-city-1b', t: 'teleporter', x: 12, y: 8.2, z: -6, pairId: '1B', color: '#00ff9d' }
+				{ id: 'tp-city-1b', t: 'teleporter', x: 10.45, y: 8.4, z: -6, pairId: '1B', color: '#00ff9d' }
 			],
 			rules: createWorldRules('sandbox', { combat: false, vehicles: true, trails: true, trailLifeSec: 8 }),
 			bots: [

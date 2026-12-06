@@ -403,7 +403,12 @@
       "metropolis-core": "METROPOLIS CORE",
       "skyway-corridor": "SKYWAY OVERPASS",
       "spire-parkour": "SPIRE TERRACES",
-      "sanctuary-plaza": "SANCTUARY PLAZA"
+      "sanctuary-plaza": "SANCTUARY PLAZA",
+      "boulevard": "CENTRAL PORTAL BOULEVARD",
+      "metropolis": "HIGH-RISE METROPOLIS",
+      "energy-plains": "OPEN ENERGY PLAINS",
+      "outpost-village": "ILLUMINATED OUTPOST VILLAGE",
+      "blackout-sector": "BLACKOUT DARK SETTLEMENT"
     },
     "blocks": {
       "anthracite": "Anthracite",

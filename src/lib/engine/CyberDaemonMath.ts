@@ -250,10 +250,12 @@ export function stepDaemonAgent(
 				agent.state = 'DISPATCH';
 				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'APPROACHING USER';
 				const followSpd = agent.followUser ? 7.2 : 4.8;
+				agent.speed = followSpd;
 				agent.x += (dxU / distU) * followSpd * clampedDt;
 				agent.z += (dzU / distU) * followSpd * clampedDt;
 			} else {
 				agent.state = 'SYNC';
+				agent.speed = 0;
 				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'GUIDE ESCORT';
 			}
 		} else {
@@ -261,10 +263,13 @@ export function stepDaemonAgent(
 			agent.statusLabel = 'INDEXING SECTORS';
 			const ox = agent.homeX + Math.sin(agent.phase * 0.4) * 5.0;
 			const oz = agent.homeZ + Math.cos(agent.phase * 0.4) * 5.0;
-			agent.x += (ox - agent.x) * Math.min(1, clampedDt * 1.1);
-			agent.z += (oz - agent.z) * Math.min(1, clampedDt * 1.1);
+			const mx = (ox - agent.x) * Math.min(1, clampedDt * 1.1);
+			const mz = (oz - agent.z) * Math.min(1, clampedDt * 1.1);
+			agent.x += mx;
+			agent.z += mz;
+			agent.speed = Math.hypot(mx, mz) / Math.max(0.008, clampedDt);
 		}
-		agent.y = 1.65 + Math.sin(agent.phase * 2.1) * 0.25;
+		if (!ctx.sampleGroundY) agent.y = 0;
 	} else if (agent.daemonClass === 'cron-swarm') {
 		// Periodic formation orbit; splits smoothly when User walks directly through (< 4.2m)
 		agent.alert = false;
@@ -292,11 +297,14 @@ export function stepDaemonAgent(
 		const vLen = Math.hypot(vx, vz);
 		if (vLen > 0.05) {
 			const moveSpd = Math.min(7.8, Math.max(2.6, vLen));
+			agent.speed = moveSpd;
 			agent.yaw = Math.atan2(-vx, -vz);
 			agent.x += (vx / vLen) * moveSpd * clampedDt;
 			agent.z += (vz / vLen) * moveSpd * clampedDt;
+		} else {
+			agent.speed = 0;
 		}
-		agent.y = 2.1 + Math.sin(agent.phase * 2.5) * 0.35;
+		if (!ctx.sampleGroundY) agent.y = 0;
 	}
 
 	// Keep finite bounds if supplied, otherwise let infinite worlds roam naturally around user/home
@@ -317,16 +325,10 @@ export function stepDaemonAgent(
 		}
 	}
 
-	// Snap cleanly onto sculpted continuous terrain height (plus hover altitude for aerial units)
+	// Snap cleanly onto sculpted continuous terrain height
 	if (ctx.sampleGroundY) {
 		const groundY = ctx.sampleGroundY(agent.x, agent.z);
-		if (agent.daemonClass === 'crawler-guide') {
-			agent.y = groundY + 1.85 + Math.sin(agent.phase * 2.1) * 0.24;
-		} else if (agent.daemonClass === 'cron-swarm') {
-			agent.y = groundY + 2.35 + Math.sin(agent.phase * 2.5) * 0.32;
-		} else {
-			agent.y += (groundY - agent.y) * Math.min(1, clampedDt * 12);
-		}
+		agent.y += (groundY - agent.y) * Math.min(1, clampedDt * 12);
 	}
 
 	return { clearedFootprintId };

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BiomeAtmosphereProfile } from '../ProceduralChunkMath';
 
 interface AerialGlider {
 	group: THREE.Group;
@@ -24,6 +25,20 @@ export class ArchAtmosphere {
 	private envRT: THREE.WebGLRenderTarget | null = null;
 	private skyMat: THREE.ShaderMaterial;
 	private spireRing: THREE.Mesh;
+	private hemiLight: THREE.HemisphereLight;
+	private keyLight: THREE.DirectionalLight;
+	private rimLight: THREE.DirectionalLight;
+	private silEdgeMats: THREE.MeshBasicMaterial[] = [];
+	private targetZenith = new THREE.Color(0x02060f);
+	private targetHorizon = new THREE.Color(0x071529);
+	private currentFogColor = new THREE.Color(0x040c18);
+	private targetFogColor = new THREE.Color(0x040c18);
+	private currentGridColor = new THREE.Color(0x00d8ff);
+	private targetGridColor = new THREE.Color(0x00d8ff);
+	private currentBgColor = new THREE.Color(0x02060e);
+	private targetBgColor = new THREE.Color(0x02060e);
+	private currentFogDensity = 0.0044;
+	private currentBloomStrength = 0.42;
 	private gliders: AerialGlider[] = [];
 	private disposables: Array<{ dispose: () => void }> = [];
 	private elapsed = 0;
@@ -36,12 +51,12 @@ export class ArchAtmosphere {
 		this.group.add(this.horizonAnchor);
 
 		// 1. Cinematic Three-Point Architectural Lighting
-		const hemi = new THREE.HemisphereLight(0x52a8d8, 0x050b14, 1.05);
-		const keyLight = new THREE.DirectionalLight(0xc2f2ff, 1.55);
-		keyLight.position.set(-70, 140, -90);
-		const rimLight = new THREE.DirectionalLight(0xff8a1e, 0.58);
-		rimLight.position.set(90, 50, 80);
-		this.group.add(hemi, keyLight, rimLight);
+		this.hemiLight = new THREE.HemisphereLight(0x4a9bc7, 0x040912, 0.68);
+		this.keyLight = new THREE.DirectionalLight(0xc2f2ff, 1.05);
+		this.keyLight.position.set(-70, 140, -90);
+		this.rimLight = new THREE.DirectionalLight(0xff8a1e, 0.44);
+		this.rimLight.position.set(90, 50, 80);
+		this.group.add(this.hemiLight, this.keyLight, this.rimLight);
 
 		// 2. Procedural Reflection EnvMap via PMREMGenerator (with safe fallback)
 		try {
@@ -85,7 +100,11 @@ export class ArchAtmosphere {
 			side: THREE.BackSide,
 			depthWrite: false,
 			uniforms: {
-				uTime: { value: 0 }
+				uTime: { value: 0 },
+				uZenithColor: { value: new THREE.Color(0x02060f) },
+				uHorizonColor: { value: new THREE.Color(0x071529) },
+				uCloudIntensity: { value: 0.64 },
+				uNorthGlow: { value: 0.34 }
 			},
 			vertexShader: `
 				varying vec3 vLocalDir;
@@ -97,6 +116,10 @@ export class ArchAtmosphere {
 			fragmentShader: `
 				precision highp float;
 				uniform float uTime;
+				uniform vec3 uZenithColor;
+				uniform vec3 uHorizonColor;
+				uniform float uCloudIntensity;
+				uniform float uNorthGlow;
 				varying vec3 vLocalDir;
 
 				float hash(vec2 p) {
@@ -118,24 +141,22 @@ export class ArchAtmosphere {
 					vec3 d = normalize(vLocalDir);
 					float h = clamp(d.y, 0.0, 1.0);
 
-					vec3 zenith = vec3(0.008, 0.02, 0.047);
-					vec3 slateHorizon = vec3(0.032, 0.088, 0.165);
-					vec3 col = mix(slateHorizon, zenith, pow(h, 0.55));
+					vec3 col = mix(uHorizonColor, uZenithColor, pow(h, 0.52));
 
 					// Drifting layered storm clouds above horizon
 					vec2 cloudUV = d.xz / (h + 0.16);
 					float c1 = vnoise(cloudUV * 0.6 + vec2(uTime * 0.012, -uTime * 0.008));
 					float c2 = vnoise(cloudUV * 1.3 - vec2(uTime * 0.018, uTime * 0.01));
 					float storm = smoothstep(0.42, 0.85, c1 * 0.65 + c2 * 0.35) * smoothstep(0.0, 0.35, h);
-					col += vec3(0.02, 0.06, 0.12) * storm;
+					col += vec3(0.018, 0.052, 0.105) * storm * uCloudIntensity;
 
 					// Distant subtle sheet lightning in storm banks
 					float flashWindow = pow(max(0.0, sin(uTime * 0.41) * sin(uTime * 1.13 + 1.4)), 14.0);
-					col += vec3(0.28, 0.68, 0.95) * flashWindow * storm * 0.35;
+					col += vec3(0.24, 0.58, 0.85) * flashWindow * storm * 0.32 * uCloudIntensity;
 
 					// Radiant northern horizon glow behind towering Portal Spire (toward -Z)
 					float northGlow = pow(max(0.0, dot(normalize(vec3(d.x, 0.0, d.z)), vec3(0.0, 0.0, -1.0))), 8.0);
-					col += vec3(0.16, 0.62, 0.85) * northGlow * (1.0 - smoothstep(0.0, 0.45, h)) * 0.45;
+					col += vec3(0.14, 0.58, 0.82) * northGlow * (1.0 - smoothstep(0.0, 0.45, h)) * uNorthGlow;
 
 					gl_FragColor = vec4(col, 1.0);
 				}
@@ -191,6 +212,7 @@ export class ArchAtmosphere {
 		const silBodyMat = new THREE.MeshBasicMaterial({ color: 0x040b15 });
 		const silCyanMat = new THREE.MeshBasicMaterial({ color: 0x4de6ff, transparent: true, opacity: 0.55 });
 		const silAmberMat = new THREE.MeshBasicMaterial({ color: 0xff8a1e, transparent: true, opacity: 0.48 });
+		this.silEdgeMats.push(silCyanMat, silAmberMat);
 		this.disposables.push(boxGeo, silBodyMat, silCyanMat, silAmberMat);
 
 		for (let i = 0; i < 20; i++) {
@@ -267,6 +289,63 @@ export class ArchAtmosphere {
 
 	setActive(active: boolean): void {
 		this.group.visible = active;
+	}
+
+	/**
+	 * Smoothly blends sky, cloud/storm brightness, 3-point PBR lighting, fog, and floor colors
+	 * to match the player's active macro-biome darkness/mood profile.
+	 */
+	applyBiomeMood(
+		profile: BiomeAtmosphereProfile,
+		dt: number
+	): {
+		fogColor: THREE.Color;
+		fogDensity: number;
+		bloomStrength: number;
+		gridColor: THREE.Color;
+		bgColor: THREE.Color;
+	} {
+		const k = Math.min(1, 1 - Math.exp(-Math.max(0.001, dt) * 2.2));
+		this.targetZenith.set(profile.zenithHex);
+		this.targetHorizon.set(profile.horizonHex);
+		this.targetFogColor.set(profile.fogHex);
+		this.targetGridColor.set(profile.gridHex);
+		this.targetBgColor.set(profile.bgHex);
+
+		(this.skyMat.uniforms.uZenithColor.value as THREE.Color).lerp(this.targetZenith, k);
+		(this.skyMat.uniforms.uHorizonColor.value as THREE.Color).lerp(this.targetHorizon, k);
+		this.skyMat.uniforms.uCloudIntensity.value = THREE.MathUtils.lerp(
+			this.skyMat.uniforms.uCloudIntensity.value,
+			profile.cloudIntensity,
+			k
+		);
+		this.skyMat.uniforms.uNorthGlow.value = THREE.MathUtils.lerp(
+			this.skyMat.uniforms.uNorthGlow.value,
+			profile.northGlow,
+			k
+		);
+
+		this.hemiLight.intensity = THREE.MathUtils.lerp(this.hemiLight.intensity, profile.hemiIntensity, k);
+		this.keyLight.intensity = THREE.MathUtils.lerp(this.keyLight.intensity, profile.keyIntensity, k);
+		this.rimLight.intensity = THREE.MathUtils.lerp(this.rimLight.intensity, profile.rimIntensity, k);
+
+		for (let i = 0; i < this.silEdgeMats.length; i++) {
+			this.silEdgeMats[i].opacity = THREE.MathUtils.lerp(this.silEdgeMats[i].opacity, profile.skylineGlow, k);
+		}
+
+		this.currentFogColor.lerp(this.targetFogColor, k);
+		this.currentGridColor.lerp(this.targetGridColor, k);
+		this.currentBgColor.lerp(this.targetBgColor, k);
+		this.currentFogDensity = THREE.MathUtils.lerp(this.currentFogDensity, profile.fogDensity, k);
+		this.currentBloomStrength = THREE.MathUtils.lerp(this.currentBloomStrength, profile.bloomStrength, k);
+
+		return {
+			fogColor: this.currentFogColor,
+			fogDensity: this.currentFogDensity,
+			bloomStrength: this.currentBloomStrength,
+			gridColor: this.currentGridColor,
+			bgColor: this.currentBgColor
+		};
 	}
 
 	update(dt: number, playerX: number, playerZ: number): void {

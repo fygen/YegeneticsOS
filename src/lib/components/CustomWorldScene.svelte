@@ -986,83 +986,91 @@
 			</div>
 		{/if}
 
-		{#if appState.gliding || hud.gliding}
-			<div class="glide-pill">
-				<Wind size={13} />
-				<span>{t('hud.gliding', appState.lang)}</span>
-			</div>
-		{/if}
-
-		{#if hud.hasFinish || hud.totalCheckpoints > 0}
-			<div class="race-hud">
-				<Timer size={14} />
-				<span>{hud.raceActive ? `${hud.raceElapsedSec.toFixed(2)}s` : 'READY'}</span>
-				{#if hud.totalCheckpoints > 0}
-					<span>CP {hud.checkpointsPassed}/{hud.totalCheckpoints}</span>
-				{/if}
-				{#if hud.bestRaceSec !== null}
-					<span class="best-lap">BEST {hud.bestRaceSec.toFixed(2)}s</span>
-				{/if}
-			</div>
-		{/if}
-
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
-			<div class="voxel-status-strip" aria-live="polite">
-				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld}
-					<span class="voxel-biome-chip">{t(`voxel.biomes.${hud.voxelBiomeLabel.toLowerCase()}`, appState.lang)}</span>
-				{/if}
-				{#if hud.voxelWorld || hud.archWorld}
-					<span class="voxel-buffer-chip">{t('voxel.buffer', appState.lang)}: {hud.voxelBufferCount}</span>
-				{/if}
-				{#if hud.activeQuest}
-					<span class="quest-pill">
-						{t(hud.activeQuest.titleKey, appState.lang)}
-						{#if hud.activeQuest.targetBiome}
-							({t(`voxel.biomes.${hud.activeQuest.targetBiome}`, appState.lang)})
-						{:else}
-							{hud.activeQuest.progress}/{hud.activeQuest.target}
-						{/if}
-						{#if hud.activeQuest.distM !== null}
-							· {hud.activeQuest.distM}m
-						{/if}
-					</span>
-				{/if}
-			</div>
-		{/if}
-
-		{#if hud.activeBotCard}
-			<div class="bot-card" role="region" aria-label="Daemon Interaction">
-				<div class="bot-card-head">
-					<div>
-						<div class="bot-card-title">
-							{t(`bots.roles.${hud.activeBotCard.daemonClass}`, appState.lang)}
-							<span class="bot-pid">PID:{hud.activeBotCard.pid}</span>
-						</div>
-						<div class="bot-card-sub">{t(hud.activeBotCard.quickSummary, appState.lang)}</div>
+		{#if appState.gliding || hud.gliding || hud.hasFinish || hud.totalCheckpoints > 0}
+			<div class="hud-rail-top-center">
+				{#if appState.gliding || hud.gliding}
+					<div class="glide-pill">
+						<Wind size={13} />
+						<span>{t('hud.gliding', appState.lang)}</span>
 					</div>
-					<button type="button" class="bot-close-btn" onclick={() => world?.closeActiveBotCard()}>×</button>
-				</div>
-				<div class="bot-card-actions">
-					{#if hud.activeBotCard.canFollow}
-						<button
-							type="button"
-							class="bot-act-btn"
-							class:active={hud.activeBotCard.following}
-							onclick={() => world?.toggleActiveBotFollow()}
-						>
-							{hud.activeBotCard.following ? t('bots.unfollow', appState.lang) : t('bots.follow', appState.lang)}
-						</button>
-					{/if}
-					<button type="button" class="bot-act-btn" onclick={() => world?.triggerActiveBotScan()}>
-						{t('bots.scan', appState.lang)}
-					</button>
-					<button type="button" class="bot-act-btn accent" onclick={() => world?.acceptBotQuest('next')}>
-						{t('bots.quest', appState.lang)}
-					</button>
-					<button type="button" class="bot-act-btn" onclick={() => world?.tradeBotBuffer()}>
-						{t('bots.trade', appState.lang)}
-					</button>
-				</div>
+				{/if}
+
+				{#if hud.hasFinish || hud.totalCheckpoints > 0}
+					<div class="race-hud">
+						<Timer size={14} />
+						<span>{hud.raceActive ? `${hud.raceElapsedSec.toFixed(2)}s` : 'READY'}</span>
+						{#if hud.totalCheckpoints > 0}
+							<span>CP {hud.checkpointsPassed}/{hud.totalCheckpoints}</span>
+						{/if}
+						{#if hud.bestRaceSec !== null}
+							<span class="best-lap">BEST {hud.bestRaceSec.toFixed(2)}s</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard}
+			<div class="hud-rail-left-stack">
+				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
+					<div class="voxel-status-strip" aria-live="polite">
+						{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld}
+							<span class="voxel-biome-chip">{t(`voxel.biomes.${hud.voxelBiomeLabel.toLowerCase()}`, appState.lang)}</span>
+						{/if}
+						{#if hud.voxelWorld || hud.archWorld}
+							<span class="voxel-buffer-chip">{t('voxel.buffer', appState.lang)}: {hud.voxelBufferCount}</span>
+						{/if}
+						{#if hud.activeQuest}
+							<span class="quest-pill">
+								{t(hud.activeQuest.titleKey, appState.lang)}
+								{#if hud.activeQuest.targetBiome}
+									({t(`voxel.biomes.${hud.activeQuest.targetBiome}`, appState.lang)})
+								{:else}
+									{hud.activeQuest.progress}/{hud.activeQuest.target}
+								{/if}
+								{#if hud.activeQuest.distM !== null}
+									· {hud.activeQuest.distM}m
+								{/if}
+							</span>
+						{/if}
+					</div>
+				{/if}
+
+				{#if hud.activeBotCard}
+					<div class="bot-card" role="region" aria-label="Daemon Interaction">
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">
+									{t(`bots.roles.${hud.activeBotCard.daemonClass}`, appState.lang)}
+									<span class="bot-pid">PID:{hud.activeBotCard.pid}</span>
+								</div>
+								<div class="bot-card-sub">{t(hud.activeBotCard.quickSummary, appState.lang)}</div>
+							</div>
+							<button type="button" class="bot-close-btn" onclick={() => world?.closeActiveBotCard()}>×</button>
+						</div>
+						<div class="bot-card-actions">
+							{#if hud.activeBotCard.canFollow}
+								<button
+									type="button"
+									class="bot-act-btn"
+									class:active={hud.activeBotCard.following}
+									onclick={() => world?.toggleActiveBotFollow()}
+								>
+									{hud.activeBotCard.following ? t('bots.unfollow', appState.lang) : t('bots.follow', appState.lang)}
+								</button>
+							{/if}
+							<button type="button" class="bot-act-btn" onclick={() => world?.triggerActiveBotScan()}>
+								{t('bots.scan', appState.lang)}
+							</button>
+							<button type="button" class="bot-act-btn accent" onclick={() => world?.acceptBotQuest('next')}>
+								{t('bots.quest', appState.lang)}
+							</button>
+							<button type="button" class="bot-act-btn" onclick={() => world?.tradeBotBuffer()}>
+								{t('bots.trade', appState.lang)}
+							</button>
+						</div>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -1509,11 +1517,36 @@
 		background: rgba(0, 240, 255, 0.5);
 	}
 
-	.race-hud {
+	.hud-rail-top-center {
 		position: absolute;
-		top: 52px;
+		top: 56px;
 		left: 50%;
 		transform: translateX(-50%);
+		z-index: 415;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 6px;
+		pointer-events: none;
+		max-width: min(520px, calc(100vw - 24px));
+	}
+
+	.hud-rail-left-stack {
+		position: absolute;
+		top: var(--hud-rule-bottom, 96px);
+		left: 14px;
+		z-index: 445;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 8px;
+		width: min(336px, calc(100vw - 28px));
+		max-height: calc(100vh - var(--hud-rule-bottom, 96px) - 160px);
+		overflow-y: auto;
+		pointer-events: none;
+	}
+
+	.race-hud {
 		display: inline-flex;
 		align-items: center;
 		gap: 10px;
@@ -1523,7 +1556,6 @@
 		border: 1px solid rgba(0, 255, 157, 0.65);
 		color: #b5ffe1;
 		font-size: 0.76rem;
-		z-index: 35;
 	}
 
 	.best-lap {
@@ -1579,11 +1611,6 @@
 	}
 
 	.glide-pill {
-		position: absolute;
-		top: 14px;
-		left: 50%;
-		transform: translateX(-50%);
-		z-index: 35;
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -1602,13 +1629,10 @@
 	}
 
 	.voxel-status-strip {
-		position: absolute;
-		top: 12px;
-		left: 14px;
-		z-index: 35;
-		display: inline-flex;
+		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 		pointer-events: none;
 	}
 
@@ -1685,11 +1709,9 @@
 	}
 
 	.bot-card {
-		position: absolute;
-		top: 48px;
-		left: 14px;
-		z-index: 445;
-		width: min(330px, calc(100vw - 28px));
+		width: 100%;
+		box-sizing: border-box;
+		pointer-events: auto;
 		padding: 10px 12px;
 		border-radius: 10px;
 		background: rgba(2, 12, 24, 0.92);
@@ -1698,6 +1720,14 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+	}
+
+	@media (max-width: 640px) {
+		.hud-rail-left-stack {
+			left: 10px;
+			width: min(320px, calc(100vw - 20px));
+			max-height: calc(100vh - var(--hud-rule-bottom, 86px) - 180px);
+		}
 	}
 
 	.bot-card-head {

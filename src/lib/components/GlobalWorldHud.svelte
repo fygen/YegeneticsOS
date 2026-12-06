@@ -13,6 +13,32 @@
 			: appState.mode === 'custom' && (hud.combatActive || Boolean(hud.purgeHud?.active) || Boolean(hud.trailsActive) || Boolean(hud.weatherLabel))
 	);
 
+	let ruleStripEl: HTMLDivElement | null = $state(null);
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		const el = ruleStripEl;
+		const visible = showRuleBar && !hud.desynced && el !== null;
+		const syncOffset = () => {
+			if (!el || !visible) {
+				document.documentElement.style.setProperty('--hud-rule-bottom', '64px');
+				return;
+			}
+			const rect = el.getBoundingClientRect();
+			const bottom = Math.max(64, Math.ceil(rect.bottom + 8));
+			document.documentElement.style.setProperty('--hud-rule-bottom', `${bottom}px`);
+		};
+		syncOffset();
+		if (!el || !visible) return;
+		const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOffset) : null;
+		ro?.observe(el);
+		window.addEventListener('resize', syncOffset);
+		return () => {
+			ro?.disconnect();
+			window.removeEventListener('resize', syncOffset);
+		};
+	});
+
 	function setTrailLife(sec: number) {
 		appState.applySceneRulePatch({ trailLifeSec: sec });
 	}
@@ -34,7 +60,7 @@
 
 	<!-- Compact generic rule, kit, bot, and lobby combat indicator -->
 	{#if showRuleBar && !hud.desynced}
-		<div class="global-rule-strip" aria-live="polite">
+		<div class="global-rule-strip" bind:this={ruleStripEl} aria-live="polite">
 			{#each hud.ruleTags as tag}
 				<span class="rule-badge" class:combat={tag === 'COMBAT'} class:purge={tag === 'PURGE'}>{tag}</span>
 			{/each}
@@ -146,12 +172,12 @@
 	.global-rule-strip {
 		position: fixed;
 		left: 14px;
-		top: 62px;
+		top: 56px;
 		z-index: 410;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 5px;
-		max-width: 60vw;
+		max-width: min(52vw, 520px);
 		pointer-events: none;
 	}
 
@@ -257,9 +283,9 @@
 
 	@media (max-width: 640px) {
 		.global-rule-strip {
-			top: 56px;
-			left: 8px;
-			max-width: 90vw;
+			top: 52px;
+			left: 10px;
+			max-width: calc(100vw - 130px);
 		}
 	}
 

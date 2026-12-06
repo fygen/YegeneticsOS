@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { EcosystemBiome } from '$lib/types';
-import { ChunkedMapRenderer } from './ChunkedMapRenderer';
+import { ChunkedMapRenderer, type JumpPadSpot } from './ChunkedMapRenderer';
 import {
 	chunkKey,
 	generateProceduralChunkObjects,
@@ -33,6 +33,7 @@ export class ProceduralChunkManager {
 	private radius = PROCEDURAL_CHUNK_RADIUS;
 	private cachedObstacles: BoxObstacle[] = [];
 	private cachedObjects: MapObjectDef[] = [];
+	private cachedJumpPads: JumpPadSpot[] = [];
 
 	setRadius(r: number): void {
 		const clamped = Math.max(1, Math.min(4, Math.floor(r)));
@@ -113,7 +114,7 @@ export class ProceduralChunkManager {
 							id: `chunk-${k}`,
 							name: k,
 							mode: 'sandbox',
-							bounds: { minX: -10000, maxX: 10000, minZ: -10000, maxZ: 10000, maxY: 96 },
+							bounds: { minX: -10000, maxX: 10000, minZ: -10000, maxZ: 10000, maxY: 160 },
 							objects
 						});
 						this.group.add(renderer.group);
@@ -160,12 +161,15 @@ export class ProceduralChunkManager {
 	private rebuildCaches(): void {
 		const obs: BoxObstacle[] = [];
 		const objs: MapObjectDef[] = [];
+		const pads: JumpPadSpot[] = [];
 		for (const chunk of this.chunks.values()) {
 			obs.push(...chunk.renderer.getAllObstacles());
 			objs.push(...chunk.objects);
+			pads.push(...chunk.renderer.getJumpPads());
 		}
 		this.cachedObstacles = obs;
 		this.cachedObjects = objs;
+		this.cachedJumpPads = pads;
 	}
 
 	getObstacles(): BoxObstacle[] {
@@ -176,6 +180,10 @@ export class ProceduralChunkManager {
 		return this.cachedObjects;
 	}
 
+	getJumpPads(): readonly JumpPadSpot[] {
+		return this.cachedJumpPads;
+	}
+
 	clear(): void {
 		for (const chunk of this.chunks.values()) {
 			this.group.remove(chunk.renderer.group);
@@ -184,6 +192,7 @@ export class ProceduralChunkManager {
 		this.chunks.clear();
 		this.cachedObstacles = [];
 		this.cachedObjects = [];
+		this.cachedJumpPads = [];
 		this.lastCenterKey = '';
 	}
 

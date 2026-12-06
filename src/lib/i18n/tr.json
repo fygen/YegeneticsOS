@@ -403,7 +403,12 @@
       "metropolis-core": "METROPOL MERKEZİ",
       "skyway-corridor": "ÜST GEÇİT OTOYOLU",
       "spire-parkour": "KULE TERASLARI",
-      "sanctuary-plaza": "SIĞINAK MEYDANI"
+      "sanctuary-plaza": "SIĞINAK MEYDANI",
+      "boulevard": "MERKEZ PORTAL BULVARI",
+      "metropolis": "DEV GÖKDELEN METROPOLÜ",
+      "energy-plains": "ISSIZ ENERJİ OVALARI",
+      "outpost-village": "IŞIKLI KÜÇÜK KÖY",
+      "blackout-sector": "KARANLIK ELEKTRİKSİZ BÖLGE"
     },
     "blocks": {
       "anthracite": "Antrasit",

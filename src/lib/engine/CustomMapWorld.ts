@@ -39,7 +39,10 @@ import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
 import { ProceduralChunkManager } from '$lib/engine/ProceduralChunkManager';
-import { getCyberCityDistrict, worldToChunkCoords } from '$lib/engine/ProceduralChunkMath';
+import {
+	getBiomeAtmosphereProfile,
+	getCyberCityBiomeAtWorld
+} from '$lib/engine/ProceduralChunkMath';
 import { createStarterMap } from '$lib/engine/MapSlotStore';
 import { PurgeCollapseEngine } from '$lib/engine/PurgeCollapseEngine';
 import {
@@ -1097,14 +1100,14 @@ export class CustomMapWorld implements SceneRuntime {
 		if (cinematicMode) {
 			this.archAtmosphere?.setActive(true);
 			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
-			this.scene.background = new THREE.Color(0x050e1c);
-			this.scene.fog = new THREE.FogExp2(0x050e1c, isLegacyCity ? 0.0052 : 0.0046);
+			this.scene.background = new THREE.Color(0x02060e);
+			this.scene.fog = new THREE.FogExp2(0x040c18, isLegacyCity ? 0.0044 : 0.0046);
 			if (this.camera.far < 600) {
 				this.camera.far = 650;
 				this.camera.updateProjectionMatrix();
 			}
 			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-			this.renderer.toneMappingExposure = 1.12;
+			this.renderer.toneMappingExposure = 1.0;
 		} else {
 			this.archAtmosphere?.setActive(false);
 			this.scene.environment = null;
@@ -3632,19 +3635,36 @@ export class CustomMapWorld implements SceneRuntime {
 				const isLegacyCity = this.isLegacyCityMap();
 				if (isLegacyCity) {
 					this.archAtmosphere?.update(dt, curPos.x, curPos.z);
-					const { cx, cz } = worldToChunkCoords(curPos.x, curPos.z);
-					const district = getCyberCityDistrict(cx, cz, this.map.seed ?? 2027);
+					const district = getCyberCityBiomeAtWorld(curPos.x, curPos.z, this.map.seed ?? 2027);
 					const distName = district.toUpperCase();
 					if (distName !== this.voxelBiomeLabel) {
 						this.voxelBiomeLabel = distName;
 						this.emitBuilderHud(true);
 					}
+					const mood = this.archAtmosphere?.applyBiomeMood(getBiomeAtmosphereProfile(district), dt);
+					if (mood) {
+						if (this.scene.fog instanceof THREE.FogExp2) {
+							this.scene.fog.color.copy(mood.fogColor);
+							this.scene.fog.density = mood.fogDensity;
+						}
+						if (this.scene.background instanceof THREE.Color) {
+							this.scene.background.copy(mood.fogColor);
+						}
+						if (this.bloomPass) {
+							this.bloomPass.strength = mood.bloomStrength;
+						}
+						if (this.floorMat) {
+							(this.floorMat.uniforms.uGridColor.value as THREE.Color).copy(mood.gridColor);
+							(this.floorMat.uniforms.uBgColor.value as THREE.Color).copy(mood.bgColor);
+							(this.floorMat.uniforms.uFogColor.value as THREE.Color).copy(mood.fogColor);
+						}
+					}
 					const mappedBiome: ArchBiomeId =
-						district === 'skyway-corridor'
-							? 'core-monoliths'
-							: district === 'sanctuary-plaza'
-								? 'heap-waste'
-								: district === 'spire-parkour'
+						district === 'energy-plains'
+							? 'heap-waste'
+							: district === 'outpost-village'
+								? 'core-monoliths'
+								: district === 'blackout-sector'
 									? 'quarantine'
 									: 'ram-plains';
 					const qMoveLegacy = this.botQuestManager.recordPlayerPosition(curPos.x, curPos.z, mappedBiome);
@@ -3706,7 +3726,12 @@ export class CustomMapWorld implements SceneRuntime {
 							curPos.z,
 							this.map.seed ?? 2027,
 							(x, z) => (isArch && this.archManager ? this.archManager.getGroundHeight(x, z) : 0),
-							(x, z) => (isArch && this.archManager ? this.archManager.getBiomeAt(x, z) : 'ram-plains')
+							(x, z) =>
+								isArch && this.archManager
+									? this.archManager.getBiomeAt(x, z)
+									: isLegacyCity
+										? getCyberCityBiomeAtWorld(x, z, this.map.seed ?? 2027)
+										: 'ram-plains'
 						);
 					}
 				}
@@ -3824,13 +3849,17 @@ export class CustomMapWorld implements SceneRuntime {
 				const pPos = this.getPlayerPosition();
 				if (!this.buildMode) {
 					if (this.jumpPadCooldown <= 0) {
-						const pads = this.mapRenderer.getJumpPads();
-						for (let i = 0; i < pads.length; i++) {
-							const pad = pads[i];
-							if (Math.hypot(pPos.x - pad.x, pPos.z - pad.z) <= pad.radius && Math.abs(pPos.y - 1.75 - pad.y) < 1.8) {
+						const staticPads = this.mapRenderer.getJumpPads();
+						const chunkPads = this.chunkManager.getJumpPads();
+						const allPads = chunkPads.length > 0 ? [...staticPads, ...chunkPads] : staticPads;
+						for (let i = 0; i < allPads.length; i++) {
+							const pad = allPads[i];
+							if (Math.hypot(pPos.x - pad.x, pPos.z - pad.z) <= pad.radius && Math.abs(pPos.y - 1.75 - pad.y) < 2.2) {
 								this.jumpPadCooldown = 0.55;
-								if (this.vehicles.isMounted()) this.vehicles.applyVerticalImpulse(16);
-								else this.controls.applyVerticalImpulse(16);
+								if (this.vehicles.isMounted()) this.vehicles.applyVerticalImpulse(18.5);
+								else this.controls.applyVerticalImpulse(18.5);
+								soundEngine.playEnergyPickup();
+								this.emitSparks(new THREE.Vector3(pad.x, pad.y + 0.3, pad.z), '#ff3366', 14);
 								break;
 							}
 						}
