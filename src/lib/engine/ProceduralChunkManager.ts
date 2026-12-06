@@ -30,6 +30,7 @@ export class ProceduralChunkManager {
 	private biome: EcosystemBiome = 'cyber-city';
 	private enabled = false;
 	private removedIds = new Set<string>();
+	private poweredChunks = new Set<string>();
 	private radius = PROCEDURAL_CHUNK_RADIUS;
 	private cachedObstacles: BoxObstacle[] = [];
 	private cachedObjects: MapObjectDef[] = [];
@@ -105,7 +106,8 @@ export class ProceduralChunkManager {
 						tx,
 						tz,
 						this.biome,
-						this.removedIds
+						this.removedIds,
+						this.poweredChunks
 					);
 					const renderer = new ChunkedMapRenderer();
 					if (objects.length > 0) {
@@ -138,6 +140,41 @@ export class ProceduralChunkManager {
 			this.rebuildCaches();
 		}
 		return changed;
+	}
+
+	setChunkPowered(cx: number, cz: number, powered = true): boolean {
+		const k = chunkKey(cx, cz);
+		if (powered) {
+			if (this.poweredChunks.has(k)) return false;
+			this.poweredChunks.add(k);
+		} else {
+			if (!this.poweredChunks.has(k)) return false;
+			this.poweredChunks.delete(k);
+		}
+		const existing = this.chunks.get(k);
+		if (existing) {
+			this.group.remove(existing.renderer.group);
+			existing.renderer.dispose();
+			this.chunks.delete(k);
+			this.lastCenterKey = '';
+		}
+		return true;
+	}
+
+	isChunkPowered(cx: number, cz: number): boolean {
+		return this.poweredChunks.has(chunkKey(cx, cz));
+	}
+
+	getPoweredChunks(): ReadonlySet<string> {
+		return this.poweredChunks;
+	}
+
+	getLoadedChunkCoords(): Array<{ cx: number; cz: number }> {
+		const out: Array<{ cx: number; cz: number }> = [];
+		for (const c of this.chunks.values()) {
+			out.push({ cx: c.cx, cz: c.cz });
+		}
+		return out;
 	}
 
 	removeProceduralObject(id: string): boolean {

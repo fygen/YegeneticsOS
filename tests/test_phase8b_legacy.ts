@@ -38,7 +38,7 @@ test('Phase 8B Legacy cyber-city starter template uses native Builder blocks wit
 	}
 });
 
-test('Phase 8B ProceduralChunkMath cyber-city builds all 5 macro biomes with delta removal', () => {
+test('Phase 8B ProceduralChunkMath cyber-city builds all 7 macro biomes with delta removal', () => {
 	const seenDistricts = new Set<CyberCityDistrict>();
 	let sawStairs = false;
 	let sawSlopeOverpass = false;
@@ -53,14 +53,14 @@ test('Phase 8B ProceduralChunkMath cyber-city builds all 5 macro biomes with del
 			const dist = getCyberCityDistrict(cx, cz, 2027);
 			seenDistricts.add(dist);
 			const objs = generateProceduralChunkObjects(2027, cx, cz, 'cyber-city');
-			assert.ok(objs.length >= 3 && objs.length <= 24, `Minimalist block budget exceeded in (${cx},${cz}): ${objs.length}`);
+			assert.ok(objs.length >= 3 && objs.length <= 32, `Minimalist block budget exceeded in (${cx},${cz}): ${objs.length}`);
 			if (objs.some((o) => o.t === 'ramp')) sawStairs = true;
 			if (objs.some((o) => o.t === 'slope')) sawSlopeOverpass = true;
 			if (objs.some((o) => o.t === 'platform' && o.y >= 4)) sawPlatformBridge = true;
 		}
 	}
 
-	assert.equal(seenDistricts.size, 5);
+	assert.equal(seenDistricts.size, 7);
 	assert.ok(sawStairs, 'Expected procedural walkable ramp stairs');
 	assert.ok(sawSlopeOverpass, 'Expected procedural slope skyways');
 	assert.ok(sawPlatformBridge, 'Expected elevated procedural platform decks');

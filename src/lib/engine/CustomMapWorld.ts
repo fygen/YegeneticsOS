@@ -40,6 +40,11 @@ import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
 import { ProceduralChunkManager } from '$lib/engine/ProceduralChunkManager';
 import {
+	CityInteractiveSystem,
+	type ActiveElevatorShaftInfo
+} from '$lib/engine/CityInteractiveSystem';
+import type { CircuitPuzzleState } from '$lib/engine/PowerGridPuzzle';
+import {
 	getBiomeAtmosphereProfile,
 	getCyberCityBiomeAtWorld
 } from '$lib/engine/ProceduralChunkMath';
@@ -226,6 +231,37 @@ export interface BuilderHudState {
 		targetBiome?: string;
 		distM: number | null;
 	} | null;
+	cityPrompt: string | null;
+	activeElevator: {
+		id: string;
+		buildingName: string;
+		currentY: number;
+		maxUnlockedY: number;
+		floors: Array<{ label: string; y: number; locked: boolean }>;
+	} | null;
+	activeCircuitPuzzle: {
+		id: string;
+		label: string;
+		tier: 1 | 2;
+		size: number;
+		chunkKey: string;
+		unlocksElevator: boolean;
+		solved: boolean;
+		rewardCredits: number;
+		rewardEnergy: number;
+		startRow: number;
+		endRow: number;
+		cells: Array<{
+			row: number;
+			col: number;
+			kind: string;
+			rot: number;
+			mask: number;
+			powered: boolean;
+			isStart: boolean;
+			isEnd: boolean;
+		}>;
+	} | null;
 }
 
 export interface CustomWorldCallbacks {
@@ -397,6 +433,12 @@ export class CustomMapWorld implements SceneRuntime {
 	private weatherShielded = false;
 	private weatherManualActive = false;
 	private lastUserMoveVec = new THREE.Vector3(0, 1.75, 0);
+	private cityInteractive: CityInteractiveSystem;
+	private cityPrompt: string | null = null;
+	private activeElevatorShaft: ActiveElevatorShaftInfo | null = null;
+	private elevatorPanelOpen = false;
+	private elevatorGlideTargetY: number | null = null;
+	private activeCircuitPuzzleState: { puzzle: CircuitPuzzleState; chunkKey: string; unlocksElevator: boolean } | null = null;
 
 	// Builder State & Pro Settings
 	private buildMode: boolean;
@@ -705,6 +747,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.ecosystemSystem = new EcosystemPropSystem(this.scene);
 		this.weatherSystem = new PacketWeatherSystem(this.scene, true);
 		this.daemonSystem = new CyberDaemonSystem(this.scene);
+		this.cityInteractive = new CityInteractiveSystem(this.scene);
 		this.scene.add(this.chunkManager.group);
 		this.voxelManager = new VoxelSectorManager(this.scene, this.isTouch);
 		this.archAtmosphere = new ArchAtmosphere(this.scene, this.renderer);
@@ -1166,6 +1209,12 @@ export class CustomMapWorld implements SceneRuntime {
 			const curP = this.getPlayerPosition();
 			this.chunkManager.updateCenter(curP.x, curP.z, true);
 		}
+		this.cityInteractive?.syncChunks(
+			this.chunkManager.getLoadedChunkCoords(),
+			this.map.seed ?? 2027,
+			this.map.biome ?? 'grid',
+			isLegacyCity
+		);
 		const combinedObjects =
 			infEnabled && !isVoxel && !isArch ? [...this.map.objects, ...this.chunkManager.getLoadedObjects()] : this.map.objects;
 		this.ecosystemSystem.syncObjects(combinedObjects);
@@ -1939,6 +1988,87 @@ export class CustomMapWorld implements SceneRuntime {
 	 */
 	triggerInteract(): boolean {
 		if (this.buildMode) return false;
+		if (this.isLegacyCityMap() && this.cityInteractive) {
+			const p = this.getPlayerPosition();
+			const feet = { x: p.x, y: Math.max(0, p.y - 1.75), z: p.z };
+			const curEnergy = appState.buffs.infiniteEnergy ? 9999 : appState.vitals.energy;
+			const outcome = this.cityInteractive.interactNearest(feet, curEnergy);
+			if (outcome.type !== 'none') {
+				if (outcome.type === 'insufficient-energy') {
+					soundEngine.playUiClick();
+					appState.showToast(`ENERJİ YETERSİZ (${outcome.required} EN GEREKLİ)`, 2400);
+					return true;
+				}
+				if (outcome.type === 'open-elevator') {
+					this.elevatorPanelOpen = !this.elevatorPanelOpen;
+					if (this.elevatorPanelOpen) this.controls.exitPointerLock();
+					soundEngine.playUiClick();
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'open-puzzle') {
+					this.activeCircuitPuzzleState = {
+						puzzle: outcome.puzzle,
+						chunkKey: outcome.chunkKey,
+						unlocksElevator: outcome.unlocksElevator
+					};
+					this.controls.exitPointerLock();
+					soundEngine.playUiClick();
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'conduit-rotated') {
+					soundEngine.playEnergyPickup();
+					if (outcome.rewardCredits > 0) appState.addCredits(outcome.rewardCredits);
+					if (outcome.rewardEnergy > 0) appState.addEnergy(outcome.rewardEnergy);
+					if (outcome.completed) {
+						this.applyChunkPowerRestoration(outcome.chunkKey);
+						appState.showToast(`ENERJİ HATTI TAMAMLANDI! +${outcome.rewardCredits} CR`, 3200);
+					} else {
+						appState.showToast(`İLETKEN DÖNDÜRÜLDÜ (${outcome.poweredCount}/${outcome.totalCount})`, 1800);
+					}
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'repaired-circuit') {
+					appState.consumeEnergy(outcome.energyCost);
+					appState.addCredits(outcome.rewardCredits);
+					this.applyChunkPowerRestoration(outcome.chunkKey);
+					soundEngine.playGoal(true);
+					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 0.8, outcome.z), '#00ff9d', 14);
+					appState.showToast(`BOZUK DEVRE ONARILDI! MAHALLE IŞIKLANDI +${outcome.rewardCredits} CR`, 3000);
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'aligned-antenna') {
+					appState.addCredits(outcome.rewardCredits);
+					appState.addEnergy(outcome.rewardEnergy);
+					soundEngine.playGoal(true);
+					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 2.0, outcome.z), '#00f0ff', 18);
+					appState.showToast(`20F ÇATI ANTENİ HİZALANDI! +${outcome.rewardCredits} CR`, 3200);
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'built-well-antenna') {
+					appState.addCredits(outcome.rewardCredits);
+					appState.addEnergy(outcome.rewardEnergy);
+					soundEngine.playGoal(true);
+					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 1.5, outcome.z), '#00ff9d', 16);
+					appState.showToast(`ENERJİ ANTENİ KURULDU! +${outcome.rewardEnergy} EN · +${outcome.rewardCredits} CR`, 3200);
+					this.emitBuilderHud(true);
+					return true;
+				}
+				if (outcome.type === 'lit-lamp') {
+					appState.consumeEnergy(outcome.energyCost);
+					appState.addCredits(outcome.rewardCredits);
+					soundEngine.playEnergyPickup();
+					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 3.2, outcome.z), '#88f7ff', 10);
+					appState.showToast(`SOKAK LAMBASI AYDINLANDI! +${outcome.rewardCredits} CR`, 2400);
+					this.emitBuilderHud(true);
+					return true;
+				}
+			}
+		}
 		const ping = this.daemonSystem?.pingHovered();
 		if (ping?.ok && ping.agent) {
 			const a = ping.agent;
@@ -1969,6 +2099,68 @@ export class CustomMapWorld implements SceneRuntime {
 			return false;
 		}
 		return false;
+	}
+
+	private applyChunkPowerRestoration(cKey: string) {
+		const parts = cKey.split(',');
+		const cx = Number(parts[0]);
+		const cz = Number(parts[1]);
+		if (Number.isFinite(cx) && Number.isFinite(cz) && !(cx === 0 && cz === 0)) {
+			if (this.chunkManager.setChunkPowered(cx, cz, true)) {
+				const p = this.getPlayerPosition();
+				this.chunkManager.updateCenter(p.x, p.z, true);
+				this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
+				this.syncObstacles();
+			}
+		}
+	}
+
+	selectElevatorFloor(floorY: number) {
+		if (!this.activeElevatorShaft) return;
+		if (floorY > this.activeElevatorShaft.maxUnlockedY + 0.1) {
+			soundEngine.playUiClick();
+			appState.showToast('ÜST KATLAR KİLİTLİ · ZEMİN DEVRESİNİ ÇÖZÜN!', 2600);
+			return;
+		}
+		if (this.vehicles.isMounted()) this.toggleMountCycle();
+		this.elevatorGlideTargetY = floorY;
+		this.elevatorPanelOpen = false;
+		soundEngine.playEnergyPickup();
+		this.emitBuilderHud(true);
+	}
+
+	closeElevatorPanel() {
+		this.elevatorPanelOpen = false;
+		this.emitBuilderHud(true);
+	}
+
+	rotateCircuitPuzzleCell(row: number, col: number) {
+		if (!this.activeCircuitPuzzleState) return;
+		const { puzzle, chunkKey, unlocksElevator } = this.activeCircuitPuzzleState;
+		const res = this.cityInteractive.rotatePuzzleCell(puzzle.id, row, col);
+		if (!res.puzzle) return;
+		this.activeCircuitPuzzleState = { puzzle: res.puzzle, chunkKey, unlocksElevator };
+		soundEngine.playUiClick();
+		if (res.newlySolved) {
+			appState.addCredits(res.puzzle.rewardCredits);
+			appState.addEnergy(res.puzzle.rewardEnergy);
+			this.applyChunkPowerRestoration(chunkKey);
+			soundEngine.playGoal(true);
+			const p = this.getPlayerPosition();
+			this.emitSparks(new THREE.Vector3(p.x, p.y, p.z), '#00ff9d', 22);
+			appState.showToast(
+				unlocksElevator
+					? `REAKTÖR ÇÖZÜLDÜ! 20F ASANSÖRÜ AÇILDI · +${res.puzzle.rewardCredits} CR`
+					: `SANTRAL DEVREDE! BÖLGE AYDINLANDI · +${res.puzzle.rewardCredits} CR`,
+				3600
+			);
+		}
+		this.emitBuilderHud(true);
+	}
+
+	closeCircuitPuzzle() {
+		this.activeCircuitPuzzleState = null;
+		this.emitBuilderHud(true);
 	}
 
 	toggleActiveBotFollow(): void {
@@ -3516,6 +3708,21 @@ export class CustomMapWorld implements SceneRuntime {
 							: ({ kind: 'none' } as const);
 						this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : 0);
 						this.controls.update(dt);
+						if (!this.buildMode && this.isLegacyCityMap()) {
+							if (this.elevatorGlideTargetY !== null) {
+								const arrived = this.controls.glideVerticalTo(this.elevatorGlideTargetY, dt, 34);
+								if (arrived) {
+									this.elevatorGlideTargetY = null;
+									soundEngine.playUiClick();
+								}
+							} else if (this.activeElevatorShaft) {
+								if (this.controls.isJumpHeld()) {
+									this.controls.stepElevatorLift(22.0, this.activeElevatorShaft.maxUnlockedY, dt);
+								} else if (this.controls.isCrouchHeld()) {
+									this.controls.stepElevatorLift(-18.0, this.activeElevatorShaft.maxUnlockedY, dt);
+								}
+							}
+						}
 					}
 					if (this.buildMode && !this.skyCamera && this.frameCounterMod2()) {
 						this.updateAimAndPlacement(false);
@@ -3662,9 +3869,9 @@ export class CustomMapWorld implements SceneRuntime {
 					const mappedBiome: ArchBiomeId =
 						district === 'energy-plains'
 							? 'heap-waste'
-							: district === 'outpost-village'
+							: district === 'outpost-village' || district === 'apartments'
 								? 'core-monoliths'
-								: district === 'blackout-sector'
+								: district === 'blackout-sector' || district === 'slums'
 									? 'quarantine'
 									: 'ram-plains';
 					const qMoveLegacy = this.botQuestManager.recordPlayerPosition(curPos.x, curPos.z, mappedBiome);
@@ -3672,12 +3879,35 @@ export class CustomMapWorld implements SceneRuntime {
 						this.applyQuestCompletion(qMoveLegacy.credits, qMoveLegacy.buffer, qMoveLegacy.titleKey);
 						this.emitBuilderHud(true);
 					}
+					const feetPos = { x: curPos.x, y: Math.max(0, curPos.y - 1.75), z: curPos.z };
+					const curEnergy = appState.buffs.infiniteEnergy ? 9999 : appState.vitals.energy;
+					const cityStep = this.cityInteractive.update(dt, feetPos, curEnergy);
+					const prevPrompt = this.cityPrompt;
+					const prevShaftId = this.activeElevatorShaft?.id ?? null;
+					this.activeElevatorShaft = cityStep.activeShaft;
+					this.cityPrompt = !this.buildMode && cityStep.nearestPrompt ? cityStep.nearestPrompt.label : null;
+					if (!this.activeElevatorShaft && this.elevatorPanelOpen) {
+						this.elevatorPanelOpen = false;
+						this.emitBuilderHud(true);
+					}
+					if (this.cityPrompt !== prevPrompt || (this.activeElevatorShaft?.id ?? null) !== prevShaftId) {
+						this.emitBuilderHud(true);
+					}
+				} else {
+					this.activeElevatorShaft = null;
+					this.cityPrompt = null;
 				}
 				if (this.map.infinite && !this.map.voxelWorld && !isArch) {
 					const chunkChanged = this.chunkManager.updateCenter(curPos.x, curPos.z);
 					if (chunkChanged) {
 						this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
 						this.syncObstacles();
+						this.cityInteractive.syncChunks(
+							this.chunkManager.getLoadedChunkCoords(),
+							this.map.seed ?? 2027,
+							this.map.biome ?? 'grid',
+							isLegacyCity
+						);
 					}
 					if (this.floorMesh) {
 						this.floorMesh.position.set(Math.round(curPos.x / 32) * 32, 0, Math.round(curPos.z / 32) * 32);
@@ -4174,6 +4404,43 @@ export class CustomMapWorld implements SceneRuntime {
 							targetBiome: qState.targetBiome,
 							distM: qDistM
 						}
+					: null,
+			cityPrompt: !this.buildMode ? this.cityPrompt : null,
+			activeElevator:
+				!this.buildMode && this.elevatorPanelOpen && this.activeElevatorShaft
+					? {
+							id: this.activeElevatorShaft.id,
+							buildingName: this.activeElevatorShaft.buildingName,
+							currentY: Number(Math.max(0, curP.y - 1.75).toFixed(1)),
+							maxUnlockedY: this.activeElevatorShaft.maxUnlockedY,
+							floors: this.activeElevatorShaft.floors
+						}
+					: null,
+			activeCircuitPuzzle:
+				!this.buildMode && this.activeCircuitPuzzleState
+					? {
+							id: this.activeCircuitPuzzleState.puzzle.id,
+							label: this.activeCircuitPuzzleState.puzzle.label,
+							tier: this.activeCircuitPuzzleState.puzzle.tier,
+							size: this.activeCircuitPuzzleState.puzzle.size,
+							chunkKey: this.activeCircuitPuzzleState.chunkKey,
+							unlocksElevator: this.activeCircuitPuzzleState.unlocksElevator,
+							solved: this.activeCircuitPuzzleState.puzzle.solved,
+							rewardCredits: this.activeCircuitPuzzleState.puzzle.rewardCredits,
+							rewardEnergy: this.activeCircuitPuzzleState.puzzle.rewardEnergy,
+							startRow: this.activeCircuitPuzzleState.puzzle.startRow,
+							endRow: this.activeCircuitPuzzleState.puzzle.endRow,
+							cells: this.activeCircuitPuzzleState.puzzle.cells.flat().map((c) => ({
+								row: c.row,
+								col: c.col,
+								kind: c.kind,
+								rot: c.rot,
+								mask: c.mask,
+								powered: c.powered,
+								isStart: c.isStart,
+								isEnd: c.isEnd
+							}))
+						}
 					: null
 		});
 	}
@@ -4429,6 +4696,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.ecosystemSystem.dispose();
 		this.weatherSystem.dispose();
 		this.daemonSystem.dispose();
+		this.cityInteractive.dispose();
 		this.scene.remove(this.voxelAimWire, this.voxelCompilePreview, this.archAimWire, this.waypointBeam);
 		(this.voxelAimWire.material as THREE.Material).dispose();
 		(this.voxelCompilePreview.material as THREE.Material).dispose();

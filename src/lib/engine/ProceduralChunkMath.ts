@@ -8,9 +8,11 @@ export const PROCEDURAL_CHUNK_RADIUS = 2;
 export type CyberCityDistrict =
 	| 'boulevard'
 	| 'metropolis'
-	| 'energy-plains'
+	| 'apartments'
+	| 'slums'
 	| 'outpost-village'
-	| 'blackout-sector';
+	| 'blackout-sector'
+	| 'energy-plains';
 
 export interface BiomeAtmosphereProfile {
 	id: CyberCityDistrict;
@@ -29,6 +31,75 @@ export interface BiomeAtmosphereProfile {
 	skylineGlow: number;
 	brightnessRank: number;
 }
+
+export interface ElevatorFloorStop {
+	label: string;
+	y: number;
+}
+
+export type ChunkInteractiveSpec =
+	| {
+			kind: 'elevator-shaft';
+			id: string;
+			buildingName: string;
+			x: number;
+			z: number;
+			baseY: number;
+			floors: ElevatorFloorStop[];
+			lockedAboveY?: number;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'reactor-puzzle';
+			id: string;
+			label: string;
+			x: number;
+			y: number;
+			z: number;
+			tier: 1 | 2;
+			unlocksElevator: boolean;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'conduit-chain';
+			id: string;
+			nodes: Array<{ x: number; y: number; z: number }>;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'rooftop-antenna';
+			id: string;
+			x: number;
+			y: number;
+			z: number;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'broken-circuit';
+			id: string;
+			x: number;
+			y: number;
+			z: number;
+			energyCost: number;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'energy-well';
+			id: string;
+			x: number;
+			y: number;
+			z: number;
+			chunkKey: string;
+	  }
+	| {
+			kind: 'street-lamp';
+			id: string;
+			x: number;
+			y: number;
+			z: number;
+			energyCost: number;
+			chunkKey: string;
+	  };
 
 const BIOME_PROFILES: Record<CyberCityDistrict, BiomeAtmosphereProfile> = {
 	boulevard: {
@@ -53,7 +124,7 @@ const BIOME_PROFILES: Record<CyberCityDistrict, BiomeAtmosphereProfile> = {
 		zenithHex: '#01040b',
 		horizonHex: '#051122',
 		fogHex: '#030a16',
-		fogDensity: 0.0052,
+		fogDensity: 0.0048,
 		hemiIntensity: 0.54,
 		keyIntensity: 0.92,
 		rimIntensity: 0.48,
@@ -64,6 +135,40 @@ const BIOME_PROFILES: Record<CyberCityDistrict, BiomeAtmosphereProfile> = {
 		bgHex: '#02050b',
 		skylineGlow: 0.62,
 		brightnessRank: 0.6
+	},
+	apartments: {
+		id: 'apartments',
+		zenithHex: '#02060d',
+		horizonHex: '#071828',
+		fogHex: '#040f1c',
+		fogDensity: 0.0046,
+		hemiIntensity: 0.56,
+		keyIntensity: 0.88,
+		rimIntensity: 0.46,
+		cloudIntensity: 0.58,
+		northGlow: 0.22,
+		bloomStrength: 0.4,
+		gridHex: '#00c4d8',
+		bgHex: '#02070d',
+		skylineGlow: 0.5,
+		brightnessRank: 0.54
+	},
+	slums: {
+		id: 'slums',
+		zenithHex: '#020206',
+		horizonHex: '#100b08',
+		fogHex: '#090708',
+		fogDensity: 0.0074,
+		hemiIntensity: 0.34,
+		keyIntensity: 0.48,
+		rimIntensity: 0.38,
+		cloudIntensity: 0.36,
+		northGlow: 0.1,
+		bloomStrength: 0.28,
+		gridHex: '#664828',
+		bgHex: '#040304',
+		skylineGlow: 0.22,
+		brightnessRank: 0.24
 	},
 	'outpost-village': {
 		id: 'outpost-village',
@@ -142,31 +247,35 @@ export function chunkKey(cx: number, cz: number): string {
 
 const OUTER_BIOME_CYCLE: CyberCityDistrict[] = [
 	'metropolis',
-	'energy-plains',
+	'apartments',
+	'slums',
 	'outpost-village',
-	'blackout-sector'
+	'blackout-sector',
+	'energy-plains'
 ];
 
 /**
- * Classifies chunks into cohesive macro-scale biomes (~160–220m Voronoi regions)
- * with curated contrasting quadrants surrounding the central Portal Boulevard.
+ * Classifies chunks into 7 cohesive macro-scale biomes (~192m Voronoi regions)
+ * with curated quadrants around origin so exploration reaches every neighborhood fast.
  */
 export function getCyberCityDistrict(cx: number, cz: number, seed = 2027): CyberCityDistrict {
 	if (cx === 0 && cz >= -1 && cz <= 1) return 'boulevard';
 
-	// Curated macro quadrants near origin so exploration within 1–2 minutes visits all 5 zones
+	// Curated macro zones near origin covering all 7 biomes cleanly
 	if (Math.abs(cx) <= 5 && Math.abs(cz) <= 5) {
-		if (cx === 0) return cz < 0 ? 'metropolis' : 'energy-plains';
-		if (cx <= -1 && cz <= 1) return 'metropolis';
-		if (cx >= 1 && cz <= 1) return 'outpost-village';
-		if (cx <= -1 && cz >= 2) return 'energy-plains';
+		if (cx === 0) return cz <= -2 ? 'metropolis' : 'energy-plains';
+		if (cx <= -1 && cz <= -1) return 'metropolis';
+		if (cx <= -1 && cz >= 0 && cz <= 2) return 'apartments';
+		if (cx <= -1 && cz >= 3) return 'energy-plains';
+		if (cx >= 1 && cz <= -1) return 'outpost-village';
+		if (cx >= 1 && cz >= 0 && cz <= 2) return 'slums';
 		return 'blackout-sector';
 	}
 
 	// Arterial North/South ceremonial boulevard highway every 18 chunks along X=0
 	if (cx === 0 && Math.abs(cz) % 7 <= 1) return 'boulevard';
 
-	// Warped 6x6-chunk (~192m) Voronoi macro-biome field
+	// Warped 6x6-chunk (~192m) Voronoi macro-biome field across 6 distinct districts
 	const MACRO = 6;
 	const mx = Math.floor(cx / MACRO);
 	const mz = Math.floor(cz / MACRO);
@@ -199,10 +308,6 @@ export function getCyberCityBiomeAtWorld(x: number, z: number, seed = 2027): Cyb
 
 type PushFn = (obj: Omit<MapObjectDef, 'id'>) => void;
 
-/**
- * Attaches a flush exterior stair ('ramp') whose high edge meets a platform slab edge
- * at exact deck height with zero horizontal or vertical slab clipping.
- */
 function pushFlushExteriorRamp(
 	push: PushFn,
 	opts: {
@@ -281,166 +386,87 @@ function pushFlushExteriorRamp(
 }
 
 /**
- * Emits a 3-story walkable atrium base with true split-slab stairwells (open air above stairs,
- * ramp tops flush with upper landing edges) + tall skyscraper crown pillars (55–115m).
+ * Emits a true 20-story ascendable skyscraper (76m-108m spire) with:
+ * - Split-slab lower atrium stairs (G -> 2F -> 3F)
+ * - Ascendable upper sky-decks at 5F (20m), 10F (40m), 15F (60m), and 20F Rooftop (76m)
+ * - Unobstructed vertical exterior-edge Neon Light-Elevator shaft clearance at (bx - side*5.9, bz)
  */
-function buildWalkableSkyscraper(
+function buildTwentyStorySkyscraper(
 	push: PushFn,
 	bx: number,
 	bz: number,
-	towerH: number,
+	spireH: number,
 	side: number,
 	accent: string,
-	rng: () => number
+	isPowered: boolean,
+	hasLockedUpper: boolean
 ): void {
 	const coreW = 9.6;
 	const coreD = 10.0;
-	const slabT = 0.45;
+	const slabT = 0.5;
 	const y2Top = 4.2;
 	const y3Top = 8.4;
+	const frameCol = isPowered || !hasLockedUpper ? accent : '#22364c';
+	const deckCol = isPowered || !hasLockedUpper ? '#00d8ff' : '#1b2c40';
 
-	// Corner structural megacolumns rising 55–115m
+	// 4 Corner megacolumns rising full 84m-108m height
 	for (const [px, pz] of [
 		[-4.6, -4.8],
 		[4.6, -4.8],
 		[-4.6, 4.8],
 		[4.6, 4.8]
 	]) {
-		push({ t: 'pillar', x: bx + px, y: 0, z: bz + pz, sx: 1.15, sy: towerH, sz: 1.15, ry: 0, c: accent });
+		push({ t: 'pillar', x: bx + px, y: 0, z: bz + pz, sx: 1.15, sy: spireH, sz: 1.15, ry: 0, c: frameCol });
 	}
 
-	// Upper setback architectural crown monoliths + roof ring beams (55–115m visual scale)
-	const setbackBase = Math.max(22, towerH * 0.48);
-	const coreH = towerH - setbackBase;
-	push({
-		t: 'cube',
-		x: bx,
-		y: setbackBase,
-		z: bz,
-		sx: 6.4,
-		sy: Math.max(18, coreH * 0.72),
-		sz: 6.6,
-		ry: 0,
-		c: '#00d8ff'
-	});
-	// Crown spire antenna / beam frame at top
-	push({
-		t: 'wall',
-		x: bx,
-		y: towerH - 4.0,
-		z: bz,
-		sx: 7.4,
-		sy: 0.7,
-		sz: 7.6,
-		ry: 0,
-		c: accent
-	});
-	if (rng() < 0.75) {
+	// Open framing outer wall + interior central elevator spine behind floors
+	push({ t: 'wall', x: bx + side * 4.9, y: 0, z: bz, sx: 0.55, sy: 76.0, sz: 8.6, ry: 0, c: frameCol });
+
+	// 2nd Floor split-slab + flush stair
+	push({ t: 'platform', x: bx + 1.55, y: y2Top - slabT, z: bz, sx: 6.5, sy: slabT, sz: coreD, ry: 0, c: deckCol });
+	push({ t: 'platform', x: bx - 3.25, y: y2Top - slabT, z: bz - 3.25, sx: 3.1, sy: slabT, sz: 3.5, ry: 0, c: deckCol });
+	push({ t: 'ramp', x: bx - 3.2, y: 0, z: bz + 1.6, sx: 2.6, sy: y2Top, sz: 6.2, ry: 0, c: '#00f0ff' });
+
+	// 3rd Floor split-slab + flush stair
+	push({ t: 'platform', x: bx - 1.55, y: y3Top - slabT, z: bz, sx: 6.5, sy: slabT, sz: coreD, ry: 0, c: frameCol });
+	push({ t: 'platform', x: bx + 3.25, y: y3Top - slabT, z: bz + 3.25, sx: 3.1, sy: slabT, sz: 3.5, ry: 0, c: frameCol });
+	push({ t: 'ramp', x: bx + 3.2, y: y2Top, z: bz - 1.5, sx: 2.6, sy: y3Top - y2Top, sz: 6.0, ry: Math.PI, c: '#00ff9d' });
+
+	// Upper Walkable Floors: 5F (20m), 10F (40m), 15F (60m), 20F Rooftop (76m)
+	for (const fy of [20, 40, 60, 76]) {
 		push({
-			t: 'ping-beacon',
+			t: 'platform',
 			x: bx,
-			y: towerH,
+			y: fy - slabT,
 			z: bz,
-			sx: 1.2,
-			sy: 10.0,
-			sz: 1.2,
+			sx: coreW,
+			sy: slabT,
+			sz: coreD,
 			ry: 0,
-			c: accent
+			c: fy === 76 ? accent : deckCol
 		});
 	}
 
-	// Open framing side wall
-	push({ t: 'wall', x: bx + side * 4.9, y: 0, z: bz, sx: 0.55, sy: 8.8, sz: 9.2, ry: 0, c: '#00d8ff' });
+	// Setback architectural crown monolith & spire above 20F roof (from 76m to spireH)
+	if (spireH > 82) {
+		push({
+			t: 'cube',
+			x: bx + side * 2.2,
+			y: 76.0,
+			z: bz,
+			sx: 4.2,
+			sy: spireH - 76.0,
+			sz: 4.2,
+			ry: 0,
+			c: isPowered ? '#00ff9d' : frameCol
+		});
+	}
 
-	// 2nd Floor: West stair shaft [bx-4.6..bx-1.8], East Gallery + North Landing flush at Z=bz-1.5
-	push({
-		t: 'platform',
-		x: bx + 1.55,
-		y: y2Top - slabT,
-		z: bz,
-		sx: 6.5,
-		sy: slabT,
-		sz: coreD,
-		ry: 0,
-		c: '#00d8ff'
-	});
-	push({
-		t: 'platform',
-		x: bx - 3.25,
-		y: y2Top - slabT,
-		z: bz - 3.25,
-		sx: 3.1,
-		sy: slabT,
-		sz: 3.5,
-		ry: 0,
-		c: '#00d8ff'
-	});
-	// Ground -> 2F flush interior stair ending at Z = bz - 1.5
-	push({
-		t: 'ramp',
-		x: bx - 3.2,
-		y: 0,
-		z: bz + 1.6,
-		sx: 2.6,
-		sy: y2Top,
-		sz: 6.2,
-		ry: 0,
-		c: '#00f0ff'
-	});
-
-	// 3rd Floor: East stair shaft [bx+1.8..bx+4.6], West Gallery + South Landing flush at Z=bz+1.5
-	push({
-		t: 'platform',
-		x: bx - 1.55,
-		y: y3Top - slabT,
-		z: bz,
-		sx: 6.5,
-		sy: slabT,
-		sz: coreD,
-		ry: 0,
-		c: accent
-	});
-	push({
-		t: 'platform',
-		x: bx + 3.25,
-		y: y3Top - slabT,
-		z: bz + 3.25,
-		sx: 3.1,
-		sy: slabT,
-		sz: 3.5,
-		ry: 0,
-		c: accent
-	});
-	// 2F -> 3F flush interior stair rising +Z from Z = bz - 4.5 to Z = bz + 1.5
-	push({
-		t: 'ramp',
-		x: bx + 3.2,
-		y: y2Top,
-		z: bz - 1.5,
-		sx: 2.6,
-		sy: y3Top - y2Top,
-		sz: 6.0,
-		ry: Math.PI,
-		c: '#00ff9d'
-	});
-
-	// High skydeck roof terrace slab with exterior vertical jump-pad access
-	push({
-		t: 'platform',
-		x: bx,
-		y: 13.8,
-		z: bz,
-		sx: coreW,
-		sy: 0.55,
-		sz: coreD,
-		ry: 0,
-		c: accent
-	});
 	push({
 		t: 'jump-pad',
-		x: bx - side * 7.2,
+		x: bx - side * 6.8,
 		y: 0,
-		z: bz + 3.8,
+		z: bz + 5.2,
 		sx: 2.8,
 		sy: 0.35,
 		sz: 2.8,
@@ -450,15 +476,287 @@ function buildWalkableSkyscraper(
 }
 
 /**
- * Deterministically generates 32x32m procedural chunk objects for `grid`, `cyber-city`,
- * or `apocalypse` biomes, filtering out any IDs deleted in the player's delta overlay.
+ * Deterministic per-chunk interactive stations (elevators, circuit puzzles, 20F antennas,
+ * broken circuits, energy collector wells & street lamps) covering both (0,0) and all procedural chunks.
+ */
+export function getChunkInteractiveSpecs(
+	seed: number,
+	cx: number,
+	cz: number,
+	biome: EcosystemBiome
+): ChunkInteractiveSpec[] {
+	if (biome !== 'cyber-city') return [];
+	const k = chunkKey(cx, cz);
+
+	if (cx === 0 && cz === 0) {
+		return [
+			{
+				kind: 'elevator-shaft',
+				id: 'elev_0_0_west',
+				buildingName: 'WEST SPIRE · 20F',
+				x: -5.9,
+				z: -6.0,
+				baseY: 0,
+				floors: [
+					{ label: 'G', y: 0 },
+					{ label: '2F', y: 4.2 },
+					{ label: '3F', y: 8.4 },
+					{ label: '5F', y: 20 },
+					{ label: '10F', y: 40 },
+					{ label: '15F', y: 60 },
+					{ label: '20F ROOF', y: 76 }
+				],
+				chunkKey: k
+			},
+			{
+				kind: 'elevator-shaft',
+				id: 'elev_0_0_east',
+				buildingName: 'EAST SPIRE · 20F',
+				x: 5.9,
+				z: -6.0,
+				baseY: 0,
+				floors: [
+					{ label: 'G', y: 0 },
+					{ label: '2F', y: 4.2 },
+					{ label: '3F', y: 8.4 },
+					{ label: '5F', y: 20 },
+					{ label: '10F', y: 40 },
+					{ label: '15F', y: 60 },
+					{ label: '20F ROOF', y: 76 }
+				],
+				chunkKey: k
+			},
+			{
+				kind: 'conduit-chain',
+				id: 'conduit_0_0',
+				nodes: [
+					{ x: -1.8, y: 0, z: 4.5 },
+					{ x: 0.0, y: 0, z: 2.5 },
+					{ x: 1.8, y: 0, z: 0.5 }
+				],
+				chunkKey: k
+			},
+			{
+				kind: 'reactor-puzzle',
+				id: 'reactor_0_0',
+				label: 'PLAZA CORE · 3x3 GRID',
+				x: -4.2,
+				y: 0,
+				z: -2.0,
+				tier: 1,
+				unlocksElevator: false,
+				chunkKey: k
+			},
+			{
+				kind: 'rooftop-antenna',
+				id: 'ant_0_0_20f',
+				x: 12.0,
+				y: 76.0,
+				z: -8.5,
+				chunkKey: k
+			},
+			{
+				kind: 'broken-circuit',
+				id: 'brk_0_0',
+				x: -7.5,
+				y: 0,
+				z: 9.2,
+				energyCost: 25,
+				chunkKey: k
+			}
+		];
+	}
+
+	const ox = cx * PROCEDURAL_CHUNK_SIZE;
+	const oz = cz * PROCEDURAL_CHUNK_SIZE;
+	const district = getCyberCityDistrict(cx, cz, seed);
+	const side = ((cx * 3 + cz * 5) & 1) === 0 ? 1 : -1;
+	const h = hashChunkCoords(seed + 307, cx, cz);
+	const specs: ChunkInteractiveSpec[] = [];
+
+	if (district === 'metropolis') {
+		const bx = ox + side * 9.5;
+		const elevX = bx - side * 5.9;
+		const hasLockedUpper = (h & 1) === 1;
+		const tier: 1 | 2 = (h & 2) === 0 ? 1 : 2;
+		specs.push({
+			kind: 'elevator-shaft',
+			id: `elev_${cx}_${cz}`,
+			buildingName: hasLockedUpper ? `LOCKED SPIRE · 20F` : `METROPOLIS TOWER · 20F`,
+			x: elevX,
+			z: oz,
+			baseY: 0,
+			floors: [
+				{ label: 'G', y: 0 },
+				{ label: '2F', y: 4.2 },
+				{ label: '5F', y: 20 },
+				{ label: '10F', y: 40 },
+				{ label: '15F', y: 60 },
+				{ label: '20F ROOF', y: 76 }
+			],
+			lockedAboveY: hasLockedUpper ? 8.4 : undefined,
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'rooftop-antenna',
+			id: `ant_${cx}_${cz}`,
+			x: bx - side * 1.5,
+			y: 76,
+			z: oz + 2.2,
+			chunkKey: k
+		});
+		if (hasLockedUpper) {
+			specs.push({
+				kind: 'reactor-puzzle',
+				id: `reactor_${cx}_${cz}`,
+				label: tier === 2 ? 'SPIRE REACTOR · 4x4 GRID' : 'SPIRE RELAY · 3x3 GRID',
+				x: bx - side * 6.0,
+				y: 0,
+				z: oz - 4.0,
+				tier,
+				unlocksElevator: true,
+				chunkKey: k
+			});
+		} else {
+			specs.push({
+				kind: 'conduit-chain',
+				id: `conduit_${cx}_${cz}`,
+				nodes: [
+					{ x: ox - side * 2.0, y: 0, z: oz - 5.0 },
+					{ x: ox, y: 0, z: oz - 2.0 },
+					{ x: ox + side * 2.2, y: 0, z: oz + 1.0 }
+				],
+				chunkKey: k
+			});
+		}
+		return specs;
+	}
+
+	if (district === 'apartments') {
+		const aptX = ox - side * 9.2;
+		specs.push({
+			kind: 'elevator-shaft',
+			id: `elev_apt_${cx}_${cz}`,
+			buildingName: 'RESIDENCE BLOCK · 7F',
+			x: aptX + side * 5.7,
+			z: oz - 1.5,
+			baseY: 0,
+			floors: [
+				{ label: 'G', y: 0 },
+				{ label: '2F', y: 3.8 },
+				{ label: '4F', y: 11.4 },
+				{ label: '6F', y: 19.0 },
+				{ label: '7F ROOF', y: 26.6 }
+			],
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'broken-circuit',
+			id: `brk_apt_${cx}_${cz}`,
+			x: ox + side * 4.5,
+			y: 0,
+			z: oz + 6.5,
+			energyCost: 25,
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'street-lamp',
+			id: `lamp_apt_${cx}_${cz}`,
+			x: ox,
+			y: 0,
+			z: oz - 8.0,
+			energyCost: 15,
+			chunkKey: k
+		});
+		return specs;
+	}
+
+	if (district === 'slums') {
+		specs.push({
+			kind: 'broken-circuit',
+			id: `brk_slum_${cx}_${cz}`,
+			x: ox + side * 3.8,
+			y: 0,
+			z: oz + 4.5,
+			energyCost: 25,
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'street-lamp',
+			id: `lamp_slum_${cx}_${cz}`,
+			x: ox - side * 2.5,
+			y: 0,
+			z: oz - 7.5,
+			energyCost: 15,
+			chunkKey: k
+		});
+		return specs;
+	}
+
+	if (district === 'outpost-village') {
+		specs.push({
+			kind: 'street-lamp',
+			id: `lamp_vil_${cx}_${cz}`,
+			x: ox + side * 3.5,
+			y: 0,
+			z: oz + 8.0,
+			energyCost: 15,
+			chunkKey: k
+		});
+		return specs;
+	}
+
+	if (district === 'blackout-sector') {
+		const tier: 1 | 2 = (h & 1) === 0 ? 1 : 2;
+		specs.push({
+			kind: 'reactor-puzzle',
+			id: `station_${cx}_${cz}`,
+			label: tier === 2 ? 'SUBSTATION ALPHA · 4x4 GRID' : 'VILLAGE PLANT · 3x3 GRID',
+			x: ox - side * 4.2,
+			y: 0,
+			z: oz + 6.5,
+			tier,
+			unlocksElevator: false,
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'street-lamp',
+			id: `lamp_blk_${cx}_${cz}`,
+			x: ox + side * 4.2,
+			y: 0,
+			z: oz - 6.0,
+			energyCost: 15,
+			chunkKey: k
+		});
+		return specs;
+	}
+
+	if (district === 'energy-plains') {
+		specs.push({
+			kind: 'energy-well',
+			id: `well_${cx}_${cz}`,
+			x: ox + side * 6.0,
+			y: 0,
+			z: oz - 4.0,
+			chunkKey: k
+		});
+		return specs;
+	}
+
+	return specs;
+}
+
+/**
+ * Deterministically generates 32x32m procedural chunk objects across all 7 contrasting
+ * city districts, reacting dynamically to `poweredChunks` lighting restorations.
  */
 export function generateProceduralChunkObjects(
 	seed: number,
 	cx: number,
 	cz: number,
 	biome: EcosystemBiome,
-	removedIds?: ReadonlySet<string>
+	removedIds?: ReadonlySet<string>,
+	poweredChunks?: ReadonlySet<string>
 ): MapObjectDef[] {
 	// Keep origin plaza (0,0) clean so authored spawn area & plaza props never collide
 	if (cx === 0 && cz === 0) return [];
@@ -477,17 +775,24 @@ export function generateProceduralChunkObjects(
 
 	if (biome === 'cyber-city') {
 		const district = getCyberCityDistrict(cx, cz, seed);
+		const isPowered = poweredChunks?.has(chunkKey(cx, cz)) ?? false;
 		const side = ((cx * 3 + cz * 5) & 1) === 0 ? 1 : -1;
-		const accent = rng() < 0.3 ? '#ff9e00' : '#00f0ff';
+		const accent = rng() < 0.32 ? '#ff9e00' : '#00f0ff';
 
-		// Unobstructed ground circuit trace spine (dimmer in blackout zones)
-		const traceColor = district === 'blackout-sector' ? '#122030' : district === 'energy-plains' ? '#007a99' : '#00d8ff';
+		const traceColor =
+			district === 'blackout-sector' && !isPowered
+				? '#122030'
+				: district === 'slums' && !isPowered
+					? '#4a3520'
+					: district === 'energy-plains'
+						? '#007a99'
+						: '#00d8ff';
 		push({
 			t: 'pcb-trace',
 			x: ox,
 			y: 0,
 			z: oz,
-			sx: district === 'boulevard' ? 5.0 : 3.4,
+			sx: district === 'boulevard' ? 5.0 : district === 'slums' ? 2.4 : 3.4,
 			sy: 0.08,
 			sz: PROCEDURAL_CHUNK_SIZE,
 			ry: 0,
@@ -506,118 +811,188 @@ export function generateProceduralChunkObjects(
 				ry: 0,
 				c: '#00ff9d'
 			});
-			// Flanking monumental boulevard pylons (58–74m) keeping center avenue clear
 			for (const sxSign of [-1, 1]) {
-				const ph = 58 + Math.floor(rng() * 16);
+				const ph = 72 + Math.floor(rng() * 20);
 				push({ t: 'pillar', x: ox + sxSign * 12.2, y: 0, z: oz - 6, sx: 1.8, sy: ph, sz: 1.8, ry: 0, c: accent });
-				push({ t: 'pillar', x: ox + sxSign * 12.2, y: 0, z: oz + 6, sx: 1.5, sy: ph * 0.72, sz: 1.5, ry: 0, c: '#00d8ff' });
+				push({ t: 'pillar', x: ox + sxSign * 12.2, y: 0, z: oz + 6, sx: 1.5, sy: ph * 0.78, sz: 1.5, ry: 0, c: '#00d8ff' });
 			}
 			return items;
 		}
 
 		if (district === 'metropolis') {
-			const archetype = hashChunkCoords(seed + 307, cx, cz) % 4;
-			if (archetype === 0) {
-				// Archetype 0: Walkable 3-story Stepped Obsidian Skyscraper (72–112m)
-				const towerH = 72 + Math.floor(rng() * 40);
-				buildWalkableSkyscraper(push, ox + side * 9.5, oz, towerH, side, accent, rng);
-				return items;
-			}
+			const h = hashChunkCoords(seed + 307, cx, cz);
+			const hasLockedUpper = (h & 1) === 1;
+			const spireH = 84 + Math.floor(rng() * 26); // 84m-110m true 20-story+ skyscrapers
+			const bx = ox + side * 9.5;
+			buildTwentyStorySkyscraper(push, bx, oz, spireH, side, accent, isPowered, hasLockedUpper);
 
-			if (archetype === 1) {
-				// Archetype 1: Twin Skybridge Towers (64–96m) linked by elevated walkway + flush stair
-				const hA = 64 + Math.floor(rng() * 32);
-				const hB = 56 + Math.floor(rng() * 28);
-				push({ t: 'cube', x: ox - 9.8, y: 0, z: oz - 1.5, sx: 6.2, sy: hA, sz: 6.2, ry: 0, c: '#00d8ff' });
-				push({ t: 'cube', x: ox + 9.8, y: 0, z: oz - 1.5, sx: 6.2, sy: hB, sz: 6.2, ry: 0, c: accent });
-				push({ t: 'pillar', x: ox - 9.8, y: hA, z: oz - 1.5, sx: 1.2, sy: 14, sz: 1.2, ry: 0, c: '#00f0ff' });
-				push({ t: 'pillar', x: ox + 9.8, y: hB, z: oz - 1.5, sx: 1.2, sy: 12, sz: 1.2, ry: 0, c: accent });
-				// Elevated Skybridge deck at y=5.2 + flush access landing & ramp
-				push({ t: 'platform', x: ox, y: 4.8, z: oz - 1.5, sx: 13.4, sy: 0.5, sz: 4.4, ry: 0, c: '#00f0ff' });
+			// Secondary flanking skyscraper / podium on opposite side for rich metropolis density
+			const oppX = ox - side * 10.6;
+			const oppH = 56 + Math.floor(rng() * 32);
+			push({
+				t: 'cube',
+				x: oppX,
+				y: 0,
+				z: oz - 4.0,
+				sx: 6.4,
+				sy: oppH,
+				sz: 6.4,
+				ry: 0,
+				c: isPowered || !hasLockedUpper ? '#00d8ff' : '#1b2c40'
+			});
+			push({
+				t: 'pillar',
+				x: oppX + side * 3.4,
+				y: 0,
+				z: oz - 7.4,
+				sx: 0.95,
+				sy: oppH + 10,
+				sz: 0.95,
+				ry: 0,
+				c: accent
+			});
+			if ((h & 2) === 0) {
+				// Drivable elevated Motor Skyway overpass cutting along the opposite avenue lane
+				push({ t: 'platform', x: oppX, y: 4.6, z: oz, sx: 5.0, sy: 0.5, sz: 12.0, ry: 0, c: '#00d8ff' });
+				push({ t: 'slope', x: oppX, y: 0, z: oz + 9.5, sx: 5.0, sy: 5.1, sz: 7.0, ry: 0, c: '#ffe600' });
+				push({ t: 'slope', x: oppX, y: 0, z: oz - 9.5, sx: 5.0, sy: 5.1, sz: 7.0, ry: Math.PI, c: '#ff9e00' });
+			} else {
+				push({
+					t: 'platform',
+					x: oppX,
+					y: 4.0,
+					z: oz + 6.5,
+					sx: 6.2,
+					sy: 0.45,
+					sz: 6.2,
+					ry: 0,
+					c: '#00f0ff'
+				});
 				pushFlushExteriorRamp(push, {
 					attachEdge: 'south',
-					platX: ox,
-					platZ: oz - 1.5,
-					platSx: 13.4,
-					platSz: 4.4,
-					platTopY: 5.3,
+					platX: oppX,
+					platZ: oz + 6.5,
+					platSx: 6.2,
+					platSz: 6.2,
+					platTopY: 4.45,
 					baseY: 0,
-					rampOffset: side * 2.4,
-					width: 3.0,
-					length: 7.4,
+					width: 2.6,
+					length: 5.8,
 					color: '#00ff9d'
 				});
-				push({ t: 'jump-pad', x: ox - side * 5.2, y: 0, z: oz + 9.0, sx: 2.8, sy: 0.35, sz: 2.8, ry: 0, c: '#ff3366' });
-				return items;
 			}
+			return items;
+		}
 
-			if (archetype === 2) {
-				// Archetype 2: Motor Skyway Overpass cutting past a towering 60–88m Monolith Spire
-				const spireH = 60 + Math.floor(rng() * 28);
-				push({ t: 'platform', x: ox, y: 5.0, z: oz, sx: 5.2, sy: 0.55, sz: 18.0, ry: 0, c: '#00d8ff' });
-				push({ t: 'slope', x: ox, y: 0, z: oz + 12.5, sx: 5.2, sy: 5.55, sz: 7.0, ry: 0, c: '#ffe600' });
-				push({ t: 'slope', x: ox, y: 0, z: oz - 12.5, sx: 5.2, sy: 5.55, sz: 7.0, ry: Math.PI, c: '#ff9e00' });
-				push({ t: 'cube', x: ox + side * 10.2, y: 0, z: oz, sx: 6.8, sy: spireH, sz: 6.8, ry: 0, c: accent });
-				push({ t: 'pillar', x: ox + side * 6.5, y: 0, z: oz - 3.0, sx: 0.9, sy: spireH + 10, sz: 0.9, ry: 0, c: '#00f0ff' });
-				push({ t: 'pillar', x: ox + side * 6.5, y: 0, z: oz + 3.0, sx: 0.9, sy: spireH + 10, sz: 0.9, ry: 0, c: '#00f0ff' });
-				push({ t: 'data-bus', x: ox - side * 6.5, y: 0, z: oz, sx: 2.4, sy: 0.2, sz: 26, ry: 0, c: '#00ff9d' });
-				return items;
+		if (district === 'apartments') {
+			// 7-Story Apartment District (~26.6m roofs) with balconies, courtyards & stairs
+			const aptCol = isPowered ? '#00ff9d' : '#00d8ff';
+			const trimCol = '#ff9e00';
+			const aptX = ox - side * 9.2;
+			const aptZ = oz - 1.5;
+
+			// Building A: Walkable 7-story Apartment Block (floors at 3.8, 7.6, 11.4, 15.2, 19.0, 22.8, 26.6m)
+			for (const [px, pz] of [
+				[-4.2, -4.5],
+				[4.2, -4.5],
+				[-4.2, 4.5],
+				[4.2, 4.5]
+			]) {
+				push({ t: 'pillar', x: aptX + px, y: 0, z: aptZ + pz, sx: 0.85, sy: 28.5, sz: 0.85, ry: 0, c: trimCol });
 			}
-
-			// Archetype 3: Tiered Vertical Parkour Energy Spire (70–106m) with flush stairs + 2 Jump Pads
-			const sx = ox + side * 9.0;
-			const spireH = 70 + Math.floor(rng() * 36);
-			push({ t: 'cube', x: sx, y: 18.0, z: oz, sx: 5.8, sy: spireH - 18.0, sz: 5.8, ry: 0, c: accent });
-			push({ t: 'pillar', x: sx - 3.2, y: 0, z: oz - 3.2, sx: 0.95, sy: spireH + 8, sz: 0.95, ry: 0, c: '#00f0ff' });
-			push({ t: 'pillar', x: sx + 3.2, y: 0, z: oz - 3.2, sx: 0.95, sy: spireH + 8, sz: 0.95, ry: 0, c: '#00f0ff' });
-			push({ t: 'platform', x: sx, y: 4.2, z: oz, sx: 6.8, sy: 0.5, sz: 6.8, ry: 0, c: '#00d8ff' });
+			push({ t: 'cube', x: aptX - side * 1.4, y: 0, z: aptZ, sx: 5.4, sy: 26.2, sz: 7.4, ry: 0, c: aptCol });
+			// 7 exterior cantilevered balcony ledges + rooftop terrace (stopping clean of elevator shaft at aptX + side*5.7)
+			for (let floor = 1; floor <= 7; floor++) {
+				const fy = floor * 3.8;
+				push({
+					t: 'platform',
+					x: aptX,
+					y: fy - 0.4,
+					z: aptZ,
+					sx: 8.8,
+					sy: 0.4,
+					sz: 9.4,
+					ry: 0,
+					c: floor === 7 ? trimCol : aptCol
+				});
+			}
 			pushFlushExteriorRamp(push, {
 				attachEdge: 'south',
-				platX: sx,
-				platZ: oz,
-				platSx: 6.8,
-				platSz: 6.8,
-				platTopY: 4.7,
+				platX: aptX,
+				platZ: aptZ,
+				platSx: 8.8,
+				platSz: 9.4,
+				platTopY: 3.8,
 				baseY: 0,
-				width: 2.8,
-				length: 6.8,
-				color: '#00f0ff'
+				rampOffset: -side * 1.5,
+				width: 2.5,
+				length: 5.5,
+				color: '#00ff9d'
 			});
-			push({ t: 'platform', x: sx, y: 10.6, z: oz, sx: 6.2, sy: 0.5, sz: 6.2, ry: 0, c: '#b44cff' });
-			push({ t: 'jump-pad', x: ox - side * 6.2, y: 0, z: oz + 3.5, sx: 2.8, sy: 0.35, sz: 2.8, ry: 0, c: '#ff3366' });
-			push({ t: 'jump-pad', x: sx - 1.5, y: 4.7, z: oz - 1.2, sx: 2.4, sy: 0.32, sz: 2.4, ry: 0, c: '#ff3366' });
-			push({ t: 'ping-beacon', x: sx, y: spireH, z: oz, sx: 1.4, sy: 10.0, sz: 1.4, ry: 0, c: '#ffe600' });
+
+			// Building B: Companion 7-story apartment tower across street
+			const oppX = ox + side * 9.4;
+			push({ t: 'cube', x: oppX, y: 0, z: oz - 6.5, sx: 7.6, sy: 25.0, sz: 7.6, ry: 0, c: aptCol });
+			push({ t: 'platform', x: oppX, y: 12.0, z: oz - 6.5, sx: 8.8, sy: 0.4, sz: 8.8, ry: 0, c: trimCol });
+			push({ t: 'platform', x: oppX, y: 25.0, z: oz - 6.5, sx: 8.6, sy: 0.4, sz: 8.6, ry: 0, c: aptCol });
+			// Courtyard residential shelter & tree
+			push({ t: 'firewall-bldg', x: oppX, y: 0, z: oz + 6.5, sx: 6.4, sy: 4.8, sz: 6.4, ry: side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5, c: '#00d8ff' });
+			push({ t: 'gc-tree', x: ox + side * 2.8, y: 0, z: oz + 11.0, sx: 2.8, sy: 5.8, sz: 2.8, ry: 0, c: '#00ff9d' });
+			push({ t: 'cache-bench', x: ox - side * 2.8, y: 0, z: oz + 10.5, sx: 3.2, sy: 0.5, sz: 2.2, ry: 0, c: '#00ff9d' });
+			return items;
+		}
+
+		if (district === 'slums') {
+			// Undergrid Slums (Fakir Mahallesi): dense, cramped 1-3 story container shacks + narrow alleys
+			const rustA = isPowered ? '#00d8ff' : '#6e4522';
+			const rustB = isPowered ? '#00ff9d' : '#2c4857';
+			const rustC = isPowered ? '#ff9e00' : '#4a3828';
+
+			// West tight stack of scrap shacks (cramped footprint + 2F deck)
+			push({ t: 'cube', x: ox - 8.5, y: 0, z: oz - 8.0, sx: 5.6, sy: 3.6, sz: 5.2, ry: 0, c: rustA });
+			push({ t: 'cube', x: ox - 7.8, y: 3.6, z: oz - 7.5, sx: 4.2, sy: 3.2, sz: 4.4, ry: 0, c: rustB });
+			push({ t: 'cube', x: ox - 10.2, y: 0, z: oz + 1.0, sx: 4.8, sy: 4.2, sz: 6.4, ry: 0, c: rustC });
+			push({ t: 'platform', x: ox - 5.8, y: 2.8, z: oz + 2.5, sx: 4.6, sy: 0.4, sz: 5.2, ry: 0, c: rustB });
+			pushFlushExteriorRamp(push, {
+				attachEdge: 'south',
+				platX: ox - 5.8,
+				platZ: oz + 2.5,
+				platSx: 4.6,
+				platSz: 5.2,
+				platTopY: 3.2,
+				baseY: 0,
+				width: 2.1,
+				length: 4.5,
+				color: rustA
+			});
+
+			// East tight stack of salvaged shanties + overhead jury-rigged pipe beam
+			push({ t: 'cube', x: ox + 7.2, y: 0, z: oz - 6.5, sx: 6.2, sy: 3.8, sz: 5.6, ry: 0, c: rustB });
+			push({ t: 'cube', x: ox + 8.4, y: 3.8, z: oz - 5.8, sx: 4.4, sy: 4.6, sz: 4.0, ry: 0, c: rustA });
+			push({ t: 'firewall-bldg', x: ox + 8.0, y: 0, z: oz + 6.5, sx: 6.0, sy: 4.2, sz: 6.0, ry: -Math.PI * 0.5, c: rustC });
+			push({ t: 'cube', x: ox - 6.0, y: 0, z: oz + 10.5, sx: 5.2, sy: 3.4, sz: 4.6, ry: 0, c: rustB });
+			// Low overhead improvised utility bridge crossing alley (height 5.0m)
+			push({ t: 'wall', x: ox, y: 5.2, z: oz - 4.0, sx: 14.0, sy: 0.45, sz: 0.6, ry: 0, c: isPowered ? '#ff9e00' : '#5e4326' });
+			push({ t: 'pillar', x: ox - 4.2, y: 0, z: oz - 10.5, sx: 0.5, sy: 8.5, sz: 0.5, ry: 0, c: rustA });
+			push({ t: 'pillar', x: ox + 3.8, y: 0, z: oz + 9.5, sx: 0.5, sy: 7.5, sz: 0.5, ry: 0, c: rustB });
 			return items;
 		}
 
 		if (district === 'energy-plains') {
 			// Open unsettled wilderness (ZERO tall buildings) with raw energy pillars & circuit traces
-			push({
-				t: 'pcb-trace',
-				x: ox,
-				y: 0,
-				z: oz,
-				sx: 26.0,
-				sy: 0.08,
-				sz: 2.2,
-				ry: 0,
-				c: '#006880'
-			});
-			const nodeX = ox + (rng() - 0.5) * 18;
-			const nodeZ = oz + (rng() - 0.5) * 18;
+			push({ t: 'pcb-trace', x: ox, y: 0, z: oz, sx: 26.0, sy: 0.08, sz: 2.2, ry: 0, c: '#006880' });
 			push({
 				t: 'gc-tree',
-				x: nodeX,
+				x: ox + (rng() - 0.5) * 16,
 				y: 0,
-				z: nodeZ,
+				z: oz + (rng() - 0.5) * 16,
 				sx: 3.2,
 				sy: 5.5 + rng() * 2.5,
 				sz: 3.2,
 				ry: 0,
 				c: '#00ff9d'
 			});
-			if (rng() < 0.45) {
-				// Low field collector pad + cache bench
+			if (rng() < 0.5) {
 				const padX = ox - side * 8.0;
 				const padZ = oz + 5.0;
 				push({ t: 'platform', x: padX, y: 1.4, z: padZ, sx: 5.6, sy: 0.4, sz: 5.6, ry: 0, c: '#0088aa' });
@@ -639,33 +1014,31 @@ export function generateProceduralChunkObjects(
 		}
 
 		if (district === 'outpost-village') {
-			// Illuminated low-rise settlement (4–14m) with enterable shelters, street pylons & flush terrace stairs
+			// Illuminated dense low-rise settlement (4-14m) with enterable shelters, street pylons & flush terrace stairs
 			push({
 				t: 'firewall-bldg',
 				x: ox - side * 9.0,
 				y: 0,
-				z: oz - 3.5,
-				sx: 7.8,
-				sy: 5.8,
-				sz: 7.8,
+				z: oz - 5.5,
+				sx: 7.4,
+				sy: 5.6,
+				sz: 7.4,
 				ry: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
 				c: '#00d8ff'
 			});
-			if (rng() < 0.72) {
-				push({
-					t: 'firewall-bldg',
-					x: ox - side * 9.0,
-					y: 0,
-					z: oz + 8.0,
-					sx: 6.4,
-					sy: 4.8,
-					sz: 6.4,
-					ry: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
-					c: '#00ff9d'
-				});
-			}
+			push({
+				t: 'firewall-bldg',
+				x: ox - side * 9.0,
+				y: 0,
+				z: oz + 6.5,
+				sx: 6.6,
+				sy: 4.8,
+				sz: 6.6,
+				ry: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+				c: '#00ff9d'
+			});
 			const deckX = ox + side * 8.8;
-			const deckZ = oz + 2.0;
+			const deckZ = oz + 1.5;
 			push({ t: 'platform', x: deckX, y: 2.4, z: deckZ, sx: 6.4, sy: 0.45, sz: 6.4, ry: 0, c: '#00d8ff' });
 			pushFlushExteriorRamp(push, {
 				attachEdge: side > 0 ? 'west' : 'east',
@@ -679,47 +1052,59 @@ export function generateProceduralChunkObjects(
 				length: 4.8,
 				color: '#00ff9d'
 			});
-			push({ t: 'gc-tree', x: ox + side * 9.2, y: 0, z: oz - 7.5, sx: 3.2, sy: 6.8, sz: 3.2, ry: 0, c: '#00f0ff' });
+			push({ t: 'gc-tree', x: ox + side * 9.2, y: 0, z: oz - 8.5, sx: 3.2, sy: 6.8, sz: 3.2, ry: 0, c: '#00f0ff' });
 			push({ t: 'pillar', x: ox + side * 4.5, y: 0, z: oz - 10.0, sx: 0.65, sy: 9.5, sz: 0.65, ry: 0, c: '#ff9e00' });
 			push({ t: 'cache-bench', x: deckX, y: 2.85, z: deckZ, sx: 3.4, sy: 0.55, sz: 3.4, ry: 0, c: '#00ff9d' });
 			return items;
 		}
 
-		// 'blackout-sector': Genuinely dark, unpowered dead settlement waiting for power restoration
-		const deadSlate = '#162233';
-		const deadSteel = '#1b293b';
+		// 'blackout-sector': Dark unpowered dead settlement -> lights up vividly when poweredChunks includes this chunk!
+		const structColA = isPowered ? '#00f0ff' : '#162233';
+		const structColB = isPowered ? '#00ff9d' : '#1b293b';
+		const pylonCol = isPowered ? '#ff9e00' : '#162233';
 		push({
 			t: 'firewall-bldg',
 			x: ox - side * 9.0,
 			y: 0,
-			z: oz - 3.0,
-			sx: 8.0,
-			sy: 6.0,
-			sz: 8.0,
+			z: oz - 4.0,
+			sx: 7.8,
+			sy: 5.8,
+			sz: 7.8,
 			ry: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
-			c: deadSlate
+			c: structColA
+		});
+		push({
+			t: 'firewall-bldg',
+			x: ox - side * 9.0,
+			y: 0,
+			z: oz + 7.5,
+			sx: 6.2,
+			sy: 4.6,
+			sz: 6.2,
+			ry: side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+			c: structColB
 		});
 		push({
 			t: 'cube',
 			x: ox + side * 9.2,
 			y: 0,
-			z: oz + 2.0,
+			z: oz + 2.5,
 			sx: 6.4,
-			sy: 9.0 + Math.floor(rng() * 7),
+			sy: 11.0 + Math.floor(rng() * 6),
 			sz: 6.4,
 			ry: 0,
-			c: deadSteel
+			c: structColB
 		});
 		push({
 			t: 'pillar',
 			x: ox + side * 6.0,
 			y: 0,
-			z: oz - 8.5,
+			z: oz - 9.0,
 			sx: 0.85,
-			sy: 12.5,
+			sy: 13.5,
 			sz: 0.85,
 			ry: 0,
-			c: deadSlate
+			c: pylonCol
 		});
 		push({
 			t: 'platform',
@@ -730,7 +1115,7 @@ export function generateProceduralChunkObjects(
 			sy: 0.45,
 			sz: 5.6,
 			ry: 0,
-			c: deadSteel
+			c: structColA
 		});
 		pushFlushExteriorRamp(push, {
 			attachEdge: 'south',
@@ -742,17 +1127,15 @@ export function generateProceduralChunkObjects(
 			baseY: 0,
 			width: 2.4,
 			length: 5.0,
-			color: deadSlate
+			color: structColB
 		});
-		// Single dim amber fault beacon hinting at a future power-station / terminal repair
-		if (rng() < 0.65) {
-			push({ t: 'ping-beacon', x: ox - side * 5.2, y: 0, z: oz + 7.5, sx: 0.8, sy: 5.2, sz: 0.8, ry: 0, c: '#7a3b10' });
+		if (!isPowered && rng() < 0.75) {
+			push({ t: 'ping-beacon', x: ox - side * 5.2, y: 0, z: oz + 8.5, sx: 0.8, sy: 5.2, sz: 0.8, ry: 0, c: '#7a3b10' });
 		}
 		return items;
 	}
 
 	if (biome === 'apocalypse') {
-		// Chasm ramps & broken viaducts along -Z escape corridor
 		push({
 			t: 'ramp',
 			x: ox + (rng() - 0.5) * 10,

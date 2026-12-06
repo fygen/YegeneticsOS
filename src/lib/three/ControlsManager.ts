@@ -184,6 +184,50 @@ export class ControlsManager {
 		this.touchCrouchHeld = held;
 	}
 
+	isJumpHeld(): boolean {
+		return this.jumpHeld || this.touchJumpHeld;
+	}
+
+	isCrouchHeld(): boolean {
+		return this.crouchHeld || this.touchCrouchHeld;
+	}
+
+	/**
+	 * Moves feet smoothly during a Neon Light-Elevator lift (gravity paused for this step).
+	 */
+	stepElevatorLift(vy: number, maxFeetY: number, dt: number): void {
+		const nextFeetY = Math.max(0, Math.min(maxFeetY, this.feetY + vy * dt));
+		const supportY = this.getSupportY(this.camera.position.x, this.camera.position.z, nextFeetY);
+		this.feetY = Math.max(supportY, nextFeetY);
+		this.velY = 0;
+		this.gliding = false;
+		this.grounded = this.feetY <= supportY + 0.02;
+		this.camera.position.y = this.feetY + (this.crouchHeld ? 1.18 : 1.75);
+	}
+
+	/**
+	 * Glides feet vertically toward a selected floor height inside an elevator shaft.
+	 * Returns true once the target elevation is reached.
+	 */
+	glideVerticalTo(targetFeetY: number, dt: number, speed = 32): boolean {
+		const diff = targetFeetY - this.feetY;
+		if (Math.abs(diff) <= 0.12) {
+			this.feetY = targetFeetY;
+			this.velY = 0;
+			this.grounded = true;
+			this.gliding = false;
+			this.camera.position.y = this.feetY + (this.crouchHeld ? 1.18 : 1.75);
+			return true;
+		}
+		const step = Math.sign(diff) * Math.min(Math.abs(diff), speed * Math.max(0.004, dt));
+		this.feetY += step;
+		this.velY = 0;
+		this.grounded = false;
+		this.gliding = false;
+		this.camera.position.y = this.feetY + (this.crouchHeld ? 1.18 : 1.75);
+		return false;
+	}
+
 	getFlyVerticalInput(): number {
 		const up = this.keys.has('up') || this.jumpHeld || this.touchJumpHeld ? 1 : 0;
 		const down = this.crouchHeld || this.touchCrouchHeld ? 1 : 0;

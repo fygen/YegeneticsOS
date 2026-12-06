@@ -408,7 +408,9 @@
       "metropolis": "DEV GÖKDELEN METROPOLÜ",
       "energy-plains": "ISSIZ ENERJİ OVALARI",
       "outpost-village": "IŞIKLI KÜÇÜK KÖY",
-      "blackout-sector": "KARANLIK ELEKTRİKSİZ BÖLGE"
+      "blackout-sector": "KARANLIK ELEKTRİKSİZ BÖLGE",
+      "apartments": "7 KATLI APARTMAN MAHALLESİ",
+      "slums": "FAKİR MAHALLESİ · ALT-ŞEBEKE"
     },
     "blocks": {
       "anthracite": "Antrasit",
@@ -468,5 +470,10 @@
       "exploreBiome": "Hedef Biyoma Ulaş",
       "courierBeacon": "Veri İşaretine Ulaş"
     }
+  },
+  "city": {
+    "elevatorHint": "SPACE ↑ · Kat Seç",
+    "circuitHint": "Bağlamak için bloklara tıkla",
+    "circuitSolved": "Devre Tamamlandı"
   }
 }

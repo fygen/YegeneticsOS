@@ -544,11 +544,11 @@ export class CyberDaemonSystem {
 				const biome = sampleBiome(sx, sz);
 				const gy = sampleGroundY(sx, sz);
 				let cls: DaemonClass;
-				if (biome === 'blackout-sector' || biome === 'quarantine') {
-					cls = Math.abs(cx + cz) % 2 === 0 ? 'firewall-guard' : 'crawler-guide';
+				if (biome === 'blackout-sector' || biome === 'quarantine' || biome === 'slums') {
+					cls = Math.abs(cx + cz) % 2 === 0 ? 'firewall-guard' : 'garbage-collector';
 				} else if (biome === 'energy-plains' || biome === 'heap-waste') {
 					cls = Math.abs(cx) % 2 === 0 ? 'garbage-collector' : 'data-runner';
-				} else if (biome === 'outpost-village') {
+				} else if (biome === 'outpost-village' || biome === 'apartments') {
 					cls = Math.abs(cx + cz) % 2 === 0 ? 'crawler-guide' : 'cron-swarm';
 				} else if (biome === 'core-monoliths') {
 					cls = 'data-runner';

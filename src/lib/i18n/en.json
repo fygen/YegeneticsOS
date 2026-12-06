@@ -408,7 +408,9 @@
       "metropolis": "HIGH-RISE METROPOLIS",
       "energy-plains": "OPEN ENERGY PLAINS",
       "outpost-village": "ILLUMINATED OUTPOST VILLAGE",
-      "blackout-sector": "BLACKOUT DARK SETTLEMENT"
+      "blackout-sector": "BLACKOUT DARK SETTLEMENT",
+      "apartments": "7-STORY APARTMENT DISTRICT",
+      "slums": "UNDERGRID SLUMS"
     },
     "blocks": {
       "anthracite": "Anthracite",
@@ -468,5 +470,10 @@
       "exploreBiome": "Reach Target Biome",
       "courierBeacon": "Reach Data Beacon"
     }
+  },
+  "city": {
+    "elevatorHint": "SPACE ↑ · Pick Floor",
+    "circuitHint": "Tap tiles to route IN → OUT",
+    "circuitSolved": "Circuit Complete"
   }
 }

@@ -133,7 +133,10 @@
 		archRotationDeg: 0,
 		nearBotLabel: null,
 		activeBotCard: null,
-		activeQuest: null
+		activeQuest: null,
+		cityPrompt: null,
+		activeElevator: null,
+		activeCircuitPuzzle: null
 	});
 
 	const daemonClassChoices: Array<{ id: DaemonClass | 'none'; label: string }> = [
@@ -1010,7 +1013,7 @@
 			</div>
 		{/if}
 
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard}
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle}
 			<div class="hud-rail-left-stack">
 				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
 					<div class="voxel-status-strip" aria-live="polite">
@@ -1033,6 +1036,83 @@
 								{/if}
 							</span>
 						{/if}
+					</div>
+				{/if}
+
+				{#if hud.activeElevator}
+					<div class="city-card elevator-card" role="region" aria-label="Neon Light Elevator">
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">{hud.activeElevator.buildingName}</div>
+								<div class="bot-card-sub">{t('city.elevatorHint', appState.lang)} · Y:{hud.activeElevator.currentY}m</div>
+							</div>
+							<button type="button" class="bot-close-btn" onclick={() => world?.closeElevatorPanel()}>×</button>
+						</div>
+						<div class="elev-floor-grid">
+							{#each [...hud.activeElevator.floors].reverse() as fl}
+								<button
+									type="button"
+									class="elev-floor-btn"
+									class:locked={fl.locked}
+									class:current={Math.abs(hud.activeElevator.currentY - fl.y) < 1.8}
+									onclick={() => world?.selectElevatorFloor(fl.y)}
+								>
+									<span>{fl.label}</span>
+									<span class="elev-m">{fl.locked ? '🔒' : `${fl.y}m`}</span>
+								</button>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if hud.activeCircuitPuzzle}
+					<div class="city-card circuit-card" role="region" aria-label="Energy Circuit Puzzle">
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">{hud.activeCircuitPuzzle.label}</div>
+								<div class="bot-card-sub">
+									{#if hud.activeCircuitPuzzle.solved}
+										✓ {t('city.circuitSolved', appState.lang)} (+{hud.activeCircuitPuzzle.rewardCredits} CR)
+									{:else}
+										{t('city.circuitHint', appState.lang)} (+{hud.activeCircuitPuzzle.rewardCredits} CR)
+									{/if}
+								</div>
+							</div>
+							<button type="button" class="bot-close-btn" onclick={() => world?.closeCircuitPuzzle()}>×</button>
+						</div>
+						<div
+							class="circuit-grid"
+							style:grid-template-columns={`repeat(${hud.activeCircuitPuzzle.size}, minmax(0, 1fr))`}
+						>
+							{#each hud.activeCircuitPuzzle.cells as cell (cell.row * 10 + cell.col)}
+								<button
+									type="button"
+									class="circuit-tile"
+									class:powered={cell.powered}
+									class:solved={hud.activeCircuitPuzzle.solved}
+									onclick={() => world?.rotateCircuitPuzzleCell(cell.row, cell.col)}
+									aria-label={`Rotate conduit ${cell.row},${cell.col}`}
+								>
+									{#if cell.isStart}<span class="port-tag in">IN</span>{/if}
+									{#if cell.isEnd}<span class="port-tag out">OUT</span>{/if}
+									<svg viewBox="0 0 40 40" class="pipe-svg" aria-hidden="true">
+										<circle cx="20" cy="20" r="4.5" fill="currentColor" />
+										{#if (cell.mask & 1) !== 0}
+											<line x1="20" y1="20" x2="20" y2="2" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" />
+										{/if}
+										{#if (cell.mask & 2) !== 0}
+											<line x1="20" y1="20" x2="38" y2="20" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" />
+										{/if}
+										{#if (cell.mask & 4) !== 0}
+											<line x1="20" y1="20" x2="20" y2="38" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" />
+										{/if}
+										{#if (cell.mask & 8) !== 0}
+											<line x1="20" y1="20" x2="2" y2="20" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" />
+										{/if}
+									</svg>
+								</button>
+							{/each}
+						</div>
 					</div>
 				{/if}
 
@@ -1117,6 +1197,10 @@
 				</div>
 			{/if}
 		{/if}
+	{/if}
+
+	{#if hud.cityPrompt && !hud.buildMode}
+		<div class="city-interact-hint" role="status" aria-live="polite">{hud.cityPrompt}</div>
 	{/if}
 
 	{#if appState.nearVehicle && !hud.buildMode && appState.mountedVehicle === 'none'}
@@ -1728,6 +1812,131 @@
 			width: min(320px, calc(100vw - 20px));
 			max-height: calc(100vh - var(--hud-rule-bottom, 86px) - 180px);
 		}
+	}
+
+	.city-card {
+		width: 100%;
+		box-sizing: border-box;
+		pointer-events: auto;
+		padding: 10px 12px;
+		border-radius: 10px;
+		background: rgba(2, 10, 22, 0.94);
+		border: 1px solid rgba(0, 240, 255, 0.55);
+		box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.elev-floor-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 5px;
+	}
+
+	.elev-floor-btn {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding: 6px 8px;
+		border-radius: 6px;
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		background: rgba(6, 24, 42, 0.86);
+		color: #d7f6ff;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		cursor: pointer;
+	}
+
+	.elev-floor-btn.current {
+		border-color: #00ff9d;
+		background: rgba(0, 56, 38, 0.85);
+		color: #a8ffe0;
+	}
+
+	.elev-floor-btn.locked {
+		border-color: rgba(255, 110, 64, 0.45);
+		color: #ff9f80;
+		opacity: 0.72;
+	}
+
+	.elev-m {
+		font-size: 0.62rem;
+		opacity: 0.85;
+	}
+
+	.circuit-grid {
+		display: grid;
+		gap: 5px;
+	}
+
+	.circuit-tile {
+		position: relative;
+		aspect-ratio: 1;
+		border-radius: 7px;
+		border: 1px solid rgba(0, 240, 255, 0.25);
+		background: rgba(5, 16, 30, 0.92);
+		color: #3b5875;
+		padding: 4px;
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+		transition: border-color 0.14s, color 0.14s, background 0.14s;
+	}
+
+	.circuit-tile.powered {
+		color: #00f0ff;
+		border-color: rgba(0, 240, 255, 0.68);
+		background: rgba(0, 38, 56, 0.92);
+	}
+
+	.circuit-tile.solved {
+		color: #00ff9d;
+		border-color: #00ff9d;
+		background: rgba(0, 52, 34, 0.92);
+	}
+
+	.pipe-svg {
+		width: 100%;
+		height: 100%;
+	}
+
+	.port-tag {
+		position: absolute;
+		top: 2px;
+		font-size: 0.5rem;
+		font-weight: 800;
+		padding: 0 3px;
+		border-radius: 3px;
+		background: rgba(0, 0, 0, 0.75);
+		color: #ffe600;
+	}
+
+	.port-tag.in {
+		left: 2px;
+	}
+
+	.port-tag.out {
+		right: 2px;
+		color: #00ff9d;
+	}
+
+	.city-interact-hint {
+		position: absolute;
+		left: 50%;
+		bottom: 112px;
+		transform: translateX(-50%);
+		z-index: 416;
+		padding: 6px 14px;
+		border-radius: 999px;
+		background: rgba(2, 14, 28, 0.92);
+		border: 1px solid rgba(0, 255, 157, 0.68);
+		color: #9effd8;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		white-space: nowrap;
+		pointer-events: none;
+		box-shadow: 0 0 18px rgba(0, 255, 157, 0.28);
 	}
 
 	.bot-card-head {
