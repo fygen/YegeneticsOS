@@ -268,6 +268,8 @@
     "tplMoto": "MotoArena Trail Grid",
     "tplPurgeGlitch": "Glitch Purge",
     "tplPurgeRun": "System Collapse Run (3-Act)",
+    "tplPurgeDino": "Dino-Run Neon Apocalypse",
+    "tplCyberCity": "Infinite Digital City",
     "assigned": "Template assigned",
     "cleared": "Slot cleared",
     "imported": "JSON map loaded",
@@ -346,8 +348,12 @@
     "coopBuild": "Co-op Build",
     "launchMode": "Launch Mode",
     "toolsDrawer": "Tools",
+    "trailLife": "Wall Duration",
     "trailLifeLabel": "Trail Life",
     "purgeSettings": "Purge Mode",
+    "infiniteWorld": "Procedural World",
+    "weatherLabel": "Packet Weather",
+    "teleporterTag": "Portal Tag",
     "behaviors": {
       "static": "Static",
       "crumble": "Crumble",
@@ -375,7 +381,14 @@
       "player-spawn": "Player Spawn",
       "teleporter": "Teleporter",
       "checkpoint": "Checkpoint",
-      "finish": "Finish Gate"
+      "finish": "Finish Gate",
+      "gc-tree": "Energy Tree",
+      "firewall-bldg": "Firewall Shelter",
+      "data-bus": "Data Bus",
+      "ping-beacon": "Ping Beacon",
+      "pcb-trace": "PCB Trace",
+      "null-unit": "Null Unit",
+      "cache-bench": "Cache Bench"
     }
   }
 }

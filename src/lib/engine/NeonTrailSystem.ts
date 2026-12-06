@@ -51,17 +51,24 @@ export class NeonTrailSystem {
 		roll: number;
 		maxAge: number;
 		minStep?: number;
+		yaw?: number;
+		rearOffset?: number;
 	}): TrailSegment | null {
+		const offset = opts.rearOffset ?? 0;
+		const px = opts.yaw !== undefined && offset !== 0 ? opts.x + Math.sin(opts.yaw) * offset : opts.x;
+		const py = opts.y;
+		const pz = opts.yaw !== undefined && offset !== 0 ? opts.z + Math.cos(opts.yaw) * offset : opts.z;
+
 		const prev = this.anchors.get(opts.ownerId);
 		if (!prev) {
-			this.anchors.set(opts.ownerId, { x: opts.x, y: opts.y, z: opts.z });
+			this.anchors.set(opts.ownerId, { x: px, y: py, z: pz });
 			return null;
 		}
-		const dist = Math.hypot(opts.x - prev.x, opts.y - prev.y, opts.z - prev.z);
+		const dist = Math.hypot(px - prev.x, py - prev.y, pz - prev.z);
 		const step = opts.minStep ?? 1.35;
 		if (dist < step) return null;
 		if (dist > 14) {
-			this.anchors.set(opts.ownerId, { x: opts.x, y: opts.y, z: opts.z });
+			this.anchors.set(opts.ownerId, { x: px, y: py, z: pz });
 			return null;
 		}
 
@@ -74,15 +81,15 @@ export class NeonTrailSystem {
 			ax: prev.x,
 			ay: prev.y + 0.04,
 			az: prev.z,
-			bx: opts.x,
-			by: opts.y + 0.04,
-			bz: opts.z,
+			bx: px,
+			by: py + 0.04,
+			bz: pz,
 			roll: opts.roll,
 			height: TRAIL_HEIGHT,
 			age: 0,
 			maxAge: opts.maxAge
 		};
-		this.anchors.set(opts.ownerId, { x: opts.x, y: opts.y, z: opts.z });
+		this.anchors.set(opts.ownerId, { x: px, y: py, z: pz });
 		this.addSegmentVisual(seg);
 		return seg;
 	}
@@ -206,6 +213,16 @@ export class NeonTrailSystem {
 
 	getSegments(): TrailSegment[] {
 		return this.entries.map((e) => e.seg);
+	}
+
+	getLatestRemainingSec(ownerId?: string): number | null {
+		for (let i = this.entries.length - 1; i >= 0; i--) {
+			const seg = this.entries[i].seg;
+			if (ownerId && seg.ownerId !== ownerId) continue;
+			if (seg.maxAge <= 0) return null;
+			return Math.max(0, Number((seg.maxAge - seg.age).toFixed(1)));
+		}
+		return null;
 	}
 
 	clear(): void {

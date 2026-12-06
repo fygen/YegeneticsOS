@@ -1074,14 +1074,23 @@ const coreDefinitions: CommandDefinition[] = [
 	},
 	{
 		name: 'builder',
-		usage: 'builder [empty|stunt|arena|moto|purge-glitch|purge-run]',
-		description: 'Launch 3D Map Builder & Stunt/Arena/Moto/Purge Creator',
+		usage: 'builder [empty|stunt|arena|moto|purge-glitch|purge-run|purge-dino|cyber-city]',
+		description: 'Launch 3D Map Builder & Stunt/Arena/Moto/Purge/City Creator',
 		minRole: 'user',
 		remoteAllowed: false,
-		completions: () => ['stunt', 'arena', 'moto', 'purge-glitch', 'purge-run', 'empty'],
+		completions: () => ['stunt', 'arena', 'moto', 'purge-glitch', 'purge-run', 'purge-dino', 'cyber-city', 'empty'],
 		handler: (ctx) => {
 			const tplRaw = (ctx.args[0] || 'stunt').toLowerCase();
-			const validTpls: StarterTemplateKind[] = ['empty', 'stunt', 'arena', 'moto', 'purge-glitch', 'purge-run'];
+			const validTpls: StarterTemplateKind[] = [
+				'empty',
+				'stunt',
+				'arena',
+				'moto',
+				'purge-glitch',
+				'purge-run',
+				'purge-dino',
+				'cyber-city'
+			];
 			const tpl: StarterTemplateKind = validTpls.includes(tplRaw as StarterTemplateKind)
 				? (tplRaw as StarterTemplateKind)
 				: 'stunt';
@@ -1094,20 +1103,24 @@ const coreDefinitions: CommandDefinition[] = [
 	},
 	{
 		name: 'purge',
-		usage: 'purge [glitch|escape|ring|sectors|both|endless|hardcore|off]',
+		usage: 'purge [glitch|escape|dino-run|ring|sectors|both|endless|hardcore|off]',
 		description: 'Configure and toggle Neon Purge mode on the active 3D scene',
 		minRole: 'user',
 		remoteAllowed: true,
-		completions: () => ['glitch', 'escape', 'ring', 'sectors', 'both', 'endless', 'hardcore', 'off'],
+		completions: () => ['glitch', 'escape', 'dino-run', 'ring', 'sectors', 'both', 'endless', 'hardcore', 'off'],
 		handler: (ctx) => {
 			if (!ctx.scene) return { ok: false, error: 'Switch to a 3D map first.' };
 			const arg = (ctx.args[0] || 'glitch').toLowerCase();
 			const cur = ctx.scene.getRules();
 			const patch: Partial<WorldRuleConfig> = arg === 'off' ? { purge: false } : { purge: true };
 			if (arg === 'glitch' || arg === 'escape') patch.purgeVariant = arg;
-			else if (arg === 'ring' || arg === 'sectors' || arg === 'both') patch.purgeCollapseStyle = arg;
-			else if (arg === 'endless') {
-				patch.purgeVariant = 'escape';
+			else if (arg === 'dino' || arg === 'dino-run') {
+				patch.purgeVariant = 'dino-run';
+				patch.purgeEndless = true;
+			} else if (arg === 'ring' || arg === 'sectors' || arg === 'both') {
+				patch.purgeCollapseStyle = arg;
+			} else if (arg === 'endless') {
+				patch.purgeVariant = cur.purgeVariant === 'dino-run' ? 'dino-run' : 'escape';
 				patch.purgeEndless = !cur.purgeEndless;
 			} else if (arg === 'hardcore') {
 				patch.purgeHardcore = !cur.purgeHardcore;
@@ -1120,6 +1133,30 @@ const coreDefinitions: CommandDefinition[] = [
 				ok: true,
 				output: `${ctx.scene.sceneLabel} Purge -> ${updated.purge ? 'ON' : 'OFF'}\n${formatWorldRules(updated)}`
 			};
+		}
+	},
+	{
+		name: 'weather',
+		usage: 'weather [clear|patch|ddos|auto]',
+		description: 'Control Cyber-OS Packet Rain / DDoS Storm weather on active scene',
+		minRole: 'user',
+		remoteAllowed: false,
+		completions: () => ['clear', 'patch', 'ddos', 'auto'],
+		handler: (ctx) => {
+			if (!ctx.scene || !ctx.scene.setWeather) {
+				return { ok: false, error: 'Open a Custom World or Procedural City first to control Packet Weather.' };
+			}
+			const arg = (ctx.args[0] || 'auto').toLowerCase();
+			const mode =
+				arg === 'patch' || arg === 'patch-rain'
+					? 'patch-rain'
+					: arg === 'ddos' || arg === 'ddos-storm'
+						? 'ddos-storm'
+						: arg === 'clear'
+							? 'clear'
+							: 'auto';
+			const res = ctx.scene.setWeather(mode);
+			return { ok: true, output: `Packet Weather -> ${res}` };
 		}
 	},
 	{

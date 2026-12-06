@@ -17,9 +17,13 @@ export type SpawnableEntityKind = 'cycle' | 'copter' | 'energy-node' | 'cube' | 
 export type SkillKitId = 'disc' | 'blade' | 'pulse' | 'hacker';
 export type BotFaction = 'enemy' | 'friendly' | 'companion' | 'neutral';
 export type WorldPresetId = 'lobby' | 'arena' | 'coop' | 'moto' | 'purge' | 'sandbox';
-export type PurgeVariant = 'glitch' | 'escape';
+export type PurgeVariant = 'glitch' | 'escape' | 'dino-run';
 export type PurgeCollapseStyle = 'ring' | 'sectors' | 'both';
 export type MapBlockBehavior = 'static' | 'crumble' | 'moving' | 'falling';
+export type EcosystemBiome = 'grid' | 'cyber-city' | 'apocalypse';
+export type PacketWeatherState = 'clear' | 'patch-rain' | 'ddos-storm';
+export type DaemonClass = 'data-runner' | 'garbage-collector' | 'firewall-guard' | 'crawler-guide' | 'cron-swarm';
+export type DaemonState = 'IDLE' | 'DISPATCH' | 'EXECUTE' | 'SYNC';
 
 export interface TrailSegmentPacket {
 	id: string;
@@ -61,6 +65,9 @@ export interface PurgeHudState {
 	endless: boolean;
 	hardcore: boolean;
 	warningText?: string;
+	wallDistM?: number;
+	distanceM?: number;
+	activeMeteors?: number;
 }
 
 export interface WorldRulePacket {
@@ -100,6 +107,12 @@ export interface GlobalCombatHudState {
 	ruleTags: string[];
 	botCount: number;
 	purgeHud?: PurgeHudState;
+	trailsActive?: boolean;
+	trailLifeSec?: number;
+	trailRemainingSec?: number | null;
+	hoveredDaemonLabel?: string | null;
+	weatherLabel?: string | null;
+	weatherShielded?: boolean;
 }
 
 export interface RemoteCommandPacket {

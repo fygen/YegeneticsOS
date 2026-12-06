@@ -310,7 +310,7 @@ export class PulseCycleManager {
 		input: VehicleInputState,
 		camera: THREE.PerspectiveCamera,
 		obstacles: BoxObstacle[],
-		bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+		bounds: { minX: number; maxX: number; minZ: number; maxZ: number; infinite?: boolean },
 		gravityMode: GravityMode,
 		energyOpts: VehicleEnergyOptions
 	): { boosting: boolean; speedKmh: number; speedMs: number; roll: number } {
@@ -357,14 +357,14 @@ export class PulseCycleManager {
 		const radius = 0.85;
 		const nextX = active.pos.x + dx;
 		if (!this.collidesBox(nextX, active.pos.z, active.pos.y, radius, obstacles)) {
-			active.pos.x = THREE.MathUtils.clamp(nextX, bounds.minX, bounds.maxX);
+			active.pos.x = bounds.infinite ? nextX : THREE.MathUtils.clamp(nextX, bounds.minX, bounds.maxX);
 		} else {
 			active.speed *= 0.35;
 		}
 
 		const nextZ = active.pos.z + dz;
 		if (!this.collidesBox(active.pos.x, nextZ, active.pos.y, radius, obstacles)) {
-			active.pos.z = THREE.MathUtils.clamp(nextZ, bounds.minZ, bounds.maxZ);
+			active.pos.z = bounds.infinite ? nextZ : THREE.MathUtils.clamp(nextZ, bounds.minZ, bounds.maxZ);
 		} else {
 			active.speed *= 0.35;
 		}
@@ -481,7 +481,7 @@ export class PulseCycleManager {
 		input: VehicleInputState,
 		camera: THREE.PerspectiveCamera,
 		obstacles: BoxObstacle[],
-		bounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+		bounds: { minX: number; maxX: number; minZ: number; maxZ: number; infinite?: boolean },
 		energyOpts: VehicleEnergyOptions
 	): { boosting: boolean; speedKmh: number; speedMs: number; roll: number } {
 		let canBoost = false;
@@ -513,13 +513,13 @@ export class PulseCycleManager {
 		const radius = 1.05;
 		const nextX = active.pos.x + dx;
 		if (!this.collidesBox(nextX, active.pos.z, active.pos.y, radius, obstacles)) {
-			active.pos.x = THREE.MathUtils.clamp(nextX, bounds.minX, bounds.maxX);
+			active.pos.x = bounds.infinite ? nextX : THREE.MathUtils.clamp(nextX, bounds.minX, bounds.maxX);
 		} else {
 			active.speed *= 0.25;
 		}
 		const nextZ = active.pos.z + dz;
 		if (!this.collidesBox(active.pos.x, nextZ, active.pos.y, radius, obstacles)) {
-			active.pos.z = THREE.MathUtils.clamp(nextZ, bounds.minZ, bounds.maxZ);
+			active.pos.z = bounds.infinite ? nextZ : THREE.MathUtils.clamp(nextZ, bounds.minZ, bounds.maxZ);
 		} else {
 			active.speed *= 0.25;
 		}

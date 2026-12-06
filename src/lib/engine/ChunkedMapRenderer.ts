@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { ArenaBox } from '$lib/arcade/DiscPhysics';
 import type { BoxObstacle } from './SlopeMath';
 import { ChunkFrustumCuller, SpatialGrid, type CullableChunk } from './SpatialGrid';
-import type { MapObjectDef, MapObjectKind, WorldMapSchema } from './WorldMapSchema';
+import { ECOSYSTEM_KINDS, type MapObjectDef, type MapObjectKind, type WorldMapSchema } from './WorldMapSchema';
 
 export type SpatialObstacle = BoxObstacle & { kind: MapObjectKind };
 
@@ -20,7 +20,14 @@ const KIND_COLOR: Record<MapObjectKind, string> = {
 	platform: '#b44cff',
 	ramp: '#00ff9d',
 	slope: '#ffe600',
-	'jump-pad': '#ff3366'
+	'jump-pad': '#ff3366',
+	'gc-tree': '#00f0ff',
+	'firewall-bldg': '#00d8ff',
+	'data-bus': '#00ff9d',
+	'ping-beacon': '#ffe600',
+	'pcb-trace': '#00f0ff',
+	'null-unit': '#b44cff',
+	'cache-bench': '#00ff9d'
 };
 
 function createUnitWedgeGeo(): THREE.BufferGeometry {
@@ -190,6 +197,49 @@ export class ChunkedMapRenderer {
 					minZ: stairObs.minZ,
 					maxZ: stairObs.maxZ
 				});
+			} else if (ECOSYSTEM_KINDS.has(o.t)) {
+				// Ecosystem props render rich bespoke geometry in EcosystemPropSystem; register functional collisions only
+				const addEcosystemBox = (lx: number, ly: number, lz: number, bsx: number, bsy: number, bsz: number) => {
+					const wx = o.x + lx * cosY + lz * sinY;
+					const wz = o.z - lx * sinY + lz * cosY;
+					const bhx = (Math.abs(cosY) * bsx + Math.abs(sinY) * bsz) * 0.5;
+					const bhz = (Math.abs(sinY) * bsx + Math.abs(cosY) * bsz) * 0.5;
+					const boxObs: SpatialObstacle = {
+						minX: wx - bhx,
+						maxX: wx + bhx,
+						minZ: wz - bhz,
+						maxZ: wz + bhz,
+						baseY: ly,
+						topY: ly + bsy,
+						kind: o.t
+					};
+					this.grid.insertBox(boxObs, boxObs.minX, boxObs.maxX, boxObs.minZ, boxObs.maxZ);
+					this.allObstacles.push(boxObs);
+					this.allArenaBoxes.push({
+						minX: boxObs.minX,
+						maxX: boxObs.maxX,
+						minY: ly,
+						maxY: ly + bsy,
+						minZ: boxObs.minZ,
+						maxZ: boxObs.maxZ
+					});
+				};
+				if (o.t === 'firewall-bldg') {
+					const wt = 0.65;
+					const h = o.sy;
+					addEcosystemBox(-hx + wt * 0.5, o.y, 0, wt, h, o.sz);
+					addEcosystemBox(hx - wt * 0.5, o.y, 0, wt, h, o.sz);
+					addEcosystemBox(0, o.y, -hz + wt * 0.5, o.sx, h, wt);
+					addEcosystemBox(0, o.y + h - 0.55, 0, o.sx, 0.55, o.sz);
+				} else if (o.t === 'gc-tree') {
+					addEcosystemBox(0, o.y, 0, Math.max(0.8, o.sx * 0.28), o.sy * 0.7, Math.max(0.8, o.sz * 0.28));
+				} else if (o.t === 'ping-beacon') {
+					addEcosystemBox(0, o.y, 0, 0.65, o.sy, 0.65);
+				} else if (o.t === 'null-unit') {
+					addEcosystemBox(0, o.y, 0, o.sx * 0.65, o.sy, o.sz * 0.65);
+				} else if (o.t === 'cache-bench') {
+					addEcosystemBox(0, o.y, 0, o.sx, o.sy, o.sz);
+				}
 			} else {
 				expanded.push({
 					kind: o.t,
@@ -221,7 +271,50 @@ export class ChunkedMapRenderer {
 						z: o.z,
 						radius: Math.max(1.3, Math.max(o.sx, o.sz) * 0.55)
 					});
-				} else {
+				} else if (ECOSYSTEM_KINDS.has(o.t)) {
+				// Ecosystem props render rich bespoke geometry in EcosystemPropSystem; register functional collisions only
+				const addEcosystemBox = (lx: number, ly: number, lz: number, bsx: number, bsy: number, bsz: number) => {
+					const wx = o.x + lx * cosY + lz * sinY;
+					const wz = o.z - lx * sinY + lz * cosY;
+					const bhx = (Math.abs(cosY) * bsx + Math.abs(sinY) * bsz) * 0.5;
+					const bhz = (Math.abs(sinY) * bsx + Math.abs(cosY) * bsz) * 0.5;
+					const boxObs: SpatialObstacle = {
+						minX: wx - bhx,
+						maxX: wx + bhx,
+						minZ: wz - bhz,
+						maxZ: wz + bhz,
+						baseY: ly,
+						topY: ly + bsy,
+						kind: o.t
+					};
+					this.grid.insertBox(boxObs, boxObs.minX, boxObs.maxX, boxObs.minZ, boxObs.maxZ);
+					this.allObstacles.push(boxObs);
+					this.allArenaBoxes.push({
+						minX: boxObs.minX,
+						maxX: boxObs.maxX,
+						minY: ly,
+						maxY: ly + bsy,
+						minZ: boxObs.minZ,
+						maxZ: boxObs.maxZ
+					});
+				};
+				if (o.t === 'firewall-bldg') {
+					const wt = 0.65;
+					const h = o.sy;
+					addEcosystemBox(-hx + wt * 0.5, o.y, 0, wt, h, o.sz);
+					addEcosystemBox(hx - wt * 0.5, o.y, 0, wt, h, o.sz);
+					addEcosystemBox(0, o.y, -hz + wt * 0.5, o.sx, h, wt);
+					addEcosystemBox(0, o.y + h - 0.55, 0, o.sx, 0.55, o.sz);
+				} else if (o.t === 'gc-tree') {
+					addEcosystemBox(0, o.y, 0, Math.max(0.8, o.sx * 0.28), o.sy * 0.7, Math.max(0.8, o.sz * 0.28));
+				} else if (o.t === 'ping-beacon') {
+					addEcosystemBox(0, o.y, 0, 0.65, o.sy, 0.65);
+				} else if (o.t === 'null-unit') {
+					addEcosystemBox(0, o.y, 0, o.sx * 0.65, o.sy, o.sz * 0.65);
+				} else if (o.t === 'cache-bench') {
+					addEcosystemBox(0, o.y, 0, o.sx, o.sy, o.sz);
+				}
+			} else {
 					this.allArenaBoxes.push({
 						minX: obs.minX,
 						maxX: obs.maxX,

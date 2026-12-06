@@ -298,17 +298,22 @@ export class AiBotManager {
 		const target = ctx.localPlayer;
 		const speed = bikeSpeed * speedMul;
 		bot.speed = speed;
+		bot.strafeAngle += dt * 0.9;
 
-		// Aim slightly ahead of player to cut across their path
-		const desiredYaw = Math.atan2(-(target.x - bot.x), -(target.z - bot.z));
+		// Aim ahead + wide weave offset so bots sweep past instead of orbiting into their own tail
+		const weaveX = Math.cos(bot.strafeAngle) * 10.5;
+		const weaveZ = Math.sin(bot.strafeAngle) * 10.5;
+		const aimX = target.x + weaveX;
+		const aimZ = target.z + weaveZ;
+		const desiredYaw = Math.atan2(-(aimX - bot.x), -(aimZ - bot.z));
 		let angleDiff = desiredYaw - bot.yaw;
 		while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
 		while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-		let turnCmd = clampVal(angleDiff * 1.4, -1, 1);
+		let turnCmd = clampVal(angleDiff * 1.15, -1, 1);
 
-		// Avoid arena walls
-		const margin = 7.5;
+		// Avoid arena walls smoothly before trapping against edge
+		const margin = 11.5;
 		const fwdX = -Math.sin(bot.yaw);
 		const fwdZ = -Math.cos(bot.yaw);
 		const probeX = bot.x + fwdX * margin;
@@ -327,50 +332,62 @@ export class AiBotManager {
 			while (cDiff < -Math.PI) cDiff += Math.PI * 2;
 			turnCmd = cDiff >= 0 ? 1 : -1;
 		} else if (ctx.trailSegments && ctx.trailSegments.length > 0) {
-			// 3-ray trail feeler avoidance
-			const maxLook = 8.5;
+			// 5-ray long-range trail feeler (0, +-28 deg, +-62 deg)
+			const maxLook = 14.0;
 			const aheadD = senseTrailObstacleDist(bot.x, bot.y, bot.z, fwdX, fwdZ, maxLook, ctx.trailSegments, bot.id);
-			if (aheadD < maxLook - 0.5) {
-				const leftYaw = bot.yaw + 0.65;
-				const rightYaw = bot.yaw - 0.65;
-				const leftD = senseTrailObstacleDist(
-					bot.x,
-					bot.y,
-					bot.z,
-					-Math.sin(leftYaw),
-					-Math.cos(leftYaw),
-					maxLook,
-					ctx.trailSegments,
-					bot.id
-				);
-				const rightD = senseTrailObstacleDist(
-					bot.x,
-					bot.y,
-					bot.z,
-					-Math.sin(rightYaw),
-					-Math.cos(rightYaw),
-					maxLook,
-					ctx.trailSegments,
-					bot.id
-				);
-				turnCmd = leftD >= rightD ? 1 : -1;
+			if (aheadD < maxLook - 1.2) {
+				const offsets = [0.48, -0.48, 1.08, -1.08];
+				let bestYawOffset = 0.48;
+				let bestClear = -1;
+				for (let o = 0; o < offsets.length; o++) {
+					const ry = bot.yaw + offsets[o];
+					const d = senseTrailObstacleDist(
+						bot.x,
+						bot.y,
+						bot.z,
+						-Math.sin(ry),
+						-Math.cos(ry),
+						maxLook,
+						ctx.trailSegments,
+						bot.id
+					);
+					if (d > bestClear) {
+						bestClear = d;
+						bestYawOffset = offsets[o];
+					}
+				}
+				turnCmd = bestYawOffset > 0 ? 1 : -1;
+				// If boxed in from all forward angles, vault over the wall!
+				if (aheadD < 3.6 && bestClear < 4.2 && bot.y <= 0.12 && bot.velY <= 0.1) {
+					bot.velY = 9.8;
+				}
 			}
 		}
 
-		const turnRate = 2.15;
+		const turnRate = 2.05;
 		bot.yaw += turnCmd * turnRate * dt;
 		const targetRoll = clampVal(-turnCmd * 0.32, -0.34, 0.34);
 		bot.roll += (targetRoll - bot.roll) * Math.min(1, dt * 8);
 
-		const stepX = -Math.sin(bot.yaw) * speed * dt;
-		const stepZ = -Math.cos(bot.yaw) * speed * dt;
-		bot.x += stepX;
-		bot.z += stepZ;
+		const nextFwdX = -Math.sin(bot.yaw);
+		const nextFwdZ = -Math.cos(bot.yaw);
+		bot.x += nextFwdX * speed * dt;
+		bot.z += nextFwdZ * speed * dt;
 
-		// Check trail interaction (ride banked slope or crash on broadside)
+		// Vertical gravity/hop for trail wall vaulting
+		if (bot.y > 0.01 || bot.velY > 0) {
+			bot.velY += -20 * dt;
+			bot.y += bot.velY * dt;
+			if (bot.y <= 0) {
+				bot.y = 0;
+				bot.velY = 0;
+			}
+		}
+
+		// Check trail interaction (ride top/slope OR directional broadside crash)
 		if (ctx.trailSegments && ctx.trailSegments.length > 0) {
 			const inter = evaluateTrailInteraction(
-				{ id: bot.id, x: bot.x, y: bot.y, z: bot.z, speed },
+				{ id: bot.id, x: bot.x, y: bot.y, z: bot.z, speed, dirX: nextFwdX, dirZ: nextFwdZ },
 				ctx.trailSegments
 			);
 			if (inter.kind === 'ride') {
@@ -384,13 +401,15 @@ export class AiBotManager {
 			}
 		}
 
-		// Emit AI neon trail segment
+		// Emit AI neon trail segment from rear wheel (-2.2m) so turning doesn't clip tail
 		if (ctx.onEmitTrailSegment) {
+			const rearX = bot.x + Math.sin(bot.yaw) * 2.2;
+			const rearZ = bot.z + Math.cos(bot.yaw) * 2.2;
 			const prev = this.trailAnchors.get(bot.id);
 			if (!prev) {
-				this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+				this.trailAnchors.set(bot.id, { x: rearX, y: bot.y, z: rearZ });
 			} else {
-				const dist = Math.hypot(bot.x - prev.x, bot.y - prev.y, bot.z - prev.z);
+				const dist = Math.hypot(rearX - prev.x, bot.y - prev.y, rearZ - prev.z);
 				if (dist >= 1.5 && dist <= 12) {
 					ctx.onEmitTrailSegment({
 						ownerId: bot.id,
@@ -399,16 +418,16 @@ export class AiBotManager {
 						ax: prev.x,
 						ay: prev.y + 0.04,
 						az: prev.z,
-						bx: bot.x,
+						bx: rearX,
 						by: bot.y + 0.04,
-						bz: bot.z,
+						bz: rearZ,
 						roll: bot.roll,
 						height: 1.65,
 						maxAge: ctx.rules.trailLifeSec
 					});
-					this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+					this.trailAnchors.set(bot.id, { x: rearX, y: bot.y, z: rearZ });
 				} else if (dist > 12) {
-					this.trailAnchors.set(bot.id, { x: bot.x, y: bot.y, z: bot.z });
+					this.trailAnchors.set(bot.id, { x: rearX, y: bot.y, z: rearZ });
 				}
 			}
 		}

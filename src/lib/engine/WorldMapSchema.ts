@@ -1,11 +1,38 @@
-import type { MapBlockBehavior } from '../types.ts';
+import type { DaemonClass, EcosystemBiome, MapBlockBehavior } from '../types.ts';
 import type { BotSpawnSpec } from './ActorSkillKit.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
 export const MAX_MAP_OBJECTS = 2000;
 export const MAX_MAP_BOTS = 6;
 
-export type MapObjectKind = 'cube' | 'pillar' | 'wall' | 'platform' | 'ramp' | 'slope' | 'jump-pad';
+export type EcosystemObjectKind =
+	| 'gc-tree'
+	| 'firewall-bldg'
+	| 'data-bus'
+	| 'ping-beacon'
+	| 'pcb-trace'
+	| 'null-unit'
+	| 'cache-bench';
+
+export type MapObjectKind =
+	| 'cube'
+	| 'pillar'
+	| 'wall'
+	| 'platform'
+	| 'ramp'
+	| 'slope'
+	| 'jump-pad'
+	| EcosystemObjectKind;
+
+export const ECOSYSTEM_KINDS = new Set<MapObjectKind>([
+	'gc-tree',
+	'firewall-bldg',
+	'data-bus',
+	'ping-beacon',
+	'pcb-trace',
+	'null-unit',
+	'cache-bench'
+]);
 
 export interface MapObjectDef {
 	id?: string;
@@ -67,12 +94,20 @@ export interface MapSpawnPointDef {
 	ry?: number;
 }
 
+export interface MapDaemonDef extends BotSpawnSpec {
+	daemonClass?: DaemonClass;
+}
+
 export interface WorldMapSchema {
 	ygMapVersion: 1;
 	id: string;
 	name: string;
 	mode: 'sandbox' | 'disc' | 'moto' | 'purge';
 	theme?: string;
+	infinite?: boolean;
+	seed?: number;
+	biome?: EcosystemBiome;
+	removedProceduralIds?: string[];
 	bounds: {
 		minX: number;
 		maxX: number;
@@ -86,11 +121,27 @@ export interface WorldMapSchema {
 	energyNodes?: MapEnergyNodeDef[];
 	interactables?: MapInteractableDef[];
 	rules?: Partial<WorldRuleConfig>;
-	bots?: BotSpawnSpec[];
+	bots?: MapDaemonDef[];
 }
 
-const VALID_KINDS = new Set<MapObjectKind>(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
+const VALID_KINDS = new Set<MapObjectKind>([
+	'cube',
+	'pillar',
+	'wall',
+	'platform',
+	'ramp',
+	'slope',
+	'jump-pad',
+	'gc-tree',
+	'firewall-bldg',
+	'data-bus',
+	'ping-beacon',
+	'pcb-trace',
+	'null-unit',
+	'cache-bench'
+]);
 const VALID_MODES = new Set(['sandbox', 'disc', 'moto', 'purge']);
+const VALID_BIOMES = new Set<EcosystemBiome>(['grid', 'cyber-city', 'apocalypse']);
 const VALID_BEHAVIORS = new Set<MapBlockBehavior>(['static', 'crumble', 'moving', 'falling']);
 const VALID_AXES = new Set(['x', 'y', 'z']);
 
@@ -257,11 +308,21 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			? (obj.rules as Partial<WorldRuleConfig>)
 			: undefined;
 
-	const bots: BotSpawnSpec[] = Array.isArray(obj.bots)
+	const bots: MapDaemonDef[] = Array.isArray(obj.bots)
 		? obj.bots
-				.filter((b): b is BotSpawnSpec => Boolean(b && typeof b === 'object'))
+				.filter((b): b is MapDaemonDef => Boolean(b && typeof b === 'object'))
 				.slice(0, MAX_MAP_BOTS)
 		: [];
+
+	const infinite = obj.infinite === true ? true : undefined;
+	const seed = isFiniteNum(obj.seed) ? Math.floor(obj.seed) : undefined;
+	const biome =
+		typeof obj.biome === 'string' && VALID_BIOMES.has(obj.biome as EcosystemBiome)
+			? (obj.biome as EcosystemBiome)
+			: undefined;
+	const removedProceduralIds = Array.isArray(obj.removedProceduralIds)
+		? obj.removedProceduralIds.filter((s): s is string => typeof s === 'string' && s.length <= 48).slice(0, 2000)
+		: undefined;
 
 	return {
 		ok: true,
@@ -271,6 +332,10 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			name: obj.name.trim().slice(0, 48),
 			mode: obj.mode as WorldMapSchema['mode'],
 			theme: typeof obj.theme === 'string' ? obj.theme : undefined,
+			...(infinite ? { infinite } : {}),
+			...(seed !== undefined ? { seed } : {}),
+			...(biome ? { biome } : {}),
+			...(removedProceduralIds && removedProceduralIds.length ? { removedProceduralIds } : {}),
 			bounds: {
 				minX: b.minX,
 				maxX: b.maxX,

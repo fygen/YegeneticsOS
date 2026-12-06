@@ -9,9 +9,13 @@
 	const purgeHud = $derived(hud.purgeHud);
 	const showRuleBar = $derived(
 		appState.mode === '3d' || appState.mode === 'arcade'
-			? hud.combatActive || hud.botCount > 0 || appState.playerKit !== 'disc' || hud.ruleTags.length > 0
-			: appState.mode === 'custom' && (hud.combatActive || Boolean(hud.purgeHud?.active))
+			? hud.combatActive || hud.botCount > 0 || appState.playerKit !== 'disc' || hud.ruleTags.length > 0 || Boolean(hud.trailsActive)
+			: appState.mode === 'custom' && (hud.combatActive || Boolean(hud.purgeHud?.active) || Boolean(hud.trailsActive) || Boolean(hud.weatherLabel))
 	);
+
+	function setTrailLife(sec: number) {
+		appState.applySceneRulePatch({ trailLifeSec: sec });
+	}
 </script>
 
 {#if appState.mode === '3d' || appState.mode === 'arcade' || appState.mode === 'custom'}
@@ -49,19 +53,45 @@
 				</span>
 				<span class="rule-badge score">K/D {hud.score}/{hud.deaths}</span>
 			{/if}
+
+			{#if hud.trailsActive}
+				<span class="trail-life-group" role="group" aria-label={t('builder.trailLife', appState.lang)}>
+					<span class="tl-label">{hud.trailRemainingSec != null ? `${hud.trailRemainingSec.toFixed(1)}s` : (hud.trailLifeSec === 0 ? '∞' : `${hud.trailLifeSec ?? 8}s`)}</span>
+					<button type="button" class="tl-btn" class:active={(hud.trailLifeSec ?? 8) > 0 && (hud.trailLifeSec ?? 8) <= 8} onclick={() => setTrailLife(8)}>8s</button>
+					<button type="button" class="tl-btn" class:active={(hud.trailLifeSec ?? 8) >= 12} onclick={() => setTrailLife(15)}>15s</button>
+					<button type="button" class="tl-btn" class:active={hud.trailLifeSec === 0} onclick={() => setTrailLife(0)}>∞</button>
+				</span>
+			{/if}
+
+			{#if hud.weatherLabel}
+				<span class="rule-badge" class:shielded={hud.weatherShielded} class:storm={!hud.weatherShielded && hud.weatherLabel.includes('DDOS')}>
+					{hud.weatherLabel}
+				</span>
+			{/if}
+		</div>
+	{/if}
+
+	{#if hud.hoveredDaemonLabel && !hud.desynced}
+		<div class="daemon-hover-pill" role="status" aria-live="polite">
+			{hud.hoveredDaemonLabel} · [E]
 		</div>
 	{/if}
 
 	{#if purgeHud?.active && !hud.desynced}
 		<div class="purge-hud-bar" role="status" aria-live="polite">
-			<span class="ph-mode">{purgeHud.variant === 'escape' ? 'ESCAPE' : 'GLITCH'}</span>
+			<span class="ph-mode">{purgeHud.variant === 'dino-run' ? 'DINO-RUN' : purgeHud.variant === 'escape' ? 'ESCAPE' : 'GLITCH'}</span>
 			<span class="ph-stat">W{purgeHud.wave}</span>
 			<span class="ph-stat">{purgeHud.elapsedSec.toFixed(1)}s</span>
-			<span class="ph-stat">Y:{purgeHud.altitudeM.toFixed(0)}m (MAX {purgeHud.bestAltitudeM.toFixed(0)}m)</span>
-			{#if purgeHud.variant === 'glitch'}
-				<span class="ph-stat">R:{purgeHud.safeRadius.toFixed(0)}m</span>
+			{#if purgeHud.variant === 'dino-run'}
+				<span class="ph-stat">DIST:{(purgeHud.distanceM ?? 0).toFixed(0)}m</span>
+				<span class="ph-stat">WALL:{(purgeHud.wallDistM ?? 0).toFixed(0)}m</span>
 			{:else}
-				<span class="ph-stat">VOID:{purgeHud.voidY.toFixed(0)}m</span>
+				<span class="ph-stat">Y:{purgeHud.altitudeM.toFixed(0)}m (MAX {purgeHud.bestAltitudeM.toFixed(0)}m)</span>
+				{#if purgeHud.variant === 'glitch'}
+					<span class="ph-stat">R:{purgeHud.safeRadius.toFixed(0)}m</span>
+				{:else}
+					<span class="ph-stat">VOID:{purgeHud.voidY.toFixed(0)}m</span>
+				{/if}
 			{/if}
 			{#if purgeHud.endless}<span class="ph-tag">∞</span>{/if}
 			{#if purgeHud.hardcore}<span class="ph-tag">HC</span>{/if}
@@ -156,6 +186,73 @@
 
 	.rule-badge.parry:not(.ready) {
 		opacity: 0.55;
+	}
+
+	.rule-badge.shielded {
+		border-color: var(--neon-green);
+		color: var(--neon-green);
+		box-shadow: 0 0 8px rgba(0, 255, 157, 0.35);
+	}
+
+	.rule-badge.storm {
+		border-color: rgba(255, 51, 85, 0.85);
+		color: #ff8aa0;
+		animation: phBlink 0.7s ease-in-out infinite alternate;
+	}
+
+	.trail-life-group {
+		pointer-events: auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		padding: 1px 5px;
+		border-radius: 6px;
+		border: 1px solid rgba(255, 158, 0, 0.55);
+		background: rgba(14, 8, 2, 0.85);
+		font-family: var(--font-mono);
+		font-size: 0.62rem;
+		color: #ffd38a;
+	}
+
+	.tl-label {
+		min-width: 28px;
+		text-align: center;
+		font-weight: 700;
+	}
+
+	.tl-btn {
+		border: 1px solid rgba(255, 158, 0, 0.35);
+		background: rgba(0, 0, 0, 0.35);
+		color: #ffd38a;
+		font-family: var(--font-mono);
+		font-size: 0.6rem;
+		padding: 1px 5px;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.tl-btn.active {
+		background: rgba(255, 158, 0, 0.28);
+		border-color: #ff9e00;
+		color: #fff;
+		font-weight: 800;
+	}
+
+	.daemon-hover-pill {
+		position: fixed;
+		left: 50%;
+		bottom: 84px;
+		transform: translateX(-50%);
+		z-index: 411;
+		padding: 4px 12px;
+		border-radius: 999px;
+		border: 1px solid rgba(0, 240, 255, 0.7);
+		background: rgba(2, 12, 22, 0.9);
+		color: var(--neon-cyan);
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		pointer-events: none;
+		box-shadow: 0 0 12px rgba(0, 240, 255, 0.3);
 	}
 
 	@media (max-width: 640px) {

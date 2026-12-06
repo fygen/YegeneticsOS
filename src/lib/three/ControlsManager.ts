@@ -104,6 +104,8 @@ export class ControlsManager {
 	private externalDrive = false;
 	private externalJumpQueued = false;
 	private flyMode = false;
+	private externalFloorY = 0;
+	private infiniteBounds = false;
 
 	constructor(camera: THREE.PerspectiveCamera, domContainer: HTMLElement, callbacks: ControlsCallbacks = {}) {
 		this.camera = camera;
@@ -124,6 +126,14 @@ export class ControlsManager {
 		this.maxXBound = maxX;
 		this.minZBound = minZ;
 		this.maxZBound = maxZ;
+	}
+
+	setExternalFloorY(y: number) {
+		this.externalFloorY = Math.max(0, y);
+	}
+
+	setInfiniteBounds(infinite: boolean) {
+		this.infiniteBounds = infinite;
 	}
 
 	setMultipliers(speedMul: number, jumpMul: number) {
@@ -303,10 +313,12 @@ export class ControlsManager {
 
 	translatePosition(dx: number, dy: number, dz: number) {
 		if (dx !== 0) {
-			this.camera.position.x = Math.max(this.minXBound, Math.min(this.maxXBound, this.camera.position.x + dx));
+			const nx = this.camera.position.x + dx;
+			this.camera.position.x = this.infiniteBounds ? nx : Math.max(this.minXBound, Math.min(this.maxXBound, nx));
 		}
 		if (dz !== 0) {
-			this.camera.position.z = Math.max(this.minZBound, Math.min(this.maxZBound, this.camera.position.z + dz));
+			const nz = this.camera.position.z + dz;
+			this.camera.position.z = this.infiniteBounds ? nz : Math.max(this.minZBound, Math.min(this.maxZBound, nz));
 		}
 		if (dy !== 0) {
 			this.feetY = Math.max(0, this.feetY + dy);
@@ -616,7 +628,7 @@ export class ControlsManager {
 			const nextX = this.camera.position.x + dx;
 			const hitX = this.findCollidingObstacle(nextX, this.camera.position.z, this.feetY);
 			if (!hitX) {
-				this.camera.position.x = Math.max(this.minXBound, Math.min(this.maxXBound, nextX));
+				this.camera.position.x = this.infiniteBounds ? nextX : Math.max(this.minXBound, Math.min(this.maxXBound, nextX));
 			} else {
 				this.tryAutoMantle(hitX);
 			}
@@ -624,7 +636,7 @@ export class ControlsManager {
 			const nextZ = this.camera.position.z + dz;
 			const hitZ = this.findCollidingObstacle(this.camera.position.x, nextZ, this.feetY);
 			if (!hitZ) {
-				this.camera.position.z = Math.max(this.minZBound, Math.min(this.maxZBound, nextZ));
+				this.camera.position.z = this.infiniteBounds ? nextZ : Math.max(this.minZBound, Math.min(this.maxZBound, nextZ));
 			} else {
 				this.tryAutoMantle(hitZ);
 			}
@@ -729,7 +741,7 @@ export class ControlsManager {
 	}
 
 	private getSupportY(x: number, z: number, feetY: number): number {
-		let bestY = 0;
+		let bestY = this.externalFloorY;
 		const margin = 0.28;
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];

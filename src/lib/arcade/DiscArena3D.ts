@@ -348,6 +348,7 @@ export class DiscArena3D implements SceneRuntime {
 		this.startLoop();
 		this.emitHud(true);
 		commandBus.registerActiveScene(this);
+		appState.registerSceneRuleHandler((patch) => this.applyRules(patch));
 	}
 
 	private ensureSoloBot() {
@@ -1606,7 +1607,10 @@ export class DiscArena3D implements SceneRuntime {
 			deaths: this.deaths,
 			combo: this.combo,
 			ruleTags: getRuleTags(this.rules),
-			botCount: bots.length
+			botCount: bots.length,
+			trailsActive: this.rules.trails,
+			trailLifeSec: this.rules.trailLifeSec,
+			trailRemainingSec: this.rules.trails ? this.trailSystem.getLatestRemainingSec() : null
 		});
 	}
 
@@ -1679,6 +1683,7 @@ export class DiscArena3D implements SceneRuntime {
 				} else if (this.vehicles.isMounted()) {
 					const mountedEntity = this.vehicles.getActiveCycle();
 					const localId = networkManager.getLocalId();
+					this.controls.setExternalFloorY(0);
 					const preInter =
 						mountedEntity && mountedEntity.kind === 'cycle'
 							? this.trailSystem.evaluateActor({
@@ -1687,7 +1692,9 @@ export class DiscArena3D implements SceneRuntime {
 									y: mountedEntity.pos.y,
 									z: mountedEntity.pos.z,
 									speed: Math.abs(mountedEntity.speed),
-									radius: 0.72
+									radius: 0.72,
+									dirX: -Math.sin(mountedEntity.yaw),
+									dirZ: -Math.cos(mountedEntity.yaw)
 								})
 							: { kind: 'none' as const };
 					const moveIn = this.controls.getMoveInput();
@@ -1760,7 +1767,9 @@ export class DiscArena3D implements SceneRuntime {
 								y: mountedEntity.pos.y,
 								z: mountedEntity.pos.z,
 								roll: stepRes.roll,
-								maxAge: this.rules.trailLifeSec
+								maxAge: this.rules.trailLifeSec,
+								yaw: mountedEntity.yaw,
+								rearOffset: 2.35
 							});
 							if (seg) {
 								networkManager.broadcastTrailSegment({ ...seg, scene: 'arcade' });
@@ -1770,7 +1779,18 @@ export class DiscArena3D implements SceneRuntime {
 						this.trailSystem.resetRiderAnchor(localId);
 					}
 				} else {
-					this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
+					const localId = networkManager.getLocalId();
+					this.trailSystem.resetRiderAnchor(localId);
+					const footInter = this.trailSystem.evaluateActor({
+						id: localId,
+						x: this.camera.position.x,
+						y: this.camera.position.y - 1.75,
+						z: this.camera.position.z,
+						speed: 0,
+						radius: 0.42,
+						isOnFoot: true
+					});
+					this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : 0);
 					this.controls.update(dt);
 					appState.addEnergy(dt * 8);
 					if (this.charging) {
@@ -1893,6 +1913,7 @@ export class DiscArena3D implements SceneRuntime {
 
 	dispose() {
 		commandBus.unregisterActiveScene(this.sceneId);
+		appState.registerSceneRuleHandler(null);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
 		appState.gliding = false;

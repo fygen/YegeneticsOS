@@ -1,0 +1,184 @@
+import * as THREE from 'three';
+import type { EcosystemBiome } from '$lib/types';
+import { ChunkedMapRenderer } from './ChunkedMapRenderer';
+import {
+	chunkKey,
+	generateProceduralChunkObjects,
+	PROCEDURAL_CHUNK_RADIUS,
+	worldToChunkCoords
+} from './ProceduralChunkMath';
+import type { BoxObstacle } from './SlopeMath';
+import type { MapObjectDef } from './WorldMapSchema';
+
+interface LoadedProceduralChunk {
+	key: string;
+	cx: number;
+	cz: number;
+	renderer: ChunkedMapRenderer;
+	objects: MapObjectDef[];
+}
+
+/**
+ * Infinite procedural 32x32m chunk streamer (5x5 active window) with delta removal support
+ * and clean disposal of off-range chunks.
+ */
+export class ProceduralChunkManager {
+	readonly group = new THREE.Group();
+	private chunks = new Map<string, LoadedProceduralChunk>();
+	private lastCenterKey = '';
+	private seed = 2027;
+	private biome: EcosystemBiome = 'cyber-city';
+	private enabled = false;
+	private removedIds = new Set<string>();
+	private cachedObstacles: BoxObstacle[] = [];
+	private cachedObjects: MapObjectDef[] = [];
+
+	configure(opts: {
+		enabled: boolean;
+		seed?: number;
+		biome?: EcosystemBiome;
+		removedIds?: readonly string[];
+	}): boolean {
+		const nextSeed = opts.seed ?? 2027;
+		const nextBiome = opts.biome ?? 'cyber-city';
+		const nextRemoved = new Set(opts.removedIds ?? []);
+		const dirty =
+			this.enabled !== opts.enabled ||
+			this.seed !== nextSeed ||
+			this.biome !== nextBiome ||
+			nextRemoved.size !== this.removedIds.size;
+
+		this.enabled = opts.enabled;
+		this.seed = nextSeed;
+		this.biome = nextBiome;
+		this.removedIds = nextRemoved;
+
+		if (!this.enabled) {
+			if (this.chunks.size > 0) {
+				this.clear();
+				return true;
+			}
+			return false;
+		}
+		if (dirty) {
+			this.clear();
+			this.lastCenterKey = '';
+		}
+		return dirty;
+	}
+
+	/**
+	 * Ensures 5x5 chunks around world (x, z) are loaded and unloads far chunks.
+	 * Returns true if the active chunk set changed.
+	 */
+	updateCenter(x: number, z: number, force = false): boolean {
+		if (!this.enabled) return false;
+		const { cx, cz } = worldToChunkCoords(x, z);
+		const centerKey = chunkKey(cx, cz);
+		if (!force && centerKey === this.lastCenterKey && this.chunks.size > 0) {
+			return false;
+		}
+		this.lastCenterKey = centerKey;
+
+		const keep = new Set<string>();
+		let changed = false;
+
+		for (let dx = -PROCEDURAL_CHUNK_RADIUS; dx <= PROCEDURAL_CHUNK_RADIUS; dx++) {
+			for (let dz = -PROCEDURAL_CHUNK_RADIUS; dz <= PROCEDURAL_CHUNK_RADIUS; dz++) {
+				const tx = cx + dx;
+				const tz = cz + dz;
+				const k = chunkKey(tx, tz);
+				keep.add(k);
+				if (!this.chunks.has(k)) {
+					const objects = generateProceduralChunkObjects(
+						this.seed,
+						tx,
+						tz,
+						this.biome,
+						this.removedIds
+					);
+					const renderer = new ChunkedMapRenderer();
+					if (objects.length > 0) {
+						renderer.build({
+							ygMapVersion: 1,
+							id: `chunk-${k}`,
+							name: k,
+							mode: 'sandbox',
+							bounds: { minX: -10000, maxX: 10000, minZ: -10000, maxZ: 10000, maxY: 96 },
+							objects
+						});
+						this.group.add(renderer.group);
+					}
+					this.chunks.set(k, { key: k, cx: tx, cz: tz, renderer, objects });
+					changed = true;
+				}
+			}
+		}
+
+		for (const [k, chunk] of this.chunks.entries()) {
+			if (!keep.has(k)) {
+				this.group.remove(chunk.renderer.group);
+				chunk.renderer.dispose();
+				this.chunks.delete(k);
+				changed = true;
+			}
+		}
+
+		if (changed) {
+			this.rebuildCaches();
+		}
+		return changed;
+	}
+
+	removeProceduralObject(id: string): boolean {
+		if (this.removedIds.has(id)) return false;
+		this.removedIds.add(id);
+		const parts = id.split('_');
+		if (parts.length >= 3) {
+			const k = chunkKey(Number(parts[1]), Number(parts[2]));
+			const chunk = this.chunks.get(k);
+			if (chunk) {
+				this.group.remove(chunk.renderer.group);
+				chunk.renderer.dispose();
+				this.chunks.delete(k);
+				this.lastCenterKey = '';
+			}
+		}
+		this.rebuildCaches();
+		return true;
+	}
+
+	private rebuildCaches(): void {
+		const obs: BoxObstacle[] = [];
+		const objs: MapObjectDef[] = [];
+		for (const chunk of this.chunks.values()) {
+			obs.push(...chunk.renderer.getAllObstacles());
+			objs.push(...chunk.objects);
+		}
+		this.cachedObstacles = obs;
+		this.cachedObjects = objs;
+	}
+
+	getObstacles(): BoxObstacle[] {
+		return this.cachedObstacles;
+	}
+
+	getLoadedObjects(): readonly MapObjectDef[] {
+		return this.cachedObjects;
+	}
+
+	clear(): void {
+		for (const chunk of this.chunks.values()) {
+			this.group.remove(chunk.renderer.group);
+			chunk.renderer.dispose();
+		}
+		this.chunks.clear();
+		this.cachedObstacles = [];
+		this.cachedObjects = [];
+		this.lastCenterKey = '';
+	}
+
+	dispose(): void {
+		this.clear();
+	}
+}

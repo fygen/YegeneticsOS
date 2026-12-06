@@ -469,7 +469,13 @@ class AppState {
 
 	openCustomMap(
 		map: WorldMapSchema,
-		options?: { slotIndex?: number | null; builder?: boolean; rulePreset?: WorldPresetId; isHost?: boolean }
+		options?: {
+			slotIndex?: number | null;
+			builder?: boolean;
+			rulePreset?: WorldPresetId;
+			trailLifeSec?: number;
+			isHost?: boolean;
+		}
 	) {
 		const copy = JSON.parse(JSON.stringify(map)) as WorldMapSchema;
 		if (options?.rulePreset) {
@@ -489,6 +495,9 @@ class AppState {
 			}
 			copy.mode = targetMode;
 		}
+		if (options?.trailLifeSec !== undefined) {
+			copy.rules = { ...(copy.rules ?? {}), trailLifeSec: options.trailLifeSec };
+		}
 		this.activeCustomMap = copy;
 		this.activeCustomSlotIndex = options?.slotIndex ?? null;
 		this.customStartInBuilder = Boolean(options?.builder);
@@ -498,6 +507,16 @@ class AppState {
 		this.gameMenuOpen = false;
 		this.terminalOpen = false;
 		this.mode = 'custom';
+	}
+
+	private sceneRulePatchHandler: ((patch: Record<string, unknown>) => void) | null = null;
+
+	registerSceneRuleHandler(handler: ((patch: Record<string, unknown>) => void) | null) {
+		this.sceneRulePatchHandler = handler;
+	}
+
+	applySceneRulePatch(patch: Record<string, unknown>) {
+		this.sceneRulePatchHandler?.(patch);
 	}
 
 	notifyPortalSlotsChanged() {

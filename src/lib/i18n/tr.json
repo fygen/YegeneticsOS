@@ -268,6 +268,8 @@
     "tplMoto": "MotoArena İz Arenası",
     "tplPurgeGlitch": "Glitch Kıyamet",
     "tplPurgeRun": "Kıyamet Kaçışı (3 Perde)",
+    "tplPurgeDino": "Dino-Run Neon Kıyamet",
+    "tplCyberCity": "Sonsuz Dijital Şehir",
     "assigned": "Şablon atandı",
     "cleared": "Slot temizlendi",
     "imported": "JSON harita yüklendi",
@@ -346,8 +348,12 @@
     "coopBuild": "Ortak İnşa",
     "launchMode": "Modla Başlat",
     "toolsDrawer": "Araçlar",
+    "trailLife": "Duvar Süresi",
     "trailLifeLabel": "İz Ömrü",
     "purgeSettings": "Kıyamet Ayarı",
+    "infiniteWorld": "Prosedürel Dünya",
+    "weatherLabel": "Paket Havası",
+    "teleporterTag": "Portal Etiketi",
     "behaviors": {
       "static": "Sabit",
       "crumble": "Kırılan",
@@ -375,7 +381,14 @@
       "player-spawn": "Oyuncu Spawn",
       "teleporter": "Işınlanma",
       "checkpoint": "Kontrol Kapısı",
-      "finish": "Bitiş Kapısı"
+      "finish": "Bitiş Kapısı",
+      "gc-tree": "Enerji Ağacı",
+      "firewall-bldg": "Firewall Binası",
+      "data-bus": "Veri Kanalı",
+      "ping-beacon": "Ping Direği",
+      "pcb-trace": "PCB Yolu",
+      "null-unit": "Null Ünitesi",
+      "cache-bench": "Cache Bankı"
     }
   }
 }

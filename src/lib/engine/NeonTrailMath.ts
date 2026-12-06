@@ -27,6 +27,9 @@ export interface TrailActorProbe {
 	z: number;
 	speed: number;
 	radius?: number;
+	dirX?: number;
+	dirZ?: number;
+	isOnFoot?: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -58,9 +61,16 @@ export function evaluateTrailInteraction(
 	segments: readonly TrailSegment[],
 	opts?: { selfGraceSec?: number; crashSpeedMin?: number }
 ): TrailInteractionResult {
-	const selfGraceSec = opts?.selfGraceSec ?? 1.2;
+	const selfGraceSec = opts?.selfGraceSec ?? 0.85;
 	const crashSpeedMin = opts?.crashSpeedMin ?? 9.5;
 	const radius = actor.radius ?? 0.45;
+	const hasDir =
+		actor.dirX !== undefined &&
+		actor.dirZ !== undefined &&
+		(actor.dirX * actor.dirX + actor.dirZ * actor.dirZ) > 1e-4;
+	const dirLen = hasDir ? Math.hypot(actor.dirX!, actor.dirZ!) : 1;
+	const dNormX = hasDir ? actor.dirX! / dirLen : 0;
+	const dNormZ = hasDir ? actor.dirZ! / dirLen : 0;
 
 	let bestRide: { surfaceY: number; slopeTilt: number; segId: string } | null = null;
 
@@ -90,7 +100,7 @@ export function evaluateTrailInteraction(
 		const tiltOffset = Math.sin(seg.roll) * seg.height * 1.45;
 		const tiltWidth = Math.min(2.4, Math.abs(tiltOffset));
 
-		// Check banked rideable ramp first so riders climb slanted trails cleanly instead of crashing
+		// 1a. Check banked rideable ramp first so riders climb slanted trails cleanly instead of crashing
 		if (absRoll >= 0.14 && dist <= tiltWidth + radius + 0.2) {
 			const sameLeanSide = tiltOffset === 0 ? true : latSigned * tiltOffset >= -0.35;
 			if (
@@ -99,7 +109,6 @@ export function evaluateTrailInteraction(
 				actor.y <= baseY + effHeight + 1.0
 			) {
 				const normSpan = Math.max(0.45, tiltWidth);
-				// Near the spine (dist ~ 0 -> highest or edge?): base leans toward tiltOffset; outer lip is lower when climbing up toward spine!
 				const progress = clamp(1 - dist / normSpan, 0, 1);
 				const surfaceY = baseY + 0.15 + progress * effHeight;
 				if (!bestRide || surfaceY > bestRide.surfaceY) {
@@ -109,13 +118,40 @@ export function evaluateTrailInteraction(
 			}
 		}
 
-		// Otherwise check high-speed crash into upright trail wall
+		// 1b. Walkable & rideable top deck on BOTH upright and banked neon walls
 		if (
+			dist <= 0.65 + radius &&
+			actor.y >= baseY + effHeight - 0.55 &&
+			actor.y <= baseY + effHeight + 1.15
+		) {
+			const surfaceY = baseY + effHeight;
+			if (!bestRide || surfaceY > bestRide.surfaceY) {
+				bestRide = { surfaceY, slopeTilt: 0, segId: seg.id };
+			}
+			continue;
+		}
+
+		// 2. High-speed broadside/head-on crash into trail wall (parallel skimming is safe)
+		if (
+			!actor.isOnFoot &&
 			dist <= 0.42 + radius &&
-			actor.y < baseY + effHeight - 0.15 &&
+			actor.y < baseY + effHeight - 0.22 &&
 			actor.y + 1.45 > baseY &&
 			actor.speed >= crashSpeedMin
 		) {
+			if (hasDir) {
+				const perpDot = Math.abs(dNormX * nx + dNormZ * nz);
+				const perpSpeed = actor.speed * perpDot;
+				let intoWall = perpDot;
+				if (dist > 0.05) {
+					const toWallX = (cx - actor.x) / dist;
+					const toWallZ = (cz - actor.z) / dist;
+					intoWall = dNormX * toWallX + dNormZ * toWallZ;
+				}
+				if (intoWall <= 0.30 || perpSpeed < crashSpeedMin * 0.72) {
+					continue;
+				}
+			}
 			return {
 				kind: 'crash',
 				killerId: seg.ownerId,
@@ -151,8 +187,8 @@ export function senseTrailObstacleDist(
 		const midY = (s.ay + s.by) * 0.5;
 		if (y > midY + s.height + 0.5 || y + 1.5 < midY) continue;
 
-		// Sample ray at 2.5m, 5.0m, 7.5m for fast O(N) feeler
-		for (let step = 2.0; step <= maxDist; step += 2.0) {
+		// Sample ray at 1.2m increments for responsive short/mid range obstacle avoidance
+		for (let step = 1.2; step <= maxDist; step += 1.2) {
 			if (step >= minHit) break;
 			const px = x + dirX * step;
 			const pz = z + dirZ * step;

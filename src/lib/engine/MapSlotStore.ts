@@ -4,7 +4,15 @@ import { createWorldRules } from './WorldRules.ts';
 export const PORTAL_SLOT_COUNT = 5;
 const MAP_SLOTS_KEY = 'yg_map_slots_v1';
 
-export type StarterTemplateKind = 'empty' | 'stunt' | 'arena' | 'moto' | 'purge-glitch' | 'purge-run';
+export type StarterTemplateKind =
+	| 'empty'
+	| 'stunt'
+	| 'arena'
+	| 'moto'
+	| 'purge-glitch'
+	| 'purge-run'
+	| 'purge-dino'
+	| 'cyber-city';
 
 export interface SlotStorageAdapter {
 	getItem(key: string): string | null;
@@ -198,6 +206,89 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 			],
 			rules: createWorldRules('purge', { purgeVariant: 'escape', purgeEndless: false, purgeHardcore: false }),
 			bots: []
+		};
+	}
+
+	if (template === 'purge-dino') {
+		return {
+			ygMapVersion: 1,
+			id: `pdino${tag}`,
+			name: 'Dino-Run Kıyamet',
+			mode: 'purge',
+			theme: '#ff3300',
+			biome: 'apocalypse',
+			seed: 4040,
+			bounds: { minX: -48, maxX: 48, minZ: -260, maxZ: 72, maxY: 80 },
+			objects: [
+				{ t: 'cube', x: 0, y: 0, z: 42, sx: 14, sy: 1.4, sz: 18, c: '#ff9e00' },
+				{ t: 'ramp', x: 0, y: 1.4, z: 24, sx: 8, sy: 3.2, sz: 8, ry: 0, c: '#ffe600' },
+				{ t: 'platform', x: 0, y: 4.5, z: 12, sx: 10, sy: 0.9, sz: 10, behavior: 'crumble', c: '#ff9e00' },
+				{ t: 'platform', x: 0, y: 4.5, z: -2, sx: 10, sy: 0.9, sz: 8, behavior: 'moving', moveAxis: 'x', moveAmp: 5, moveSpeed: 1.7, c: '#00f0ff' },
+				{ t: 'jump-pad', x: 0, y: 0.2, z: -14, sx: 3, sy: 0.4, sz: 3, c: '#ff3366' },
+				{ t: 'cube', x: 0, y: 3, z: -28, sx: 12, sy: 1.2, sz: 12, behavior: 'crumble', c: '#ff3366' }
+			],
+			playerSpawns: [{ x: 0, y: 2, z: 46, ry: 0 }],
+			vehicles: [{ t: 'cycle', x: -3.5, y: 2, z: 46, ry: 0, c: '#ff9e00' }],
+			energyNodes: [
+				{ x: 0, y: 6.2, z: 12, energy: 65, credits: 25 },
+				{ x: 0, y: 5.0, z: -28, energy: 75, credits: 35 }
+			],
+			interactables: [
+				{ id: 'tp-dino-1a', t: 'teleporter', x: 5.5, y: 1.5, z: 38, pairId: '1A', color: '#ff9e00' },
+				{ id: 'tp-dino-1b', t: 'teleporter', x: 0, y: 4.4, z: -26, pairId: '1B', color: '#00f0ff' },
+				{ id: 'cp-dino-1', t: 'checkpoint', x: 0, y: 4.4, z: -28, order: 1 }
+			],
+			rules: createWorldRules('purge', {
+				purgeVariant: 'dino-run',
+				purgeEndless: true,
+				purgeHardcore: false,
+				vehicles: true
+			}),
+			bots: []
+		};
+	}
+
+	if (template === 'cyber-city') {
+		return {
+			ygMapVersion: 1,
+			id: `city${tag}`,
+			name: 'Sonsuz Dijital Şehir',
+			mode: 'sandbox',
+			theme: '#00f0ff',
+			infinite: true,
+			seed: 2027,
+			biome: 'cyber-city',
+			bounds: { minX: -256, maxX: 256, minZ: -256, maxZ: 256, maxY: 96 },
+			objects: [
+				{ t: 'pcb-trace', x: 0, y: 0, z: 0, sx: 3.6, sy: 0.12, sz: 30, c: '#00f0ff' },
+				{ t: 'firewall-bldg', x: -11, y: 0, z: -6, sx: 9, sy: 6.5, sz: 9, c: '#00d8ff' },
+				{ t: 'gc-tree', x: 10, y: 0, z: -6, sx: 3.8, sy: 7.5, sz: 3.8, c: '#00f0ff' },
+				{ t: 'data-bus', x: 0, y: 0, z: -12, sx: 2.8, sy: 0.24, sz: 22, c: '#00ff9d' },
+				{ t: 'ping-beacon', x: 8, y: 0, z: 8, sx: 1.6, sy: 8.5, sz: 1.6, c: '#ffe600' },
+				{ t: 'cache-bench', x: -7, y: 0, z: 8, sx: 4.8, sy: 0.65, sz: 4.8, c: '#00f0ff' },
+				{ t: 'null-unit', x: 0, y: 0, z: 12, sx: 2.2, sy: 2.4, sz: 2.2, c: '#b44cff' }
+			],
+			playerSpawns: [{ x: 0, y: 0.6, z: 14, ry: 0 }],
+			vehicles: [
+				{ t: 'cycle', x: -4, y: 0.2, z: 6, ry: 0, c: '#00f0ff' },
+				{ t: 'copter', x: 5, y: 0.2, z: 4, ry: 0, c: '#ffe600' }
+			],
+			energyNodes: [
+				{ x: 10, y: 1.4, z: -2, energy: 45, credits: 20 },
+				{ x: -11, y: 1.4, z: -6, energy: 50, credits: 25 }
+			],
+			interactables: [
+				{ id: 'tp-city-1a', t: 'teleporter', x: -4, y: 0.1, z: -12, pairId: '1A', color: '#00f0ff' },
+				{ id: 'tp-city-1b', t: 'teleporter', x: 10, y: 0.1, z: 2, pairId: '1B', color: '#00ff9d' }
+			],
+			rules: createWorldRules('sandbox', { combat: false, vehicles: true, trails: true, trailLifeSec: 8 }),
+			bots: [
+				{ name: 'CRAWLER-01', faction: 'friendly', kit: 'pulse', daemonClass: 'crawler-guide', x: 3, y: 0, z: 2 },
+				{ name: 'GC-DAEMON', faction: 'friendly', kit: 'hacker', daemonClass: 'garbage-collector', x: 9, y: 0, z: -3 },
+				{ name: 'FW-GUARD', faction: 'neutral', kit: 'blade', daemonClass: 'firewall-guard', x: -10, y: 0, z: -1 },
+				{ name: 'RUNNER-09', faction: 'friendly', kit: 'disc', daemonClass: 'data-runner', x: 0, y: 0, z: -6 },
+				{ name: 'CRON-SWARM', faction: 'friendly', kit: 'pulse', daemonClass: 'cron-swarm', x: -4, y: 0, z: -10 }
+			]
 		};
 	}
 

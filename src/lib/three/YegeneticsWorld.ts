@@ -10,7 +10,9 @@ import {
 } from '$lib/arcade/DiscPhysics';
 import { SKILL_KITS, type BotSpawnSpec } from '$lib/engine/ActorSkillKit';
 import { AiBotManager, type BotAgent, type BotInteractableNode } from '$lib/engine/AiBotManager';
+import { CyberDaemonSystem } from '$lib/engine/CyberDaemonSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { mapSlotStore } from '$lib/engine/MapSlotStore';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
@@ -202,6 +204,10 @@ export class YegeneticsWorld implements SceneRuntime {
 	private botManager = new AiBotManager();
 	private vehicles: PulseCycleManager;
 	private trailSystem: NeonTrailSystem;
+	private daemonSystem: CyberDaemonSystem;
+	private lobbyEcosystem: EcosystemPropSystem;
+	private hoveredDaemonLabel: string | null = null;
+	private lastLobbyPos = new THREE.Vector3(0, 1.75, 7.6);
 	private spawner: DynamicSpawner;
 	private energyNodes: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; pos: THREE.Vector3; cooldown: number }> = [];
 	private cachedInteractables: BotInteractableNode[] = [];
@@ -317,6 +323,12 @@ export class YegeneticsWorld implements SceneRuntime {
 					const fromFps = this.controls.isPointerLocked();
 					if (fromFps) this.controls.exitPointerLock();
 					this.callbacks.onOpenFullscreen(this.currentNearest, { fromFps });
+					return;
+				}
+				const ping = this.daemonSystem?.pingHovered();
+				if (ping?.ok && ping.message) {
+					soundEngine.playEnergyPickup();
+					appState.showToast(ping.message, 3400);
 				}
 			},
 			onFpsChange: (locked) => {
@@ -413,8 +425,23 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.resizeObserver.observe(container);
 		document.addEventListener('visibilitychange', this.onVisibilityChange);
 		this.spawner = new DynamicSpawner(this.scene);
+		this.lobbyEcosystem = new EcosystemPropSystem(this.scene);
+		this.lobbyEcosystem.syncObjects([
+			{ id: 'lob-gctree-l', t: 'gc-tree', x: -13.5, y: 0, z: 4, sx: 3.4, sy: 7.2, sz: 3.4, c: '#00f0ff' },
+			{ id: 'lob-gctree-r', t: 'gc-tree', x: 13.5, y: 0, z: 4, sx: 3.4, sy: 7.2, sz: 3.4, c: '#00ff9d' },
+			{ id: 'lob-beacon', t: 'ping-beacon', x: -13.5, y: 0, z: -8, sx: 1.5, sy: 8.5, sz: 1.5, c: '#ffe600' },
+			{ id: 'lob-cache', t: 'cache-bench', x: 13.5, y: 0, z: -6, sx: 4.0, sy: 0.65, sz: 4.0, c: '#00f0ff' },
+			{ id: 'lob-null', t: 'null-unit', x: 13.5, y: 0, z: -13, sx: 2.0, sy: 2.2, sz: 2.0, c: '#b44cff' }
+		]);
+		this.daemonSystem = new CyberDaemonSystem(this.scene);
+		this.daemonSystem.spawnDaemon('crawler-guide', 4.5, 1.5, 4.5);
+		this.daemonSystem.spawnDaemon('garbage-collector', -6.5, 0, 5.5);
+		this.daemonSystem.spawnDaemon('firewall-guard', 9.5, 0, -2.5);
+		this.daemonSystem.spawnDaemon('data-runner', -11, 0, -4);
+		this.daemonSystem.spawnDaemon('cron-swarm', 0, 2.2, -2);
 		this.startLoop();
 		commandBus.registerActiveScene(this);
+		appState.registerSceneRuleHandler((patch) => this.applyRules(patch));
 	}
 
 	private targetDprForQuality(q: QualityLevel): number {
@@ -1263,6 +1290,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			} else if (this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 				const mountedEntity = this.vehicles.getActiveCycle();
 				const localId = networkManager.getLocalId();
+				this.controls.setExternalFloorY(0);
 				const preInter =
 					mountedEntity && mountedEntity.kind === 'cycle'
 						? this.trailSystem.evaluateActor({
@@ -1271,7 +1299,9 @@ export class YegeneticsWorld implements SceneRuntime {
 								y: mountedEntity.pos.y,
 								z: mountedEntity.pos.z,
 								speed: Math.abs(mountedEntity.speed),
-								radius: 0.72
+								radius: 0.72,
+								dirX: -Math.sin(mountedEntity.yaw),
+								dirZ: -Math.cos(mountedEntity.yaw)
 							})
 						: { kind: 'none' as const };
 				const moveIn = this.controls.getMoveInput();
@@ -1343,7 +1373,9 @@ export class YegeneticsWorld implements SceneRuntime {
 							y: mountedEntity.pos.y,
 							z: mountedEntity.pos.z,
 							roll: stepRes.roll,
-							maxAge: this.rules.trailLifeSec
+							maxAge: this.rules.trailLifeSec,
+							yaw: mountedEntity.yaw,
+							rearOffset: 2.35
 						});
 						if (seg) {
 							networkManager.broadcastTrailSegment({ ...seg, scene: '3d' });
@@ -1353,7 +1385,18 @@ export class YegeneticsWorld implements SceneRuntime {
 					this.trailSystem.resetRiderAnchor(localId);
 				}
 			} else {
-				this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
+				const localId = networkManager.getLocalId();
+				this.trailSystem.resetRiderAnchor(localId);
+				const footInter = this.trailSystem.evaluateActor({
+					id: localId,
+					x: this.camera.position.x,
+					y: this.camera.position.y - 1.75,
+					z: this.camera.position.z,
+					speed: 0,
+					radius: 0.42,
+					isOnFoot: true
+				});
+				this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : 0);
 				this.controls.update(dt);
 			}
 			this.gliderRig.update(dt, this.controls.isGliding(), 0);
@@ -1402,6 +1445,27 @@ export class YegeneticsWorld implements SceneRuntime {
 				: this.controls.getPoseSnapshot();
 			const humanPeers = networkManager.getPeersForScene('3d');
 			if (!simPaused) {
+				const userSpd = Math.hypot(pose.x - this.lastLobbyPos.x, pose.z - this.lastLobbyPos.z) / Math.max(0.008, dt);
+				this.lastLobbyPos.set(pose.x, pose.y, pose.z);
+				const eco = this.lobbyEcosystem.update(dt, pose);
+				if (eco.nearGcTree || eco.onCacheBench) {
+					appState.addEnergy(dt * 8);
+				}
+				const dRes = this.daemonSystem.update(dt, this.camera, {
+					x: pose.x,
+					y: this.camera.position.y,
+					z: pose.z,
+					yaw: pose.yaw,
+					speed: userSpd,
+					ddosActive: false,
+					bounds: {
+						minX: this.lobbyBounds.minX + 1,
+						maxX: this.lobbyBounds.maxX - 1,
+						minZ: this.lobbyBounds.minZ + 1,
+						maxZ: this.lobbyBounds.maxZ - 1
+					}
+				});
+				this.hoveredDaemonLabel = dRes.hoveredLabel;
 				this.syncLobbyBotInteractables();
 				this.botManager.update(dt, {
 					scene: '3d',
@@ -2183,7 +2247,11 @@ export class YegeneticsWorld implements SceneRuntime {
 			deaths: this.lobbyDeaths,
 			combo: this.lobbyCombo,
 			ruleTags: getRuleTags(this.rules),
-			botCount: this.botManager.listBots().length
+			botCount: this.botManager.listBots().length,
+			trailsActive: this.rules.trails,
+			trailLifeSec: this.rules.trailLifeSec,
+			trailRemainingSec: this.rules.trails ? this.trailSystem.getLatestRemainingSec() : null,
+			hoveredDaemonLabel: this.hoveredDaemonLabel
 		});
 	}
 
@@ -2406,6 +2474,7 @@ export class YegeneticsWorld implements SceneRuntime {
 
 	dispose() {
 		commandBus.unregisterActiveScene(this.sceneId);
+		appState.registerSceneRuleHandler(null);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
 		appState.gliding = false;
@@ -2415,6 +2484,8 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.unsubLobbyTrail();
 		this.gliderRig.dispose();
 		this.trailSystem.dispose();
+		this.daemonSystem.dispose();
+		this.lobbyEcosystem.dispose();
 		this.container.removeEventListener('mousedown', this.onLobbyMouseDown);
 		this.container.removeEventListener('contextmenu', this.onLobbyContextMenu);
 		window.removeEventListener('mousemove', this.onLobbyMouseMove);

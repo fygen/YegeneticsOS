@@ -45,6 +45,7 @@ export interface SceneRuntime {
 	removeBot(nameOrId: string): BotAgent | null;
 	clearBots(faction?: BotFaction): number;
 	listBots(): BotAgent[];
+	setWeather?(mode: 'clear' | 'patch-rain' | 'ddos-storm' | 'auto'): string;
 	getSceneCommands?(): CommandDefinition[];
 	getSceneSummary(): string;
 }

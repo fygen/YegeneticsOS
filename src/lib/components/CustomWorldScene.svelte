@@ -42,7 +42,14 @@
 	} from '$lib/engine/MapSlotStore';
 	import { createWorldRules } from '$lib/engine/WorldRules';
 	import { networkManager } from '$lib/net/NetworkManager';
-	import type { BotFaction, MapBlockBehavior, SkillKitId, WorldPresetId } from '$lib/types';
+	import type {
+		BotFaction,
+		DaemonClass,
+		MapBlockBehavior,
+		PacketWeatherState,
+		SkillKitId,
+		WorldPresetId
+	} from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
 
 	interface Props {
@@ -107,8 +114,24 @@
 		allowGuestBuild: appState.customCoopBuild,
 		gliding: false,
 		blockBehavior: 'static',
-		blockMoveAxis: 'x'
+		blockMoveAxis: 'x',
+		teleporterTagMode: 'auto',
+		teleporterGroup: '1',
+		teleporterSide: 'A',
+		nextAutoTeleporterTag: '1A',
+		infiniteWorld: false,
+		weatherState: 'clear',
+		daemonClass: 'none'
 	});
+
+	const daemonClassChoices: Array<{ id: DaemonClass | 'none'; label: string }> = [
+		{ id: 'none', label: 'COMBAT AI' },
+		{ id: 'crawler-guide', label: 'CRAWLER' },
+		{ id: 'garbage-collector', label: 'GC-BOT' },
+		{ id: 'firewall-guard', label: 'FIREWALL' },
+		{ id: 'data-runner', label: 'RUNNER' },
+		{ id: 'cron-swarm', label: 'CRON' }
+	];
 
 	onMount(() => {
 		if (!viewportEl) return;
@@ -535,10 +558,18 @@
 					<button
 						type="button"
 						class="sp-chip"
-						class:active={hud.rules.trailLifeSec > 0}
+						class:active={hud.rules.trailLifeSec > 0 && hud.rules.trailLifeSec <= 8}
 						onclick={() => world?.applyRules({ trailLifeSec: 8 })}
 					>
 						8s
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.trailLifeSec >= 12}
+						onclick={() => world?.applyRules({ trailLifeSec: 15 })}
+					>
+						15s
 					</button>
 					<button
 						type="button"
@@ -569,6 +600,14 @@
 						onclick={() => world?.applyRules({ purge: true, purgeVariant: 'escape' })}
 					>
 						ESCAPE
+					</button>
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.rules.purgeVariant === 'dino-run'}
+						onclick={() => world?.applyRules({ purge: true, purgeVariant: 'dino-run', purgeEndless: true })}
+					>
+						DINO-RUN
 					</button>
 					<button
 						type="button"
@@ -624,6 +663,36 @@
 							onclick={() => world?.applyRules({ gravity: g })}
 						>
 							{g.toUpperCase()}
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.infiniteWorld', appState.lang)}:</span>
+				<div class="sp-btns">
+					<button
+						type="button"
+						class="sp-chip"
+						class:active={hud.infiniteWorld}
+						onclick={() => world?.toggleInfiniteWorld()}
+					>
+						{hud.infiniteWorld ? '∞ ON' : 'FIXED'}
+					</button>
+				</div>
+			</div>
+
+			<div class="sp-row">
+				<span>{t('builder.weatherLabel', appState.lang)}:</span>
+				<div class="sp-btns">
+					{#each ['auto', 'clear', 'patch-rain', 'ddos-storm'] as const as wm}
+						<button
+							type="button"
+							class="sp-chip"
+							class:active={wm !== 'auto' && hud.weatherState === wm}
+							onclick={() => world?.setWeather(wm as PacketWeatherState | 'auto')}
+						>
+							{wm === 'patch-rain' ? 'PATCH' : wm === 'ddos-storm' ? 'DDOS' : wm.toUpperCase()}
 						</button>
 					{/each}
 				</div>
@@ -739,6 +808,52 @@
 					>
 						IMMORTAL
 					</button>
+					<select
+						class="mini-select"
+						value={hud.daemonClass}
+						onchange={(e) =>
+							world?.setBotConfig({ daemonClass: (e.currentTarget as HTMLSelectElement).value as DaemonClass | 'none' })}
+					>
+						{#each daemonClassChoices as dc}
+							<option value={dc.id}>{dc.label}</option>
+						{/each}
+					</select>
+				</div>
+			{:else if hud.tool === 'teleporter'}
+				<div class="insp-group">
+					<button
+						type="button"
+						class="mini-btn"
+						class:lit={hud.teleporterTagMode === 'auto'}
+						onclick={() => world?.setTeleporterConfig({ mode: hud.teleporterTagMode === 'auto' ? 'manual' : 'auto' })}
+					>
+						{hud.teleporterTagMode === 'auto' ? `OTO:${hud.nextAutoTeleporterTag}` : 'MANUEL'}
+					</button>
+					{#each ['1', '2', '3', '4'] as grp}
+						<button
+							type="button"
+							class="mini-btn"
+							class:lit={hud.teleporterTagMode === 'manual' && hud.teleporterGroup === grp}
+							onclick={() => world?.setTeleporterConfig({ mode: 'manual', group: grp })}
+						>
+							#{grp}
+						</button>
+					{/each}
+					{#each ['A', 'B'] as const as sd}
+						<button
+							type="button"
+							class="mini-btn cyan"
+							class:lit={hud.teleporterTagMode === 'manual' && hud.teleporterSide === sd}
+							onclick={() => world?.setTeleporterConfig({ mode: 'manual', side: sd })}
+						>
+							{sd}
+						</button>
+					{/each}
+					{#if hud.hasHoverTarget && hud.hoverLabel.startsWith('TELEPORTER')}
+						<button type="button" class="mini-btn green" onclick={() => world?.cycleHoveredTeleporterTag()}>
+							[E] {hud.hoverLabel.replace('TELEPORTER ', '')}
+						</button>
+					{/if}
 				</div>
 			{/if}
 

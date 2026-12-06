@@ -48,6 +48,23 @@ export interface GlitchSectorState {
 	active: boolean;
 }
 
+export interface MeteorStrikeState {
+	id: string;
+	x: number;
+	y: number;
+	z: number;
+	targetX: number;
+	targetY: number;
+	targetZ: number;
+	vx: number;
+	vy: number;
+	vz: number;
+	warnTimer: number;
+	impacted: boolean;
+	impactAge: number;
+	radius: number;
+}
+
 export interface PurgeEngineConfig {
 	seed: number;
 	variant: PurgeVariant;
@@ -130,6 +147,16 @@ export class PurgeSimulation {
 	private highestProceduralX = 0;
 	private highestProceduralZ = 0;
 
+	// Dino-run horizontal apocalypse chase state
+	private meteors: MeteorStrikeState[] = [];
+	private meteorSeq = 0;
+	private meteorCooldown = 1.4;
+	private startZ = 42;
+	private chaseZ = 66;
+	private corridorFrontZ = -18;
+	private currentDistanceM = 0;
+	private cameraShake = 0;
+
 	private elapsedSec = 0;
 	private wave = 1;
 	private safeRadius: number;
@@ -155,10 +182,23 @@ export class PurgeSimulation {
 		this.glitchingTimers.clear();
 		this.dissolvedIndices.clear();
 		this.sectors = [];
+		this.meteors = [];
 		this.dynamicBlocks = [];
 		this.highestProceduralY = 6;
 		this.highestProceduralX = 0;
 		this.highestProceduralZ = 0;
+		this.meteorCooldown = 1.4;
+		this.cameraShake = 0;
+		let minObjZ = 0;
+		let maxObjZ = 42;
+		for (let i = 0; i < objects.length; i++) {
+			if (objects[i].z < minObjZ) minObjZ = objects[i].z;
+			if (objects[i].z > maxObjZ) maxObjZ = objects[i].z;
+		}
+		this.startZ = Math.min(maxObjZ, Math.max(24, maxObjZ));
+		this.chaseZ = this.startZ + 26;
+		this.corridorFrontZ = minObjZ;
+		this.currentDistanceM = 0;
 		let procIndex = 0;
 
 		for (let i = 0; i < objects.length; i++) {
@@ -262,10 +302,12 @@ export class PurgeSimulation {
 		let waveAdvanced = false;
 
 		this.elapsedSec += clampedDt;
+		this.cameraShake = Math.max(0, this.cameraShake - clampedDt * 2.2);
 		this.currentAltitudeM = Math.max(0, Number(actor.feetY.toFixed(1)));
 		if (this.currentAltitudeM > this.bestAltitudeM) {
 			this.bestAltitudeM = this.currentAltitudeM;
 		}
+		this.currentDistanceM = Math.max(this.currentDistanceM, Number(Math.max(0, this.startZ - actor.z).toFixed(1)));
 
 		const nextWave = 1 + Math.floor(this.elapsedSec / 18);
 		if (nextWave > this.wave) {
@@ -455,6 +497,119 @@ export class PurgeSimulation {
 					this.glitchingTimers.set(idx, next);
 				}
 			}
+		} else if (this.config.variant === 'dino-run') {
+			// Dino-Run horizontal apocalypse: Pyroclastic Glitch Wall advances along -Z + Data Meteors + Corridor extension
+			const baseSpeed = 9.5 + Math.min(10.5, (this.wave - 1) * 1.4);
+			const gapToPlayer = this.chaseZ - actor.z;
+			// Soft rubber-band so the doom wall never disappears miles behind a boosting player
+			const catchup = gapToPlayer > 52 ? Math.min(14, (gapToPlayer - 52) * 0.45) : 0;
+			this.chaseZ -= (baseSpeed + catchup) * clampedDt;
+
+			if (actor.z >= this.chaseZ - 0.8) {
+				inVoidHazard = true;
+				this.warningText = 'DOOM WALL CONSUMED YOU';
+			} else if (this.chaseZ - actor.z < 12) {
+				this.warningText = `WALL BEHIND! ${Math.max(0, this.chaseZ - actor.z).toFixed(0)}m`;
+			}
+
+			// Dissolve static blocks behind the advancing chase wall
+			for (let i = 0; i < this.staticRefs.length; i++) {
+				const st = this.staticRefs[i];
+				if (this.dissolvedIndices.has(st.index)) continue;
+				if (st.z > this.chaseZ - 2.0 && !this.glitchingTimers.has(st.index)) {
+					this.glitchingTimers.set(st.index, 0.8);
+					newlyGlitching.push(st.index);
+				}
+			}
+			for (const [idx, rem] of this.glitchingTimers.entries()) {
+				const next = rem - clampedDt;
+				if (next <= 0) {
+					this.glitchingTimers.delete(idx);
+					this.dissolvedIndices.add(idx);
+					newlyDissolved.push(idx);
+				} else {
+					this.glitchingTimers.set(idx, next);
+				}
+			}
+
+			// Incoming angled Data Meteors ahead of the runner
+			if (purgeOn) {
+				this.meteorCooldown -= clampedDt;
+				if (this.meteorCooldown <= 0 && this.meteors.length < 7) {
+					this.meteorCooldown = Math.max(0.45, 1.35 - (this.wave - 1) * 0.12);
+					this.meteorSeq += 1;
+					const tx = actor.x + (this.rng() - 0.5) * 26;
+					const tz = actor.z - (10 + this.rng() * 34);
+					const ty = 0;
+					this.meteors.push({
+						id: `met-${this.meteorSeq}`,
+						x: tx + 10,
+						y: ty + 34,
+						z: tz - 8,
+						targetX: tx,
+						targetY: ty,
+						targetZ: tz,
+						vx: -6.2,
+						vy: -22,
+						vz: 5,
+						warnTimer: 1.55,
+						impacted: false,
+						impactAge: 0,
+						radius: 3.4
+					});
+				}
+			}
+
+			for (let m = this.meteors.length - 1; m >= 0; m--) {
+				const met = this.meteors[m];
+				if (!met.impacted) {
+					if (met.warnTimer > 0) {
+						met.warnTimer -= clampedDt;
+					} else {
+						met.x += met.vx * clampedDt;
+						met.y += met.vy * clampedDt;
+						met.z += met.vz * clampedDt;
+						if (met.y <= met.targetY + 0.3) {
+							met.y = met.targetY;
+							met.x = met.targetX;
+							met.z = met.targetZ;
+							met.impacted = true;
+							this.cameraShake = Math.max(this.cameraShake, 0.75);
+							const distHit = Math.hypot(actor.x - met.targetX, actor.z - met.targetZ);
+							if (distHit <= met.radius && Math.abs(actor.feetY - met.targetY) <= 3.2) {
+								crushed = true;
+								this.warningText = 'METEOR STRIKE IMPACT';
+							}
+						}
+					}
+				} else {
+					met.impactAge += clampedDt;
+					if (met.impactAge > 0.75) {
+						this.meteors.splice(m, 1);
+					}
+				}
+			}
+
+			// Endless forward corridor extension along -Z
+			if (this.config.endless) {
+				while (actor.z < this.corridorFrontZ + 48) {
+					const slice = this.generateDinoCorridorSlice();
+					spawnedProcedural.push(...slice);
+				}
+				for (let i = this.dynamicBlocks.length - 1; i >= 0; i--) {
+					const b = this.dynamicBlocks[i];
+					if (b.procedural && b.z > this.chaseZ + 12) {
+						recycledIds.push(b.id);
+						this.dynamicBlocks.splice(i, 1);
+					}
+				}
+				while (this.dynamicBlocks.length > MAX_PROCEDURAL_ACTIVE) {
+					const idx = this.dynamicBlocks.findIndex((x) => x.procedural);
+					if (idx < 0) break;
+					recycledIds.push(this.dynamicBlocks[idx].id);
+					this.dynamicBlocks.splice(idx, 1);
+				}
+			}
 		} else {
 			// Escape / System Collapse Run variant
 			const riseRate = 1.15 + Math.min(1.6, (this.wave - 1) * 0.18);
@@ -499,6 +654,86 @@ export class PurgeSimulation {
 			riderCarry,
 			hitDynamicJumpPad
 		};
+	}
+
+	private generateDinoCorridorSlice(): DynamicBlockState[] {
+		const slice: DynamicBlockState[] = [];
+		const baseZ = this.corridorFrontZ - 14;
+		this.corridorFrontZ = baseZ;
+		const laneX = (this.rng() - 0.5) * 14;
+		const patterns = this.rng();
+
+		this.proceduralSeq += 1;
+		slice.push({
+			id: `dproc-${this.proceduralSeq}`,
+			sourceIndex: -1,
+			kind: patterns < 0.25 ? 'ramp' : patterns < 0.55 ? 'platform' : 'cube',
+			behavior: patterns > 0.72 ? 'crumble' : 'moving',
+			x: laneX,
+			y: patterns < 0.25 ? 0 : 1.2 + this.rng() * 2.5,
+			z: baseZ,
+			prevX: laneX,
+			prevY: 1.5,
+			prevZ: baseZ,
+			baseX: laneX,
+			baseY: patterns < 0.25 ? 0 : 1.2 + this.rng() * 2.5,
+			baseZ: baseZ,
+			sx: 8,
+			sy: patterns < 0.25 ? 2.8 : 1.1,
+			sz: 10,
+			ry: 0,
+			color: patterns > 0.72 ? '#ff9e00' : '#ff3366',
+			moveAxis: 'x',
+			moveAmp: patterns > 0.72 ? 0 : 3.5,
+			moveSpeed: 1.4,
+			phase: this.rng() * Math.PI * 2,
+			crumbleTimer: 0.75,
+			fallen: false,
+			velY: 0,
+			triggered: false,
+			targetStopY: 1.5,
+			procedural: true
+		});
+
+		if (this.rng() > 0.45) {
+			this.proceduralSeq += 1;
+			const jx = laneX + (this.rng() - 0.5) * 5;
+			slice.push({
+				id: `dproc-${this.proceduralSeq}`,
+				sourceIndex: -1,
+				kind: 'jump-pad',
+				behavior: 'moving',
+				x: jx,
+				y: 0.2,
+				z: baseZ + 6,
+				prevX: jx,
+				prevY: 0.2,
+				prevZ: baseZ + 6,
+				baseX: jx,
+				baseY: 0.2,
+				baseZ: baseZ + 6,
+				sx: 2.6,
+				sy: 0.35,
+				sz: 2.6,
+				ry: 0,
+				color: '#ffe600',
+				moveAxis: 'x',
+				moveAmp: 0,
+				moveSpeed: 1,
+				phase: 0,
+				crumbleTimer: 1,
+				fallen: false,
+				velY: 0,
+				triggered: false,
+				targetStopY: 0.2,
+				procedural: true
+			});
+		}
+
+		for (const b of slice) {
+			this.dynamicBlocks.push(b);
+		}
+		return slice;
 	}
 
 	private generateEndlessCluster(cx: number, cz: number): DynamicBlockState[] {
@@ -592,7 +827,19 @@ export class PurgeSimulation {
 		return this.sectors;
 	}
 
-	getHudState(active: boolean): PurgeHudState {
+	getMeteors(): readonly MeteorStrikeState[] {
+		return this.meteors;
+	}
+
+	getChaseZ(): number {
+		return this.chaseZ;
+	}
+
+	getCameraShake(): number {
+		return this.cameraShake;
+	}
+
+	getHudState(active: boolean, actorZ = 0): PurgeHudState {
 		return {
 			active,
 			variant: this.config.variant,
@@ -605,7 +852,14 @@ export class PurgeSimulation {
 			voidY: Number(this.voidY.toFixed(1)),
 			endless: this.config.endless,
 			hardcore: this.config.hardcore,
-			warningText: this.warningText || undefined
+			warningText: this.warningText || undefined,
+			...(this.config.variant === 'dino-run'
+				? {
+						distanceM: this.currentDistanceM,
+						wallDistM: Math.max(0, Number((this.chaseZ - actorZ).toFixed(1))),
+						activeMeteors: this.meteors.length
+					}
+				: {})
 		};
 	}
 }

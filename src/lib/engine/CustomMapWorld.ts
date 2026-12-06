@@ -20,10 +20,21 @@ import {
 } from '$lib/engine/BuilderMath';
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
+import { CyberDaemonSystem } from '$lib/engine/CyberDaemonSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
+import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
+import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
+import { ProceduralChunkManager } from '$lib/engine/ProceduralChunkManager';
 import { PurgeCollapseEngine } from '$lib/engine/PurgeCollapseEngine';
+import {
+	buildTeleporterLinks,
+	getDisplayTeleporterTag,
+	getNextAutoTeleporterTag,
+	parseTeleporterTag,
+	resolveTeleporterDestination
+} from '$lib/engine/TeleporterGraph';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -48,9 +59,11 @@ import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
 import type {
 	BotFaction,
+	DaemonClass,
 	DiscThrowEvent,
 	GravityMode,
 	MapBlockBehavior,
+	PacketWeatherState,
 	PerfTelemetry,
 	PurgeCollapseStyle,
 	PurgeVariant,
@@ -87,7 +100,14 @@ export const BUILDER_TOOL_ORDER: BuilderToolKind[] = [
 	'player-spawn',
 	'teleporter',
 	'checkpoint',
-	'finish'
+	'finish',
+	'gc-tree',
+	'firewall-bldg',
+	'data-bus',
+	'ping-beacon',
+	'pcb-trace',
+	'null-unit',
+	'cache-bench'
 ];
 
 export const BUILDER_NEON_PALETTE = [
@@ -148,6 +168,13 @@ export interface BuilderHudState {
 	gliding: boolean;
 	blockBehavior: MapBlockBehavior;
 	blockMoveAxis: 'x' | 'y' | 'z';
+	teleporterTagMode: 'auto' | 'manual';
+	teleporterGroup: string;
+	teleporterSide: 'A' | 'B';
+	nextAutoTeleporterTag: string;
+	infiniteWorld: boolean;
+	weatherState: PacketWeatherState;
+	daemonClass: DaemonClass | 'none';
 }
 
 export interface CustomWorldCallbacks {
@@ -172,8 +199,9 @@ interface CustomDiscVisual {
 }
 
 interface HoveredTarget {
-	category: 'object' | 'vehicle' | 'energy' | 'bot' | 'player-spawn' | 'interactable';
+	category: 'object' | 'procedural' | 'vehicle' | 'energy' | 'bot' | 'player-spawn' | 'interactable';
 	index: number;
+	proceduralId?: string;
 	footprint: BlockFootprint;
 	faceNormal: { x: number; y: number; z: number };
 	label: string;
@@ -194,7 +222,14 @@ const DEFAULT_TOOL_SPECS: Record<BuilderToolKind, { sx: number; sy: number; sz: 
 	'player-spawn': { sx: 2.0, sy: 0.5, sz: 2.0, color: '#00f0ff' },
 	teleporter: { sx: 2.2, sy: 0.6, sz: 2.2, color: '#00f0ff' },
 	checkpoint: { sx: 4.0, sy: 3.4, sz: 1.0, color: '#ffe600' },
-	finish: { sx: 5.0, sy: 4.0, sz: 1.2, color: '#00ff9d' }
+	finish: { sx: 5.0, sy: 4.0, sz: 1.2, color: '#00ff9d' },
+	'gc-tree': { sx: 3.6, sy: 7.2, sz: 3.6, color: '#00f0ff' },
+	'firewall-bldg': { sx: 9.0, sy: 6.5, sz: 9.0, color: '#00d8ff' },
+	'data-bus': { sx: 2.6, sy: 0.24, sz: 16.0, color: '#00ff9d' },
+	'ping-beacon': { sx: 1.6, sy: 8.5, sz: 1.6, color: '#ffe600' },
+	'pcb-trace': { sx: 3.2, sy: 0.12, sz: 16.0, color: '#00f0ff' },
+	'null-unit': { sx: 2.0, sy: 2.2, sz: 2.0, color: '#b44cff' },
+	'cache-bench': { sx: 4.5, sy: 0.65, sz: 4.5, color: '#00ff9d' }
 };
 
 const TRAIL_POINTS = 18;
@@ -213,6 +248,10 @@ export class CustomMapWorld implements SceneRuntime {
 	private renderer: THREE.WebGLRenderer;
 	private controls: ControlsManager;
 	private mapRenderer = new ChunkedMapRenderer();
+	private chunkManager = new ProceduralChunkManager();
+	private ecosystemSystem: EcosystemPropSystem;
+	private weatherSystem: PacketWeatherSystem;
+	private daemonSystem: CyberDaemonSystem;
 	private vehicles: PulseCycleManager;
 	private trailSystem: NeonTrailSystem;
 	private purgeEngine: PurgeCollapseEngine;
@@ -263,6 +302,10 @@ export class CustomMapWorld implements SceneRuntime {
 
 	// Teleporter & Race Checkpoint state
 	private teleportCooldown = 0;
+	private teleporterRrState = new Map<string, number>();
+	private teleporterTagMode: 'auto' | 'manual' = 'auto';
+	private teleporterGroup = '1';
+	private teleporterSide: 'A' | 'B' = 'A';
 	private raceActive = false;
 	private raceElapsedSec = 0;
 	private passedCheckpoints = new Set<string>();
@@ -273,6 +316,11 @@ export class CustomMapWorld implements SceneRuntime {
 	private blockMoveAxis: 'x' | 'y' | 'z' = 'x';
 	private skyTouchMoved = 0;
 	private skyTouchStart = { x: 0, y: 0 };
+	private hoveredDaemonLabel: string | null = null;
+	private weatherHudLabel: string | null = null;
+	private weatherShielded = false;
+	private weatherManualActive = false;
+	private lastUserMoveVec = new THREE.Vector3(0, 1.75, 0);
 
 	// Builder State & Pro Settings
 	private buildMode: boolean;
@@ -297,6 +345,7 @@ export class CustomMapWorld implements SceneRuntime {
 	private botFaction: BotFaction = 'friendly';
 	private botKit: SkillKitId = 'disc';
 	private botImmortal = false;
+	private daemonClass: DaemonClass | 'none' = 'none';
 
 	// 3D Region Copy / Rotate / Stamp
 	private regionMode: RegionSelectMode = 'off';
@@ -503,6 +552,22 @@ export class CustomMapWorld implements SceneRuntime {
 					this.handlePrimaryBuildAction();
 					return;
 				}
+				if (this.buildMode) {
+					if (this.hoveredTarget?.category === 'interactable') {
+						const ia = this.map.interactables?.[this.hoveredTarget.index];
+						if (ia?.t === 'teleporter') {
+							this.cycleHoveredTeleporterTag();
+							return;
+						}
+					}
+					return;
+				}
+				const dPing = this.daemonSystem?.pingHovered();
+				if (dPing?.ok && dPing.message) {
+					soundEngine.playEnergyPickup();
+					appState.showToast(dPing.message, 3400);
+					return;
+				}
 				if (this.vehicles.isMounted()) {
 					this.toggleMountCycle();
 					return;
@@ -547,6 +612,10 @@ export class CustomMapWorld implements SceneRuntime {
 		this.trailSystem = new NeonTrailSystem(this.scene);
 		this.purgeEngine = new PurgeCollapseEngine(this.scene, this.map, this.rules, this.purgeSeed);
 		this.spawner = new DynamicSpawner(this.scene);
+		this.ecosystemSystem = new EcosystemPropSystem(this.scene);
+		this.weatherSystem = new PacketWeatherSystem(this.scene, true);
+		this.daemonSystem = new CyberDaemonSystem(this.scene);
+		this.scene.add(this.chunkManager.group);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 
 		// Hover Target Red Wireframe
@@ -720,6 +789,8 @@ export class CustomMapWorld implements SceneRuntime {
 		this.resizeObserver.observe(container);
 
 		commandBus.registerActiveScene(this);
+		appState.registerSceneRuleHandler((patch) => this.applyRules(patch));
+		this.controls.setInfiniteBounds(Boolean(this.map.infinite));
 		this.startLoop();
 		this.emitBuilderHud(true);
 		this.emitCombatHud(true);
@@ -799,6 +870,7 @@ export class CustomMapWorld implements SceneRuntime {
 		});
 		this.borderWallEdges = new THREE.LineSegments(borderEdges, borderMat);
 		this.borderWallEdges.position.set(cx, 1.6, cz);
+		this.borderWallEdges.visible = !this.map.infinite;
 		this.scene.add(this.borderWallEdges);
 
 		this.floorDisposables.push(floorGeo, floorMat, borderGeo, borderEdges, borderMat);
@@ -831,6 +903,23 @@ export class CustomMapWorld implements SceneRuntime {
 			excludeIndices: this.buildMode ? undefined : this.purgeEngine?.getDissolvedIndices(),
 			skipDynamicBehaviors: !this.buildMode
 		});
+		const infEnabled = Boolean(this.map.infinite);
+		this.controls.setInfiniteBounds(infEnabled);
+		if (this.borderWallEdges) this.borderWallEdges.visible = !infEnabled;
+		this.chunkManager.configure({
+			enabled: infEnabled,
+			seed: this.map.seed ?? 2027,
+			biome: this.map.biome ?? 'cyber-city',
+			removedIds: this.map.removedProceduralIds
+		});
+		if (infEnabled) {
+			const curP = this.getPlayerPosition();
+			this.chunkManager.updateCenter(curP.x, curP.z, true);
+		}
+		const combinedObjects = infEnabled
+			? [...this.map.objects, ...this.chunkManager.getLoadedObjects()]
+			: this.map.objects;
+		this.ecosystemSystem.syncObjects(combinedObjects);
 		this.clearGroups();
 
 		// Pick boxes for all structural objects
@@ -842,6 +931,24 @@ export class CustomMapWorld implements SceneRuntime {
 				{ x: o.x, y: o.y, z: o.z, sx: o.sx, sy: o.sy, sz: o.sz, ry: o.ry ?? 0 },
 				`${o.t.toUpperCase()} (${o.sx}×${o.sy}×${o.sz})`
 			);
+		}
+		if (infEnabled) {
+			const procObjs = this.chunkManager.getLoadedObjects();
+			for (let i = 0; i < procObjs.length; i++) {
+				const po = procObjs[i];
+				const m = new THREE.Mesh(this.pickBoxGeo, this.pickMat);
+				m.position.set(po.x, po.y + po.sy * 0.5, po.z);
+				m.scale.set(po.sx, po.sy, po.sz);
+				m.rotation.y = po.ry ?? 0;
+				m.userData = {
+					category: 'procedural',
+					index: i,
+					proceduralId: po.id,
+					footprint: { x: po.x, y: po.y, z: po.z, sx: po.sx, sy: po.sy, sz: po.sz, ry: po.ry ?? 0 },
+					label: `CHUNK ${po.t.toUpperCase()}`
+				};
+				this.pickGroup.add(m);
+			}
 		}
 
 		// Vehicles + pick boxes
@@ -892,19 +999,26 @@ export class CustomMapWorld implements SceneRuntime {
 			);
 		}
 
-		// AI Bots + Build-mode visual spawn pads & holograms
+		// AI Bots & Event-Driven Daemons + Build-mode visual spawn pads
 		this.botManager.clearBots();
+		this.daemonSystem.clearDaemons();
 		const bots = this.map.bots ?? [];
 		const padGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.14, 12);
 		const bodyHoloGeo = new THREE.CylinderGeometry(0.28, 0.34, 1.5, 6);
 		this.markerDisposables.push(padGeo, bodyHoloGeo);
+		let spawnedDaemonsCount = 0;
 		for (let i = 0; i < bots.length; i++) {
 			const b = bots[i];
 			const bx = b.x ?? 0;
 			const by = b.y ?? 0;
 			const bz = b.z ?? -8;
 			const col = b.color || FACTION_COLORS[b.faction ?? 'enemy'];
-			this.botManager.spawnBot(b);
+			if (b.daemonClass) {
+				this.daemonSystem.spawnDaemon(b.daemonClass, bx, by, bz);
+				spawnedDaemonsCount += 1;
+			} else {
+				this.botManager.spawnBot(b);
+			}
 
 			if (this.buildMode) {
 				const mat = new THREE.MeshBasicMaterial({ color: col, wireframe: true });
@@ -919,8 +1033,15 @@ export class CustomMapWorld implements SceneRuntime {
 				'bot',
 				i,
 				{ x: bx, y: by, z: bz, sx: 1.3, sy: 1.9, sz: 1.3 },
-				`BOT ${b.name || i + 1} [${(b.faction || 'enemy').toUpperCase()}]`
+				`${b.daemonClass ? `DAEMON ${b.daemonClass.toUpperCase()}` : `BOT ${b.name || i + 1} [${(b.faction || 'enemy').toUpperCase()}]`}`
 			);
+		}
+		if (!this.buildMode && spawnedDaemonsCount === 0 && (this.map.infinite || this.map.biome === 'cyber-city')) {
+			this.daemonSystem.spawnDaemon('crawler-guide', 4, 1.6, 4);
+			this.daemonSystem.spawnDaemon('garbage-collector', -6, 0, 2);
+			this.daemonSystem.spawnDaemon('firewall-guard', -9, 0, -6);
+			this.daemonSystem.spawnDaemon('data-runner', 8, 0, -4);
+			this.daemonSystem.spawnDaemon('cron-swarm', 0, 2.2, -8);
 		}
 
 		// Player Spawns (Build-mode cyan holo pads + facing arrow)
@@ -964,19 +1085,23 @@ export class CustomMapWorld implements SceneRuntime {
 		for (let i = 0; i < interactables.length; i++) {
 			const ia = interactables[i];
 			if (ia.t === 'teleporter') {
-				const mat = new THREE.MeshBasicMaterial({ color: ia.color || '#00f0ff' });
+				const tpColor = ia.color || '#00f0ff';
+				const mat = new THREE.MeshBasicMaterial({ color: tpColor });
 				const ring = new THREE.Mesh(tpRingGeo, mat);
 				ring.rotation.x = Math.PI / 2;
 				ring.position.set(ia.x, ia.y + 0.16, ia.z);
 				const halo = new THREE.Mesh(tpRingGeo, mat);
 				halo.position.set(ia.x, ia.y + 1.15, ia.z);
-				this.interactableVisualGroup.add(ring, halo);
+				const dispTag = getDisplayTeleporterTag(ia, interactables);
+				const sprite = this.createTagSprite(dispTag, tpColor);
+				sprite.position.set(ia.x, ia.y + 2.55, ia.z);
+				this.interactableVisualGroup.add(ring, halo, sprite);
 				this.markerDisposables.push(mat);
 				this.addPickBox(
 					'interactable',
 					i,
 					{ x: ia.x, y: ia.y, z: ia.z, sx: 2.0, sy: 2.0, sz: 2.0 },
-					`TELEPORTER ${ia.pairId || ''}`.trim()
+					`TELEPORTER ${dispTag} (${ia.pairId || '1A'})`
 				);
 			} else if (ia.t === 'checkpoint' || ia.t === 'finish') {
 				const col = ia.t === 'finish' ? '#00ff9d' : '#ffe600';
@@ -1001,17 +1126,70 @@ export class CustomMapWorld implements SceneRuntime {
 			}
 		}
 
+		// Build-mode directional curved arcs visualizing every Teleporter exit link
+		if (this.buildMode) {
+			const links = buildTeleporterLinks(interactables);
+			const tipGeo = new THREE.ConeGeometry(0.28, 0.72, 6);
+			this.markerDisposables.push(tipGeo);
+			for (let k = 0; k < links.length; k++) {
+				const lk = links[k];
+				const p0 = new THREE.Vector3(lk.from.x, lk.from.y + 1.5, lk.from.z);
+				const p2 = new THREE.Vector3(lk.to.x, lk.to.y + 1.5, lk.to.z);
+				const mid = p0.clone().add(p2).multiplyScalar(0.5);
+				mid.y += Math.min(10, Math.max(2.6, p0.distanceTo(p2) * 0.22));
+				const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+				const curveGeo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(18));
+				const curveMat = new THREE.LineBasicMaterial({ color: lk.color, transparent: true, opacity: 0.78 });
+				const arc = new THREE.Line(curveGeo, curveMat);
+				const tipMat = new THREE.MeshBasicMaterial({ color: lk.color });
+				const tip = new THREE.Mesh(tipGeo, tipMat);
+				const tipPos = curve.getPoint(0.86);
+				const tipTan = curve.getTangent(0.86).normalize();
+				tip.position.copy(tipPos);
+				tip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tipTan);
+				this.interactableVisualGroup.add(arc, tip);
+				this.markerDisposables.push(curveGeo, curveMat, tipMat);
+			}
+		}
+
 		this.syncObstacles();
+	}
+
+	private createTagSprite(text: string, colorHex: string): THREE.Sprite {
+		const canvas = document.createElement('canvas');
+		canvas.width = 192;
+		canvas.height = 64;
+		const ctx = canvas.getContext('2d');
+		if (ctx) {
+			ctx.fillStyle = 'rgba(2, 12, 24, 0.88)';
+			ctx.strokeStyle = colorHex;
+			ctx.lineWidth = 4;
+			ctx.fillRect(6, 6, 180, 52);
+			ctx.strokeRect(6, 6, 180, 52);
+			ctx.fillStyle = colorHex;
+			ctx.font = 'bold 28px monospace';
+			ctx.textAlign = 'center';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(text, 96, 33);
+		}
+		const tex = new THREE.CanvasTexture(canvas);
+		const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+		const sp = new THREE.Sprite(mat);
+		sp.scale.set(2.4, 0.8, 1);
+		this.markerDisposables.push(tex, mat);
+		return sp;
 	}
 
 	private syncObstacles() {
 		this.allObstacles = [
 			...this.mapRenderer.getAllObstacles(),
+			...this.chunkManager.getObstacles(),
 			...this.spawner.getBoxObstacles(),
 			...(this.buildMode || !this.purgeEngine ? [] : this.purgeEngine.getDynamicObstacles())
 		];
 		this.allArenaBoxes = [...this.mapRenderer.getAllArenaBoxes(), ...this.spawner.getArenaBoxes()];
-		this.controls.setObstacles(this.allObstacles, this.map.bounds.minZ + 0.5);
+		const minZBound = this.map.infinite ? -1000000 : this.map.bounds.minZ + 0.5;
+		this.controls.setObstacles(this.allObstacles, minZBound);
 	}
 
 	private updateGhostVisual() {
@@ -1101,6 +1279,7 @@ export class CustomMapWorld implements SceneRuntime {
 			const ud = validHit.object.userData as {
 				category: HoveredTarget['category'];
 				index: number;
+				proceduralId?: string;
 				footprint: BlockFootprint;
 				label: string;
 			};
@@ -1108,6 +1287,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.hoveredTarget = {
 				category: ud.category,
 				index: ud.index,
+				proceduralId: ud.proceduralId,
 				footprint: ud.footprint,
 				faceNormal: {
 					x: this._hitNormal.x,
@@ -1126,7 +1306,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.hoverWireMesh.rotation.y = ud.footprint.ry ?? 0;
 
 			// True 3D Face-Snap when placing onto an existing block & Layer Lock is off
-			if (ud.category === 'object' && !this.layerLockEnabled && this.regionMode === 'off' && !this.dragFillStart) {
+			if ((ud.category === 'object' || ud.category === 'procedural') && !this.layerLockEnabled && this.regionMode === 'off' && !this.dragFillStart) {
 				const size = this.toolSizes[this.currentTool];
 				const placed = computeFaceSnapPlacement(
 					ud.footprint,
@@ -1135,8 +1315,8 @@ export class CustomMapWorld implements SceneRuntime {
 					this.rotationDeg,
 					this.gridStep
 				);
-				const gx = THREE.MathUtils.clamp(placed.x, this.map.bounds.minX + 1, this.map.bounds.maxX - 1);
-				const gz = THREE.MathUtils.clamp(placed.z, this.map.bounds.minZ + 1, this.map.bounds.maxZ - 1);
+				const gx = this.map.infinite ? placed.x : THREE.MathUtils.clamp(placed.x, this.map.bounds.minX + 1, this.map.bounds.maxX - 1);
+				const gz = this.map.infinite ? placed.z : THREE.MathUtils.clamp(placed.z, this.map.bounds.minZ + 1, this.map.bounds.maxZ - 1);
 				this.ghostPos.set(gx, placed.y, gz);
 				this.updateGhostVisual();
 				this.updateRegionVisuals();
@@ -1155,16 +1335,10 @@ export class CustomMapWorld implements SceneRuntime {
 		if (this.raycaster.ray.intersectPlane(this.targetPlane, this.rayHit)) {
 			const d = this.rayHit.distanceTo(this.camera.position);
 			if (d <= (useCursorNdc ? 180 : 28)) {
-				const gx = THREE.MathUtils.clamp(
-					Math.round(this.rayHit.x / this.gridStep) * this.gridStep,
-					this.map.bounds.minX + 1,
-					this.map.bounds.maxX - 1
-				);
-				const gz = THREE.MathUtils.clamp(
-					Math.round(this.rayHit.z / this.gridStep) * this.gridStep,
-					this.map.bounds.minZ + 1,
-					this.map.bounds.maxZ - 1
-				);
+				const rx = Math.round(this.rayHit.x / this.gridStep) * this.gridStep;
+				const rz = Math.round(this.rayHit.z / this.gridStep) * this.gridStep;
+				const gx = this.map.infinite ? rx : THREE.MathUtils.clamp(rx, this.map.bounds.minX + 1, this.map.bounds.maxX - 1);
+				const gz = this.map.infinite ? rz : THREE.MathUtils.clamp(rz, this.map.bounds.minZ + 1, this.map.bounds.maxZ - 1);
 				this.ghostPos.set(gx, targetY, gz);
 				placedOnPlane = true;
 			}
@@ -1172,18 +1346,10 @@ export class CustomMapWorld implements SceneRuntime {
 
 		if (!placedOnPlane) {
 			const yaw = this.controls.getYaw();
-			const rawX = this.camera.position.x - Math.sin(yaw) * 6;
-			const rawZ = this.camera.position.z - Math.cos(yaw) * 6;
-			const gx = THREE.MathUtils.clamp(
-				Math.round(rawX / this.gridStep) * this.gridStep,
-				this.map.bounds.minX + 1,
-				this.map.bounds.maxX - 1
-			);
-			const gz = THREE.MathUtils.clamp(
-				Math.round(rawZ / this.gridStep) * this.gridStep,
-				this.map.bounds.minZ + 1,
-				this.map.bounds.maxZ - 1
-			);
+			const rawX = Math.round((this.camera.position.x - Math.sin(yaw) * 6) / this.gridStep) * this.gridStep;
+			const rawZ = Math.round((this.camera.position.z - Math.cos(yaw) * 6) / this.gridStep) * this.gridStep;
+			const gx = this.map.infinite ? rawX : THREE.MathUtils.clamp(rawX, this.map.bounds.minX + 1, this.map.bounds.maxX - 1);
+			const gz = this.map.infinite ? rawZ : THREE.MathUtils.clamp(rawZ, this.map.bounds.minZ + 1, this.map.bounds.maxZ - 1);
 			this.ghostPos.set(gx, targetY, gz);
 		}
 
@@ -1372,17 +1538,90 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitBuilderHud(true);
 	}
 
-	setBotConfig(patch: { faction?: BotFaction; kit?: SkillKitId; immortal?: boolean }) {
+	setBotConfig(patch: { faction?: BotFaction; kit?: SkillKitId; immortal?: boolean; daemonClass?: DaemonClass | 'none' }) {
 		if (patch.faction) this.botFaction = patch.faction;
 		if (patch.kit) this.botKit = patch.kit;
 		if (typeof patch.immortal === 'boolean') this.botImmortal = patch.immortal;
+		if (patch.daemonClass !== undefined) this.daemonClass = patch.daemonClass;
 		this.emitBuilderHud(true);
+	}
+
+	setTeleporterConfig(patch: { mode?: 'auto' | 'manual'; group?: string; side?: 'A' | 'B' }) {
+		if (patch.mode) this.teleporterTagMode = patch.mode;
+		if (patch.group !== undefined) {
+			this.teleporterGroup = patch.group.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8) || '1';
+		}
+		if (patch.side) this.teleporterSide = patch.side;
+		this.emitBuilderHud(true);
+	}
+
+	cycleHoveredTeleporterTag(): boolean {
+		if (!this.buildMode || !this.hoveredTarget || this.hoveredTarget.category !== 'interactable') return false;
+		const ia = this.map.interactables?.[this.hoveredTarget.index];
+		if (!ia || ia.t !== 'teleporter') return false;
+		this.pushUndoSnapshot();
+		const parsed = parseTeleporterTag(ia.pairId);
+		const num = Number(parsed.group);
+		if (parsed.side === 'A') {
+			ia.pairId = `${parsed.group}B`;
+		} else if (Number.isFinite(num)) {
+			ia.pairId = `${(num % 9) + 1}A`;
+		} else {
+			ia.pairId = `${parsed.group}A`;
+		}
+		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
+		soundEngine.playUiClick();
+		appState.showToast(`TELEPORTER → ${ia.pairId}`, 1800);
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	toggleInfiniteWorld(enabled?: boolean) {
+		this.pushUndoSnapshot();
+		this.map.infinite = enabled ?? !this.map.infinite;
+		if (this.map.infinite && !this.map.seed) this.map.seed = 2027;
+		if (this.map.infinite && !this.map.biome) this.map.biome = 'cyber-city';
+		this.rebuildFromSchema();
+		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
+		this.emitBuilderHud(true);
+	}
+
+	setWeather(mode: PacketWeatherState | 'auto'): string {
+		if (mode === 'auto') {
+			this.weatherSystem.setAutoCycle(true);
+			this.weatherManualActive = true;
+			return 'AUTO CYCLE';
+		}
+		this.weatherSystem.setWeather(mode, true);
+		this.weatherManualActive = mode !== 'clear';
+		this.emitBuilderHud(true);
+		this.emitCombatHud(true);
+		return mode.toUpperCase();
 	}
 
 	eyedropHovered(): boolean {
 		if (!this.buildMode || !this.hoveredTarget) return false;
-		if (this.hoveredTarget.category === 'object') {
-			const obj = this.map.objects[this.hoveredTarget.index];
+		if (this.hoveredTarget.category === 'interactable') {
+			const ia = this.map.interactables?.[this.hoveredTarget.index];
+			if (ia?.t === 'teleporter') {
+				this.currentTool = 'teleporter';
+				const parsed = parseTeleporterTag(ia.pairId);
+				this.teleporterTagMode = 'manual';
+				this.teleporterGroup = parsed.group;
+				this.teleporterSide = parsed.side ?? 'A';
+				if (ia.color) this.toolColors.teleporter = ia.color;
+				this.updateGhostVisual();
+				soundEngine.playUiClick();
+				this.emitBuilderHud(true);
+				return true;
+			}
+		}
+		if (this.hoveredTarget.category === 'object' || this.hoveredTarget.category === 'procedural') {
+			const obj =
+				this.hoveredTarget.category === 'object'
+					? this.map.objects[this.hoveredTarget.index]
+					: this.chunkManager.getLoadedObjects()[this.hoveredTarget.index];
 			if (!obj) return false;
 			this.currentTool = obj.t;
 			this.toolSizes[obj.t] = { sx: obj.sx, sy: obj.sy, sz: obj.sz };
@@ -1715,6 +1954,7 @@ export class CustomMapWorld implements SceneRuntime {
 				kit: this.botKit,
 				immortal: this.botImmortal,
 				autoTask: this.botFaction === 'companion' && this.botKit === 'hacker',
+				...(this.daemonClass !== 'none' ? { daemonClass: this.daemonClass } : {}),
 				x: gx,
 				y: gy,
 				z: gz
@@ -1732,8 +1972,11 @@ export class CustomMapWorld implements SceneRuntime {
 			if (!this.map.interactables) this.map.interactables = [];
 			if (this.map.interactables.length >= 64) return false;
 			if (!skipSnapshot) this.pushUndoSnapshot();
-			const existingTps = this.map.interactables.filter((x) => x.t === 'teleporter').length;
 			const existingCps = this.map.interactables.filter((x) => x.t === 'checkpoint').length;
+			const assignedTag =
+				this.teleporterTagMode === 'auto'
+					? getNextAutoTeleporterTag(this.map.interactables)
+					: `${this.teleporterGroup}${this.teleporterSide}`;
 			const item: MapInteractableDef = {
 				id: `${this.currentTool}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
 				t: this.currentTool,
@@ -1741,7 +1984,7 @@ export class CustomMapWorld implements SceneRuntime {
 				y: gy,
 				z: gz,
 				...(this.currentTool === 'teleporter'
-					? { pairId: `TP-${Math.floor(existingTps / 2) + 1}`, color }
+					? { pairId: assignedTag, color }
 					: {}),
 				...(this.currentTool === 'checkpoint' ? { order: existingCps + 1 } : {})
 			};
@@ -1785,8 +2028,15 @@ export class CustomMapWorld implements SceneRuntime {
 		if (this.hoveredTarget) {
 			const h = this.hoveredTarget;
 			this.pushUndoSnapshot();
-			if (h.category === 'object') this.map.objects.splice(h.index, 1);
-			else if (h.category === 'vehicle') this.map.vehicles?.splice(h.index, 1);
+			if (h.category === 'object') {
+				this.map.objects.splice(h.index, 1);
+			} else if (h.category === 'procedural' && h.proceduralId) {
+				if (!this.map.removedProceduralIds) this.map.removedProceduralIds = [];
+				if (!this.map.removedProceduralIds.includes(h.proceduralId)) {
+					this.map.removedProceduralIds.push(h.proceduralId);
+				}
+				this.chunkManager.removeProceduralObject(h.proceduralId);
+			} else if (h.category === 'vehicle') this.map.vehicles?.splice(h.index, 1);
 			else if (h.category === 'energy') this.map.energyNodes?.splice(h.index, 1);
 			else if (h.category === 'bot') this.map.bots?.splice(h.index, 1);
 			else if (h.category === 'player-spawn') this.map.playerSpawns?.splice(h.index, 1);
@@ -2436,8 +2686,8 @@ export class CustomMapWorld implements SceneRuntime {
 			const dy = Math.abs(py - 1.5 - ia.y);
 
 			if (ia.t === 'teleporter' && this.teleportCooldown <= 0 && distXZ < 1.5 && dy < 2.2) {
-				const samePair = interactables.filter((o, idx) => idx !== i && o.t === 'teleporter' && o.pairId === ia.pairId);
-				const dest = samePair[0] ?? interactables.find((o, idx) => idx !== i && o.t === 'teleporter');
+				const resolved = resolveTeleporterDestination(ia.id, interactables, this.teleporterRrState);
+				const dest = resolved.dest;
 				if (dest) {
 					this.teleportCooldown = 1.3;
 					const cycle = this.vehicles.getActiveCycle();
@@ -2447,6 +2697,7 @@ export class CustomMapWorld implements SceneRuntime {
 						this.controls.setPose(dest.x, dest.y + 1.75, dest.z, this.controls.getYaw(), this.controls.getPitch());
 					}
 					soundEngine.playEnergyPickup();
+					appState.showToast(`TELEPORT: ${resolved.fromLabel} → ${resolved.toLabel}`, 1800);
 					this.emitSparks(new THREE.Vector3(dest.x, dest.y + 1, dest.z), ia.color || '#00f0ff', 14);
 					break;
 				}
@@ -2603,6 +2854,7 @@ export class CustomMapWorld implements SceneRuntime {
 					if (!this.buildMode && this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 						const mountedEntity = this.vehicles.getActiveCycle();
 						const localId = networkManager.getLocalId();
+						this.controls.setExternalFloorY(0);
 						const preInter =
 							mountedEntity && mountedEntity.kind === 'cycle'
 								? this.trailSystem.evaluateActor({
@@ -2611,7 +2863,9 @@ export class CustomMapWorld implements SceneRuntime {
 										y: mountedEntity.pos.y,
 										z: mountedEntity.pos.z,
 										speed: Math.abs(mountedEntity.speed),
-										radius: 0.72
+										radius: 0.72,
+										dirX: -Math.sin(mountedEntity.yaw),
+										dirZ: -Math.cos(mountedEntity.yaw)
 									})
 								: { kind: 'none' as const };
 						const moveIn = this.controls.getMoveInput();
@@ -2636,7 +2890,8 @@ export class CustomMapWorld implements SceneRuntime {
 								minX: this.map.bounds.minX + 0.8,
 								maxX: this.map.bounds.maxX - 0.8,
 								minZ: this.map.bounds.minZ + 0.8,
-								maxZ: this.map.bounds.maxZ - 0.8
+								maxZ: this.map.bounds.maxZ - 0.8,
+								infinite: Boolean(this.map.infinite)
 							},
 							this.gravityMode,
 							{
@@ -2674,7 +2929,9 @@ export class CustomMapWorld implements SceneRuntime {
 									y: mountedEntity.pos.y,
 									z: mountedEntity.pos.z,
 									roll: stepRes.roll,
-									maxAge: this.rules.trailLifeSec
+									maxAge: this.rules.trailLifeSec,
+									yaw: mountedEntity.yaw,
+									rearOffset: 2.35
 								});
 								if (seg) {
 									networkManager.broadcastTrailSegment({ ...seg, scene: 'custom' });
@@ -2684,7 +2941,20 @@ export class CustomMapWorld implements SceneRuntime {
 							this.trailSystem.resetRiderAnchor(localId);
 						}
 					} else {
-						this.trailSystem.resetRiderAnchor(networkManager.getLocalId());
+						const localId = networkManager.getLocalId();
+						this.trailSystem.resetRiderAnchor(localId);
+						const footInter = !this.buildMode
+							? this.trailSystem.evaluateActor({
+									id: localId,
+									x: this.camera.position.x,
+									y: this.camera.position.y - 1.75,
+									z: this.camera.position.z,
+									speed: 0,
+									radius: 0.42,
+									isOnFoot: true
+								})
+							: ({ kind: 'none' } as const);
+						this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : 0);
 						this.controls.update(dt);
 					}
 					if (this.buildMode && !this.skyCamera && this.frameCounterMod2()) {
@@ -2694,6 +2964,63 @@ export class CustomMapWorld implements SceneRuntime {
 				this.trailSystem.update(dt);
 
 				const curPos = this.getPlayerPosition();
+
+				// Infinite chunk streaming + endless floor follower + Cyber-OS Ecosystem Props & Weather & Daemons
+				if (this.map.infinite) {
+					const chunkChanged = this.chunkManager.updateCenter(curPos.x, curPos.z);
+					if (chunkChanged) {
+						this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
+						this.syncObstacles();
+					}
+					if (this.floorMesh) {
+						this.floorMesh.position.set(Math.round(curPos.x / 32) * 32, 0, Math.round(curPos.z / 32) * 32);
+					}
+				}
+
+				const ecoRes = this.ecosystemSystem.update(dt, curPos);
+				const weatherEnabled =
+					!this.buildMode &&
+					(Boolean(this.map.infinite) || this.map.biome === 'cyber-city' || this.weatherManualActive);
+				const wRes = this.weatherSystem.update(dt, curPos, ecoRes.inFirewall, weatherEnabled);
+				this.weatherHudLabel = wRes.hudLabel;
+				this.weatherShielded = wRes.shielded;
+
+				if (!this.buildMode) {
+					if (ecoRes.nearGcTree) appState.addEnergy(dt * 8);
+					if (ecoRes.onCacheBench) appState.addEnergy(dt * 12);
+					if (ecoRes.onDataBus) appState.addEnergy(dt * 10);
+					if (wRes.energyDelta > 0) appState.addEnergy(wRes.energyDelta);
+					else if (wRes.energyDelta < 0) appState.consumeEnergy(-wRes.energyDelta);
+					if (wRes.hpDelta > 0) appState.heal(wRes.hpDelta);
+					const combinedSpeedMul = this.speedMul * (ecoRes.onDataBus ? 1.2 : 1.0) * wRes.speedMul;
+					this.controls.setMultipliers(combinedSpeedMul, this.jumpMul);
+				}
+
+				const userSpd =
+					Math.hypot(curPos.x - this.lastUserMoveVec.x, curPos.z - this.lastUserMoveVec.z) / Math.max(0.008, dt);
+				this.lastUserMoveVec.set(curPos.x, curPos.y, curPos.z);
+				const firstFirewall = this.map.objects.find((o) => o.t === 'firewall-bldg');
+				const daemonRes = this.daemonSystem.update(dt, this.camera, {
+					x: curPos.x,
+					y: curPos.y,
+					z: curPos.z,
+					yaw: curPos.yaw,
+					speed: userSpd,
+					ddosActive: wRes.state === 'ddos-storm',
+					shelterPos: firstFirewall ? { x: firstFirewall.x, z: firstFirewall.z } : null,
+					bounds: this.map.infinite ? null : this.map.bounds
+				});
+				this.hoveredDaemonLabel = daemonRes.hoveredLabel;
+
+				// Dino-Run volcanic sky mood + subtle camera shake
+				const dinoMood = !this.buildMode && this.rules.purge && this.rules.purgeVariant === 'dino-run';
+				if (this.scene.background instanceof THREE.Color) {
+					this.scene.background.setHex(dinoMood ? 0x1a040a : 0x010409);
+				}
+				if (this.scene.fog instanceof THREE.FogExp2) {
+					this.scene.fog.color.setHex(dinoMood ? 0x26060d : 0x010409);
+				}
+
 				if (!this.buildMode) {
 					const purgeRes = this.purgeEngine.update(
 						dt,
@@ -2706,6 +3033,10 @@ export class CustomMapWorld implements SceneRuntime {
 						},
 						false
 					);
+					if (purgeRes.cameraShake > 0.02) {
+						this.camera.position.x += Math.sin(performance.now() * 0.06) * purgeRes.cameraShake * 0.14;
+						this.camera.position.y += Math.cos(performance.now() * 0.08) * purgeRes.cameraShake * 0.1;
+					}
 					if (purgeRes.newlyDissolved.length > 0) {
 						this.mapRenderer.build(this.map, {
 							excludeIndices: this.purgeEngine.getDissolvedIndices(),
@@ -3045,7 +3376,14 @@ export class CustomMapWorld implements SceneRuntime {
 			allowGuestBuild: this.allowGuestBuild,
 			gliding: this.controls.isGliding(),
 			blockBehavior: this.blockBehavior,
-			blockMoveAxis: this.blockMoveAxis
+			blockMoveAxis: this.blockMoveAxis,
+			teleporterTagMode: this.teleporterTagMode,
+			teleporterGroup: this.teleporterGroup,
+			teleporterSide: this.teleporterSide,
+			nextAutoTeleporterTag: getNextAutoTeleporterTag(this.map.interactables ?? []),
+			infiniteWorld: Boolean(this.map.infinite),
+			weatherState: this.weatherSystem.getWeather(),
+			daemonClass: this.daemonClass
 		});
 	}
 
@@ -3053,6 +3391,7 @@ export class CustomMapWorld implements SceneRuntime {
 		const now = performance.now();
 		if (!force && now - this.lastCombatHudAt < 90) return;
 		this.lastCombatHudAt = now;
+		const pPos = this.getPlayerPosition();
 		appState.updateCombatHud({
 			sceneId: this.sceneId,
 			combatActive: this.rules.combat && !this.buildMode,
@@ -3066,7 +3405,13 @@ export class CustomMapWorld implements SceneRuntime {
 			lastKiller: this.lastKiller,
 			ruleTags: getRuleTags(this.rules),
 			botCount: this.botManager.listBots().length,
-			purgeHud: !this.buildMode && this.rules.purge ? this.purgeEngine.getHudState(true) : undefined
+			purgeHud: !this.buildMode && this.rules.purge ? this.purgeEngine.getHudState(true, pPos.z) : undefined,
+			trailsActive: this.rules.trails && !this.buildMode,
+			trailLifeSec: this.rules.trailLifeSec,
+			trailRemainingSec: this.rules.trails && !this.buildMode ? this.trailSystem.getLatestRemainingSec() : null,
+			hoveredDaemonLabel: !this.buildMode ? this.hoveredDaemonLabel : null,
+			weatherLabel: !this.buildMode ? this.weatherHudLabel : null,
+			weatherShielded: this.weatherShielded
 		});
 	}
 
@@ -3269,6 +3614,7 @@ export class CustomMapWorld implements SceneRuntime {
 
 	dispose() {
 		commandBus.unregisterActiveScene(this.sceneId);
+		appState.registerSceneRuleHandler(null);
 		appState.resetCombatHud();
 		appState.mountedVehicle = 'none';
 		appState.gliding = false;
@@ -3284,6 +3630,10 @@ export class CustomMapWorld implements SceneRuntime {
 		this.unsubClash();
 		this.trailSystem.dispose();
 		this.purgeEngine.dispose();
+		this.chunkManager.dispose();
+		this.ecosystemSystem.dispose();
+		this.weatherSystem.dispose();
+		this.daemonSystem.dispose();
 		this.container.removeEventListener('mousedown', this.onMouseDown);
 		this.container.removeEventListener('mousemove', this.onMouseMove);
 		this.container.removeEventListener('wheel', this.onWheel);

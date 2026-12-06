@@ -226,8 +226,11 @@ export function parseRuleValue(
 	}
 
 	if (key === 'purgeVariant') {
+		if (lowVal === 'dino' || lowVal === 'dino-run') {
+			return { ok: true, key, value: 'dino-run' };
+		}
 		if (lowVal !== 'glitch' && lowVal !== 'escape') {
-			return { ok: false, error: `Rule 'purgeVariant' expects glitch | escape` };
+			return { ok: false, error: `Rule 'purgeVariant' expects glitch | escape | dino-run` };
 		}
 		return { ok: true, key, value: lowVal };
 	}
@@ -292,7 +295,7 @@ export function getRuleTags(rules: WorldRuleConfig): string[] {
 	if (rules.trails) tags.push(rules.trailLifeSec === 0 ? 'TRAILS ∞' : 'TRAILS');
 	if (rules.purge) {
 		tags.push('PURGE');
-		tags.push(rules.purgeVariant === 'escape' ? 'ESCAPE' : 'GLITCH');
+		tags.push(rules.purgeVariant === 'dino-run' ? 'DINO-RUN' : rules.purgeVariant === 'escape' ? 'ESCAPE' : 'GLITCH');
 		if (rules.purgeEndless) tags.push('ENDLESS');
 		if (rules.purgeHardcore) tags.push('HARDCORE');
 	}

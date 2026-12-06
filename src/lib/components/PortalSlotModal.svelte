@@ -27,6 +27,12 @@
 	let uploadTargetSlot = $state<number>(0);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let slotPlayMode = $state<Record<number, WorldPresetId>>({});
+	let slotTrailLife = $state<Record<number, number>>({});
+
+	function getTrailLife(idx: number, map: WorldMapSchema): number {
+		if (slotTrailLife[idx] !== undefined) return slotTrailLife[idx];
+		return map.rules?.trailLifeSec ?? 8;
+	}
 
 	const PLAY_PRESETS: Array<{ id: WorldPresetId; label: string }> = [
 		{ id: 'sandbox', label: 'SANDBOX' },
@@ -67,9 +73,10 @@
 		const map = slots[idx];
 		if (!map) return;
 		const rulePreset = getPlayPreset(idx, map);
+		const trailLifeSec = rulePreset === 'moto' || map.rules?.trails ? getTrailLife(idx, map) : undefined;
 		soundEngine.playUiClick();
 		appState.portalModalOpen = false;
-		appState.openCustomMap(map, { slotIndex: idx, builder: false, rulePreset, isHost: true });
+		appState.openCustomMap(map, { slotIndex: idx, builder: false, rulePreset, trailLifeSec, isHost: true });
 	}
 
 	function editSlot(idx: number) {
@@ -226,6 +233,24 @@
 										</button>
 									{/each}
 								</div>
+								{#if selectedPreset === 'moto' || slotMap.rules?.trails}
+									{@const tLife = getTrailLife(idx, slotMap)}
+									<div class="slot-mode-bar" role="group" aria-label={t('builder.trailLife', appState.lang)}>
+										{#each [8, 15, 0] as sec}
+											<button
+												type="button"
+												class="mode-chip"
+												class:active={tLife === sec}
+												onclick={() => {
+													soundEngine.playUiClick();
+													slotTrailLife = { ...slotTrailLife, [idx]: sec };
+												}}
+											>
+												{sec === 0 ? '∞' : `${sec}s`}
+											</button>
+										{/each}
+									</div>
+								{/if}
 								<button type="button" class="act-btn play" onclick={() => playSlot(idx)}>
 									<Play size={13} />
 									<span>{t('portals.play', appState.lang)}</span>
@@ -274,6 +299,14 @@
 								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-run')}>
 									<Sparkles size={13} />
 									<span>{t('portals.tplPurgeRun', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-dino')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplPurgeDino', appState.lang)}</span>
+								</button>
+								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'cyber-city')}>
+									<Sparkles size={13} />
+									<span>{t('portals.tplCyberCity', appState.lang)}</span>
 								</button>
 							{/if}
 						</div>

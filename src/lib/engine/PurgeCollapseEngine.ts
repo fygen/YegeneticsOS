@@ -24,6 +24,13 @@ interface SectorVisualEntry {
 	mat: THREE.LineBasicMaterial;
 }
 
+interface MeteorVisualEntry {
+	meteorMesh: THREE.Mesh;
+	meteorMat: THREE.MeshBasicMaterial;
+	ringMesh: THREE.Mesh;
+	ringMat: THREE.MeshBasicMaterial;
+}
+
 /**
  * 3D visual & collision host for Neon Purge:
  * Renders dynamic blocks (`crumble`/`moving`/`falling`), software-glitch wireframes,
@@ -39,6 +46,16 @@ export class PurgeCollapseEngine {
 	private dynMeshes = new Map<string, DynMeshEntry>();
 	private glitchMeshes = new Map<number, THREE.LineSegments>();
 	private sectorMeshes = new Map<string, SectorVisualEntry>();
+	private meteorMeshes = new Map<string, MeteorVisualEntry>();
+	private chaseWall: THREE.Group;
+	private chaseWallMat = new THREE.MeshBasicMaterial({
+		color: '#ff2400',
+		transparent: true,
+		opacity: 0.42,
+		side: THREE.DoubleSide
+	});
+	private chaseWallWireMat = new THREE.LineBasicMaterial({ color: '#ffaa00' });
+	private meteorGeo = new THREE.OctahedronGeometry(0.95, 0);
 	private ringMesh: THREE.Mesh | null = null;
 	private ringMat = new THREE.MeshBasicMaterial({
 		color: '#ff2255',
@@ -79,6 +96,18 @@ export class PurgeCollapseEngine {
 		this.ringMesh = new THREE.Mesh(ringGeo, this.ringMat);
 		this.ringMesh.visible = false;
 		this.group.add(this.ringMesh);
+
+		// Dino-Run horizontal advancing pyroclastic doom wall
+		this.chaseWall = new THREE.Group();
+		const wallGeo = new THREE.PlaneGeometry(140, 48, 8, 4);
+		const wallMesh = new THREE.Mesh(wallGeo, this.chaseWallMat);
+		wallMesh.position.set(0, 22, 0);
+		const wallEdgeGeo = new THREE.EdgesGeometry(wallGeo);
+		const wallWire = new THREE.LineSegments(wallEdgeGeo, this.chaseWallWireMat);
+		wallWire.position.copy(wallMesh.position);
+		this.chaseWall.add(wallMesh, wallWire);
+		this.chaseWall.visible = false;
+		this.group.add(this.chaseWall);
 
 		this.rebuildDynamicMeshes();
 	}
@@ -128,6 +157,12 @@ export class PurgeCollapseEngine {
 			s.mat.dispose();
 		}
 		this.sectorMeshes.clear();
+		for (const m of this.meteorMeshes.values()) {
+			this.group.remove(m.meteorMesh, m.ringMesh);
+			m.meteorMat.dispose();
+			m.ringMat.dispose();
+		}
+		this.meteorMeshes.clear();
 	}
 
 	private rebuildDynamicMeshes(): void {
@@ -180,10 +215,12 @@ export class PurgeCollapseEngine {
 		waveAdvanced: boolean;
 		riderCarry: { dx: number; dy: number; dz: number };
 		hitDynamicJumpPad: boolean;
+		cameraShake: number;
 	} {
 		this.clockSec += dt;
 		if (buildMode) {
 			this.voidPlane.visible = false;
+			this.chaseWall.visible = false;
 			if (this.ringMesh) this.ringMesh.visible = false;
 			for (const e of this.dynMeshes.values()) {
 				e.mesh.visible = false;
@@ -192,13 +229,18 @@ export class PurgeCollapseEngine {
 			}
 			for (const m of this.glitchMeshes.values()) m.visible = false;
 			for (const s of this.sectorMeshes.values()) s.mesh.visible = false;
+			for (const mt of this.meteorMeshes.values()) {
+				mt.meteorMesh.visible = false;
+				mt.ringMesh.visible = false;
+			}
 			return {
 				newlyDissolved: [],
 				crushed: false,
 				inVoidHazard: false,
 				waveAdvanced: false,
 				riderCarry: { dx: 0, dy: 0, dz: 0 },
-				hitDynamicJumpPad: false
+				hitDynamicJumpPad: false,
+				cameraShake: 0
 			};
 		}
 
@@ -333,13 +375,67 @@ export class PurgeCollapseEngine {
 			this.voidPlane.position.set(cx, hud.voidY, cz);
 		}
 
+		// Horizontal Pyroclastic Doom Wall & Data Meteors (Dino-Run variant)
+		const isDino = this.rules.purge && hud.variant === 'dino-run';
+		this.chaseWall.visible = isDino;
+		if (isDino) {
+			this.chaseWall.position.set(actor.x, 0, this.sim.getChaseZ());
+			this.chaseWallMat.opacity = 0.36 + 0.14 * Math.sin(this.clockSec * 9);
+		}
+
+		const meteors = this.sim.getMeteors();
+		const activeMetIds = new Set(meteors.map((m) => m.id));
+		for (const [mid, mv] of this.meteorMeshes.entries()) {
+			if (!activeMetIds.has(mid)) {
+				this.group.remove(mv.meteorMesh, mv.ringMesh);
+				mv.meteorMat.dispose();
+				mv.ringMat.dispose();
+				this.meteorMeshes.delete(mid);
+			}
+		}
+		for (let i = 0; i < meteors.length; i++) {
+			const mt = meteors[i];
+			let mv = this.meteorMeshes.get(mt.id);
+			if (!mv) {
+				const meteorMat = new THREE.MeshBasicMaterial({ color: '#ff5500' });
+				const meteorMesh = new THREE.Mesh(this.meteorGeo, meteorMat);
+				const ringMat = new THREE.MeshBasicMaterial({
+					color: '#ff2200',
+					transparent: true,
+					opacity: 0.78,
+					side: THREE.DoubleSide
+				});
+				const ringMesh = new THREE.Mesh(this.warnRingGeo, ringMat);
+				ringMesh.rotation.x = -Math.PI / 2;
+				this.group.add(meteorMesh, ringMesh);
+				mv = { meteorMesh, meteorMat, ringMesh, ringMat };
+				this.meteorMeshes.set(mt.id, mv);
+			}
+			mv.ringMesh.visible = isDino;
+			mv.ringMesh.position.set(mt.targetX, mt.targetY + 0.08, mt.targetZ);
+			if (!mt.impacted) {
+				const ringScale = mt.radius * (0.55 + 0.35 * Math.sin(this.clockSec * 14));
+				mv.ringMesh.scale.set(ringScale, ringScale, 1);
+				mv.meteorMesh.visible = isDino && mt.warnTimer <= 0.1;
+				mv.meteorMesh.position.set(mt.x, mt.y, mt.z);
+				mv.meteorMesh.rotation.x += dt * 7;
+				mv.meteorMesh.rotation.y += dt * 5;
+			} else {
+				const shock = 1 + mt.impactAge * 3.5;
+				mv.ringMesh.scale.set(mt.radius * shock, mt.radius * shock, 1);
+				mv.ringMat.opacity = Math.max(0, 0.78 * (1 - mt.impactAge / 0.75));
+				mv.meteorMesh.visible = false;
+			}
+		}
+
 		return {
 			newlyDissolved: res.newlyDissolved,
 			crushed: res.crushed,
 			inVoidHazard: res.inVoidHazard,
 			waveAdvanced: res.waveAdvanced,
 			riderCarry: res.riderCarry,
-			hitDynamicJumpPad: res.hitDynamicJumpPad
+			hitDynamicJumpPad: res.hitDynamicJumpPad,
+			cameraShake: this.sim.getCameraShake()
 		};
 	}
 
@@ -351,8 +447,8 @@ export class PurgeCollapseEngine {
 		return this.sim.getDissolvedIndices();
 	}
 
-	getHudState(active: boolean): PurgeHudState {
-		return this.sim.getHudState(active);
+	getHudState(active: boolean, actorZ = 0): PurgeHudState {
+		return this.sim.getHudState(active, actorZ);
 	}
 
 	dispose(): void {
@@ -361,10 +457,18 @@ export class PurgeCollapseEngine {
 		this.unitEdgesGeo.dispose();
 		this.warnRingGeo.dispose();
 		this.sectorEdgesGeo.dispose();
+		this.meteorGeo.dispose();
 		this.ringMat.dispose();
 		this.voidMat.dispose();
+		this.chaseWallMat.dispose();
+		this.chaseWallWireMat.dispose();
 		this.ringMesh?.geometry.dispose();
 		this.voidPlane.geometry.dispose();
+		for (const ch of this.chaseWall.children) {
+			if (ch instanceof THREE.Mesh || ch instanceof THREE.LineSegments) {
+				ch.geometry.dispose();
+			}
+		}
 		this.scene.remove(this.group);
 	}
 }
