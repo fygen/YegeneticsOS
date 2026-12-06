@@ -30,8 +30,17 @@ export class ProceduralChunkManager {
 	private biome: EcosystemBiome = 'cyber-city';
 	private enabled = false;
 	private removedIds = new Set<string>();
+	private radius = PROCEDURAL_CHUNK_RADIUS;
 	private cachedObstacles: BoxObstacle[] = [];
 	private cachedObjects: MapObjectDef[] = [];
+
+	setRadius(r: number): void {
+		const clamped = Math.max(1, Math.min(4, Math.floor(r)));
+		if (clamped !== this.radius) {
+			this.radius = clamped;
+			this.lastCenterKey = '';
+		}
+	}
 
 	configure(opts: {
 		enabled: boolean;
@@ -83,8 +92,8 @@ export class ProceduralChunkManager {
 		const keep = new Set<string>();
 		let changed = false;
 
-		for (let dx = -PROCEDURAL_CHUNK_RADIUS; dx <= PROCEDURAL_CHUNK_RADIUS; dx++) {
-			for (let dz = -PROCEDURAL_CHUNK_RADIUS; dz <= PROCEDURAL_CHUNK_RADIUS; dz++) {
+		for (let dx = -this.radius; dx <= this.radius; dx++) {
+			for (let dz = -this.radius; dz <= this.radius; dz++) {
 				const tx = cx + dx;
 				const tz = cz + dz;
 				const k = chunkKey(tx, tz);

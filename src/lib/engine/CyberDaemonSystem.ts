@@ -16,6 +16,10 @@ interface DaemonVisualEntry {
 	rings: THREE.Mesh[];
 	scanBeam?: THREE.Mesh;
 	swarmMembers?: THREE.Mesh[];
+	floorHalo?: THREE.Mesh;
+	badgeSprite?: THREE.Sprite;
+	badgeTex?: THREE.Texture;
+	badgeMat?: THREE.SpriteMaterial;
 }
 
 interface FootprintVisual {
@@ -61,10 +65,11 @@ export class CyberDaemonSystem {
 		this.scene.add(this.group);
 	}
 
-	spawnDaemon(daemonClass: DaemonClass, x: number, y: number, z: number): DaemonAgentState {
+	spawnDaemon(daemonClass: DaemonClass, x: number, y: number, z: number, sectorKey?: string): DaemonAgentState {
 		this.pidSeq += 3;
 		const id = `dmn-${daemonClass}-${this.pidSeq}`;
 		const agent = createDaemonAgent(id, this.pidSeq, daemonClass, x, y, z);
+		if (sectorKey) agent.sectorKey = sectorKey;
 
 		const group = new THREE.Group();
 		group.position.set(x, y, z);
@@ -131,17 +136,79 @@ export class CyberDaemonSystem {
 			}
 		}
 
+		// Subtle pulsing floor beacon halo + crisp 3D overhead nameplate
+		const floorHalo = new THREE.Mesh(this.fpGeo, accentMat);
+		floorHalo.rotation.x = -Math.PI / 2;
+		floorHalo.scale.setScalar(2.1);
+		floorHalo.position.y = 0.08;
+		group.add(floorHalo);
+
+		let badgeSprite: THREE.Sprite | undefined;
+		let badgeTex: THREE.Texture | undefined;
+		let badgeMat: THREE.SpriteMaterial | undefined;
+		if (typeof document !== 'undefined') {
+			const canvas = document.createElement('canvas');
+			canvas.width = 256;
+			canvas.height = 64;
+			const ctx = canvas.getContext('2d');
+			if (ctx) {
+				const roleShort =
+					daemonClass === 'crawler-guide'
+						? 'REHBER · GUIDE'
+						: daemonClass === 'garbage-collector'
+							? 'GC-BOT · CLEANER'
+							: daemonClass === 'firewall-guard'
+								? 'MUHAFIZ · SHIELD'
+								: daemonClass === 'data-runner'
+									? 'KURYE · RUNNER'
+									: 'CRON · SWARM';
+				ctx.fillStyle = 'rgba(2, 12, 24, 0.82)';
+				ctx.strokeStyle = '#00f0ff';
+				ctx.lineWidth = 3;
+				ctx.fillRect(6, 6, 244, 52);
+				ctx.strokeRect(6, 6, 244, 52);
+				ctx.fillStyle = '#9ff7ff';
+				ctx.font = 'bold 21px monospace';
+				ctx.textAlign = 'center';
+				ctx.textBaseline = 'middle';
+				ctx.fillText(roleShort, 128, 33);
+				badgeTex = new THREE.CanvasTexture(canvas);
+				badgeMat = new THREE.SpriteMaterial({ map: badgeTex, transparent: true, depthWrite: false });
+				badgeSprite = new THREE.Sprite(badgeMat);
+				badgeSprite.position.set(0, 2.95, 0);
+				badgeSprite.scale.set(3.2, 0.8, 1);
+				group.add(badgeSprite);
+			}
+		}
+
 		this.group.add(group);
-		this.entries.push({ agent, group, coreMat, accentMat, rings, scanBeam, swarmMembers });
+		this.entries.push({
+			agent,
+			group,
+			coreMat,
+			accentMat,
+			rings,
+			scanBeam,
+			swarmMembers,
+			floorHalo,
+			badgeSprite,
+			badgeTex,
+			badgeMat
+		});
 		return agent;
+	}
+
+	private disposeEntry(e: DaemonVisualEntry): void {
+		this.group.remove(e.group);
+		e.coreMat.dispose();
+		e.accentMat.dispose();
+		e.badgeMat?.dispose();
+		e.badgeTex?.dispose();
 	}
 
 	clearDaemons(): void {
 		for (let i = 0; i < this.entries.length; i++) {
-			const e = this.entries[i];
-			this.group.remove(e.group);
-			e.coreMat.dispose();
-			e.accentMat.dispose();
+			this.disposeEntry(this.entries[i]);
 		}
 		this.entries = [];
 		for (let i = 0; i < this.footprints.length; i++) {
@@ -196,6 +263,7 @@ export class CyberDaemonSystem {
 			ddosActive: boolean;
 			shelterPos?: { x: number; z: number } | null;
 			bounds?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
+			sampleGroundY?: (x: number, z: number) => number;
 		}
 	): { hoveredLabel: string | null } {
 		const clampedDt = Math.min(dt, 0.05);
@@ -225,7 +293,8 @@ export class CyberDaemonSystem {
 		const camPos = camera.position;
 		const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
 		let bestHover: DaemonAgentState | null = null;
-		let bestHoverScore = 0.94; // cos threshold (~20 deg cone)
+		let bestHoverScore = 0.84; // generous cone (~33 deg) + close proximity override
+		let nearestCloseDist = 6.2;
 
 		for (let i = 0; i < this.entries.length; i++) {
 			const e = this.entries[i];
@@ -238,7 +307,8 @@ export class CyberDaemonSystem {
 				ddosActive: user.ddosActive,
 				footprints: fpNodes,
 				shelterPos: user.shelterPos,
-				bounds: user.bounds
+				bounds: user.bounds,
+				sampleGroundY: user.sampleGroundY
 			});
 
 			if (step.clearedFootprintId) {
@@ -274,19 +344,27 @@ export class CyberDaemonSystem {
 				}
 			}
 
-			// Gaze / Hover ray alignment test
+			// Gaze / Hover ray + generous proximity alignment test for effortless PC & touch interaction
 			const toBot = new THREE.Vector3(
 				e.agent.x - camPos.x,
-				e.agent.y + 1.0 - camPos.y,
+				e.agent.y + 1.15 - camPos.y,
 				e.agent.z - camPos.z
 			);
 			const dCam = toBot.length();
-			if (dCam > 1 && dCam < 28) {
+			const userDist = Math.hypot(e.agent.x - user.x, e.agent.z - user.z);
+			if (e.floorHalo) {
+				const nearScale = userDist < 8.5 ? 2.4 + Math.sin(e.agent.phase * 5) * 0.25 : 1.75;
+				e.floorHalo.scale.setScalar(nearScale);
+			}
+			if (dCam > 0.6 && dCam < 26) {
 				toBot.multiplyScalar(1 / dCam);
 				const dot = camDir.dot(toBot);
 				if (dot > bestHoverScore) {
 					bestHoverScore = dot;
 					bestHover = e.agent;
+				} else if (userDist < nearestCloseDist && dot > 0.2) {
+					nearestCloseDist = userDist;
+					if (!bestHover) bestHover = e.agent;
 				}
 			}
 		}
@@ -296,6 +374,81 @@ export class CyberDaemonSystem {
 			? `PID:${bestHover.pid} | ${bestHover.daemonClass.toUpperCase()} | ${bestHover.statusLabel}`
 			: null;
 		return { hoveredLabel };
+	}
+
+	/**
+	 * Dynamically keeps surrounding 32x32m infinite sectors populated with living Daemons
+	 * and cleans up distant despawned sector agents (>95m unless following User).
+	 */
+	syncSectorPopulation(
+		userX: number,
+		userZ: number,
+		seed: number,
+		sampleGroundY: (x: number, z: number) => number,
+		sampleBiome: (x: number, z: number) => string
+	): void {
+		const sectorSize = 32;
+		const ucx = Math.floor((userX + 16) / sectorSize);
+		const ucz = Math.floor((userZ + 16) / sectorSize);
+
+		// Cull distant dynamic sector bots (> 95m)
+		for (let i = this.entries.length - 1; i >= 0; i--) {
+			const e = this.entries[i];
+			if (!e.agent.sectorKey || e.agent.followUser) continue;
+			if (Math.hypot(e.agent.x - userX, e.agent.z - userZ) > 95) {
+				this.disposeEntry(e);
+				this.entries.splice(i, 1);
+			}
+		}
+
+		const activeSectorKeys = new Set<string>();
+		for (let i = 0; i < this.entries.length; i++) {
+			const sk = this.entries[i].agent.sectorKey;
+			if (sk) activeSectorKeys.add(sk);
+		}
+
+		for (let dz = -1; dz <= 1; dz++) {
+			for (let dx = -1; dx <= 1; dx++) {
+				const cx = ucx + dx;
+				const cz = ucz + dz;
+				if (cx === 0 && cz === 0) continue; // plaza already holds curated 5 bots
+				const key = `${cx},${cz}`;
+				if (activeSectorKeys.has(key)) continue;
+
+				const sx = cx * sectorSize + (((seed + cx * 37 + cz * 91) & 7) - 3.5) * 1.5;
+				const sz = cz * sectorSize + (((seed + cx * 53 + cz * 17) & 7) - 3.5) * 1.5;
+				const biome = sampleBiome(sx, sz);
+				const gy = sampleGroundY(sx, sz);
+				const cls: DaemonClass =
+					biome === 'quarantine'
+						? 'firewall-guard'
+						: biome === 'core-monoliths'
+							? 'data-runner'
+							: biome === 'heap-waste'
+								? 'garbage-collector'
+								: Math.abs(cx + cz) % 2 === 0
+									? 'crawler-guide'
+									: 'cron-swarm';
+				this.spawnDaemon(cls, sx, gy, sz, key);
+				activeSectorKeys.add(key);
+			}
+		}
+	}
+
+	getHoveredAgent(): DaemonAgentState | null {
+		return this.hoveredAgent;
+	}
+
+	getAgentById(id: string): DaemonAgentState | null {
+		const found = this.entries.find((e) => e.agent.id === id);
+		return found ? found.agent : null;
+	}
+
+	toggleFollow(id: string): boolean {
+		const found = this.entries.find((e) => e.agent.id === id);
+		if (!found) return false;
+		found.agent.followUser = !found.agent.followUser;
+		return Boolean(found.agent.followUser);
 	}
 
 	pingHovered(): { ok: boolean; agent?: DaemonAgentState; message?: string } {

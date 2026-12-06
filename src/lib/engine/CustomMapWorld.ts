@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import {
 	computeLaunchVectors,
@@ -21,12 +25,22 @@ import {
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { CyberDaemonSystem } from '$lib/engine/CyberDaemonSystem';
+import {
+	ArchSectorManager
+} from '$lib/engine/arch/ArchSectorManager';
+import { ArchAtmosphere } from '$lib/engine/arch/ArchAtmosphere';
+import { PLAYABLE_ARCH_MODULES } from '$lib/engine/arch/ArchModuleCatalog';
+import { createModuleHologramGhost } from '$lib/engine/arch/ArchModuleRenderer';
+import type { ArchBiomeId, ArchModuleDef, ArchModuleKind } from '$lib/engine/arch/ArchTerrainMath';
+import { BotQuestManager, type BotQuestKind } from '$lib/engine/BotQuestSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
 import { ProceduralChunkManager } from '$lib/engine/ProceduralChunkManager';
+import { getCyberCityDistrict, worldToChunkCoords } from '$lib/engine/ProceduralChunkMath';
+import { createStarterMap } from '$lib/engine/MapSlotStore';
 import { PurgeCollapseEngine } from '$lib/engine/PurgeCollapseEngine';
 import {
 	buildTeleporterLinks,
@@ -35,6 +49,15 @@ import {
 	parseTeleporterTag,
 	resolveTeleporterDestination
 } from '$lib/engine/TeleporterGraph';
+import { VoxelSectorManager, type VoxelRaycastHit } from '$lib/engine/voxel/VoxelSectorManager';
+import {
+	packVoxel,
+	SECTOR_MIN_Y,
+	unpackFlags,
+	VOXEL_FLAG_UNBREAKABLE,
+	VOXEL_PALETTE_BLOCKS,
+	VoxelBlockId
+} from '$lib/engine/voxel/VoxelTypes';
 import type { CommandDefinition } from '$lib/engine/CommandBus';
 import { commandBus } from '$lib/engine/commandRegistry';
 import type { SceneRuntime, SpawnEntityOptions, SpawnEntityResult } from '$lib/engine/SceneRuntime';
@@ -175,6 +198,31 @@ export interface BuilderHudState {
 	infiniteWorld: boolean;
 	weatherState: PacketWeatherState;
 	daemonClass: DaemonClass | 'none';
+	voxelWorld: boolean;
+	selectedVoxelBlock: number;
+	voxelBufferCount: number;
+	voxelBiomeLabel: string;
+	archWorld: boolean;
+	selectedArchKind: ArchModuleKind;
+	archRotationDeg: number;
+	nearBotLabel: string | null;
+	activeBotCard: {
+		id: string;
+		pid: number;
+		daemonClass: DaemonClass;
+		statusLabel: string;
+		following: boolean;
+		quickSummary: string;
+		canFollow: boolean;
+	} | null;
+	activeQuest: {
+		titleKey: string;
+		progress: number;
+		target: number;
+		rewardCredits: number;
+		targetBiome?: string;
+		distM: number | null;
+	} | null;
 }
 
 export interface CustomWorldCallbacks {
@@ -249,6 +297,31 @@ export class CustomMapWorld implements SceneRuntime {
 	private controls: ControlsManager;
 	private mapRenderer = new ChunkedMapRenderer();
 	private chunkManager = new ProceduralChunkManager();
+	private voxelManager: VoxelSectorManager | null = null;
+	private voxelHit: VoxelRaycastHit | null = null;
+	private voxelAimWire: THREE.LineSegments;
+	private voxelCompilePreview: THREE.Mesh;
+	private voxelPullParticles: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; vel: THREE.Vector3; life: number }> = [];
+	private selectedVoxelBlock: number = VoxelBlockId.PCB_TRACE;
+	private voxelBufferCount = 0;
+	private voxelBiomeLabel = 'RAM-PLAINS';
+	private archManager: ArchSectorManager | null = null;
+	private archAtmosphere: ArchAtmosphere | null = null;
+	private bloomComposer: EffectComposer | null = null;
+	private bloomPass: UnrealBloomPass | null = null;
+	private archAimedModule: ArchModuleDef | null = null;
+	private archCompileSpot: { x: number; y: number; z: number } | null = null;
+	private archGhostGroup: THREE.Group | null = null;
+	private archAimWire: THREE.LineSegments;
+	private selectedArchKind: ArchModuleKind = 'light-bridge';
+	private archRotationDeg = 0;
+	private botQuestManager = new BotQuestManager();
+	private activeBotCard: BuilderHudState['activeBotCard'] = null;
+	private botSpeedBoostTimer = 0;
+	private botShieldTimer = 0;
+	private waypointBeam: THREE.Mesh;
+	private waypointTarget: { x: number; y: number; z: number; timer: number } | null = null;
+	private sectorPopTimer = 0;
 	private ecosystemSystem: EcosystemPropSystem;
 	private weatherSystem: PacketWeatherSystem;
 	private daemonSystem: CyberDaemonSystem;
@@ -544,6 +617,27 @@ export class CustomMapWorld implements SceneRuntime {
 		this.renderer.domElement.style.touchAction = 'none';
 		container.appendChild(this.renderer.domElement);
 
+		try {
+			const composer = new EffectComposer(this.renderer);
+			composer.setPixelRatio(this.currentDpr);
+			composer.setSize(width, height);
+			composer.addPass(new RenderPass(this.scene, this.camera));
+			const bloomScale = this.isTouch ? 0.5 : 1.0;
+			const bloomPass = new UnrealBloomPass(
+				new THREE.Vector2(Math.max(1, Math.floor(width * bloomScale)), Math.max(1, Math.floor(height * bloomScale))),
+				this.isTouch ? 0.34 : 0.46,
+				0.42,
+				0.58
+			);
+			composer.addPass(bloomPass);
+			composer.addPass(new OutputPass());
+			this.bloomComposer = composer;
+			this.bloomPass = bloomPass;
+		} catch {
+			this.bloomComposer = null;
+			this.bloomPass = null;
+		}
+
 		this.setupFloorAndBorder();
 
 		this.controls = new ControlsManager(this.camera, container, {
@@ -562,19 +656,12 @@ export class CustomMapWorld implements SceneRuntime {
 					}
 					return;
 				}
-				const dPing = this.daemonSystem?.pingHovered();
-				if (dPing?.ok && dPing.message) {
-					soundEngine.playEnergyPickup();
-					appState.showToast(dPing.message, 3400);
-					return;
-				}
-				if (this.vehicles.isMounted()) {
-					this.toggleMountCycle();
-					return;
-				}
-				const pose = this.controls.getPoseSnapshot();
-				if (this.vehicles.findNearestCycle(pose.x, pose.z)) {
-					this.toggleMountCycle();
+				const hadBot = this.triggerInteract();
+				if (!hadBot && !this.vehicles.isMounted()) {
+					const pose = this.controls.getPoseSnapshot();
+					if (this.vehicles.findNearestCycle(pose.x, pose.z)) {
+						this.toggleMountCycle();
+					}
 				}
 			},
 			onFpsChange: (locked) => this.callbacks.onFpsChange?.(locked),
@@ -616,6 +703,41 @@ export class CustomMapWorld implements SceneRuntime {
 		this.weatherSystem = new PacketWeatherSystem(this.scene, true);
 		this.daemonSystem = new CyberDaemonSystem(this.scene);
 		this.scene.add(this.chunkManager.group);
+		this.voxelManager = new VoxelSectorManager(this.scene, this.isTouch);
+		this.archAtmosphere = new ArchAtmosphere(this.scene, this.renderer);
+		this.archManager = new ArchSectorManager(this.scene);
+		this.archAimWire = new THREE.LineSegments(
+			this.hoverWireGeo,
+			new THREE.LineBasicMaterial({ color: '#ff3366' })
+		);
+		this.archAimWire.visible = false;
+		this.archGhostGroup = createModuleHologramGhost(this.selectedArchKind, '#00f0ff');
+		this.archGhostGroup.visible = false;
+		const beamGeo = new THREE.CylinderGeometry(0.18, 0.9, 44, 10, 1, true);
+		this.coreDisposables.push(beamGeo);
+		this.waypointBeam = new THREE.Mesh(
+			beamGeo,
+			new THREE.MeshBasicMaterial({
+				color: '#00ff9d',
+				transparent: true,
+				opacity: 0.42,
+				side: THREE.DoubleSide,
+				depthWrite: false
+			})
+		);
+		this.waypointBeam.visible = false;
+		this.scene.add(this.archAimWire, this.archGhostGroup, this.waypointBeam);
+		this.voxelAimWire = new THREE.LineSegments(
+			this.hoverWireGeo,
+			new THREE.LineBasicMaterial({ color: '#ff3366' })
+		);
+		this.voxelAimWire.visible = false;
+		this.voxelCompilePreview = new THREE.Mesh(
+			this.ghostUnitGeo,
+			new THREE.MeshBasicMaterial({ color: '#00f0ff', transparent: true, opacity: 0.34 })
+		);
+		this.voxelCompilePreview.visible = false;
+		this.scene.add(this.voxelAimWire, this.voxelCompilePreview);
 		this.remoteAvatars = new RemoteAvatarManager(this.scene);
 
 		// Hover Target Red Wireframe
@@ -692,6 +814,27 @@ export class CustomMapWorld implements SceneRuntime {
 				return;
 			}
 			if ((pkt.payload.op === 'add-obj' || pkt.payload.op === 'del-obj') && pkt.mapId !== this.map.id) {
+				return;
+			}
+			if (pkt.payload.op === 'voxel-set') {
+				const resV = applyMapLiveOp(this.map, pkt.payload);
+				this.map.voxelDeltas = resV.map.voxelDeltas;
+				this.voxelManager?.setVoxelWorld(pkt.payload.x, pkt.payload.y, pkt.payload.z, pkt.payload.val);
+				return;
+			}
+			if (pkt.payload.op === 'arch-add') {
+				const resA = applyMapLiveOp(this.map, pkt.payload);
+				this.map.archModules = resA.map.archModules;
+				this.archManager?.addUserModule(pkt.payload.module);
+				this.syncObstacles();
+				return;
+			}
+			if (pkt.payload.op === 'arch-del') {
+				const resD = applyMapLiveOp(this.map, pkt.payload);
+				this.map.archModules = resD.map.archModules;
+				this.map.removedArchIds = resD.map.removedArchIds;
+				this.archManager?.removeModuleById(pkt.payload.id);
+				this.syncObstacles();
 				return;
 			}
 			const res = applyMapLiveOp(this.map, pkt.payload);
@@ -823,13 +966,14 @@ export class CustomMapWorld implements SceneRuntime {
 		const sizeZ = this.map.bounds.maxZ - this.map.bounds.minZ;
 		const cx = (this.map.bounds.minX + this.map.bounds.maxX) / 2;
 		const cz = (this.map.bounds.minZ + this.map.bounds.maxZ) / 2;
-		const span = Math.max(sizeX, sizeZ, 96) + 24;
+		const span = this.map.infinite ? 420 : Math.max(sizeX, sizeZ, 96) + 24;
 
 		const floorGeo = new THREE.PlaneGeometry(span, span);
 		const floorMat = new THREE.ShaderMaterial({
 			uniforms: {
-				uGridColor: { value: new THREE.Color(this.map.theme || '#00f0ff') },
-				uBgColor: { value: new THREE.Color('#02070e') }
+				uGridColor: { value: new THREE.Color(this.map.theme || '#00e5ff') },
+				uBgColor: { value: new THREE.Color('#030812') },
+				uFogColor: { value: new THREE.Color('#050e1c') }
 			},
 			vertexShader: `
 				varying vec3 vWorldPos;
@@ -844,14 +988,25 @@ export class CustomMapWorld implements SceneRuntime {
 				varying vec3 vWorldPos;
 				uniform vec3 uGridColor;
 				uniform vec3 uBgColor;
+				uniform vec3 uFogColor;
 				void main() {
-					vec2 coord = vWorldPos.xz * 0.5;
-					vec2 grid = abs(fract(coord - 0.5) - 0.5);
-					float line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
+					vec2 fine = abs(fract(vWorldPos.xz * 0.5 - 0.5) - 0.5);
+					float fineLine = 1.0 - smoothstep(0.0, 0.032, min(fine.x, fine.y));
+
+					vec2 major = abs(fract(vWorldPos.xz * 0.0625 - 0.5) - 0.5);
+					float majorLine = 1.0 - smoothstep(0.0, 0.014, min(major.x, major.y));
+
+					vec3 viewDir = normalize(cameraPosition - vWorldPos);
+					vec2 reflUV = vWorldPos.xz * 0.14 - viewDir.xz * 2.8;
+					float streak = pow(max(0.0, sin(reflUV.x * 1.9 + cos(reflUV.y * 1.1))), 8.0) * 0.09;
+
 					float dist = length(vWorldPos.xz - cameraPosition.xz);
-					float fade = exp(-dist * 0.015);
-					vec3 col = mix(uBgColor, uGridColor * 0.38, line * fade);
-					gl_FragColor = vec4(col, 1.0);
+					float lineFade = exp(-dist * 0.011);
+					float mist = clamp(1.0 - exp(-pow(dist * 0.0052, 2.0)), 0.0, 0.96);
+
+					vec3 base = uBgColor + vec3(0.0, 0.06, 0.1) * streak;
+					vec3 gridGlow = uGridColor * (fineLine * 0.22 + majorLine * 0.65) * lineFade;
+					gl_FragColor = vec4(mix(base + gridGlow, uFogColor, mist), 1.0);
 				}
 			`
 		});
@@ -859,6 +1014,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
 		this.floorMesh.rotation.x = -Math.PI / 2;
 		this.floorMesh.position.set(cx, 0, cz);
+		this.floorMesh.visible = !this.map.voxelWorld;
 		this.scene.add(this.floorMesh);
 
 		const borderGeo = new THREE.BoxGeometry(sizeX, 3.2, sizeZ);
@@ -898,27 +1054,117 @@ export class CustomMapWorld implements SceneRuntime {
 		this.pickGroup.add(m);
 	}
 
+	private isLegacyCityMap(): boolean {
+		return Boolean(this.map.infinite && this.map.biome === 'cyber-city') && !this.map.voxelWorld;
+	}
+
+	private isArchWorldMap(): boolean {
+		return Boolean(this.map.archWorld) && this.map.biome !== 'cyber-city';
+	}
+
 	private rebuildFromSchema() {
+		const isLegacyCity = this.isLegacyCityMap();
+		if (isLegacyCity && (this.map.archWorld || this.map.objects.length === 0)) {
+			delete this.map.archWorld;
+			if (this.map.objects.length === 0) {
+				const freshCity = createStarterMap('cyber-city');
+				this.map.objects = freshCity.objects;
+				if (!this.map.playerSpawns || this.map.playerSpawns.length === 0) {
+					this.map.playerSpawns = freshCity.playerSpawns;
+				}
+				if (!this.map.vehicles || this.map.vehicles.length === 0) {
+					this.map.vehicles = freshCity.vehicles;
+				}
+				if (!this.map.interactables || this.map.interactables.length === 0) {
+					this.map.interactables = freshCity.interactables;
+				}
+				if (!this.map.bots || this.map.bots.length === 0) {
+					this.map.bots = freshCity.bots;
+				}
+			}
+		}
 		this.mapRenderer.build(this.map, {
 			excludeIndices: this.buildMode ? undefined : this.purgeEngine?.getDissolvedIndices(),
 			skipDynamicBehaviors: !this.buildMode
 		});
+		const isArch = this.isArchWorldMap();
+		const isVoxel = Boolean(this.map.voxelWorld) && !isArch && !isLegacyCity;
 		const infEnabled = Boolean(this.map.infinite);
+		const cinematicMode = isArch || isLegacyCity;
 		this.controls.setInfiniteBounds(infEnabled);
-		if (this.borderWallEdges) this.borderWallEdges.visible = !infEnabled;
+		if (this.floorMesh) this.floorMesh.visible = !isVoxel && !isArch;
+		if (this.borderWallEdges) this.borderWallEdges.visible = !infEnabled && !isVoxel && !isArch;
+		if (cinematicMode) {
+			this.archAtmosphere?.setActive(true);
+			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
+			this.scene.background = new THREE.Color(0x050e1c);
+			this.scene.fog = new THREE.FogExp2(0x050e1c, isLegacyCity ? 0.0052 : 0.0046);
+			if (this.camera.far < 600) {
+				this.camera.far = 650;
+				this.camera.updateProjectionMatrix();
+			}
+			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+			this.renderer.toneMappingExposure = 1.12;
+		} else {
+			this.archAtmosphere?.setActive(false);
+			this.scene.environment = null;
+			this.scene.background = new THREE.Color(0x010409);
+			this.scene.fog = new THREE.FogExp2(0x010409, this.rules.fog);
+			if (this.camera.far > 300) {
+				this.camera.far = 240;
+				this.camera.updateProjectionMatrix();
+			}
+			this.renderer.toneMapping = THREE.NoToneMapping;
+		}
+		this.chunkManager.setRadius(isLegacyCity && !this.isTouch ? 3 : 2);
+		if (this.archManager) {
+			if (isArch) {
+				this.archManager.configure(
+					this.map.seed ?? 2027,
+					this.map.archModules,
+					this.map.removedArchIds,
+					this.isTouch
+				);
+				const archGroundCollider = {
+					isSolid: () => false,
+					getSupportY: (x: number, z: number) => this.archManager!.getGroundHeight(x, z)
+				};
+				this.controls.setVoxelCollider(archGroundCollider, -24);
+				this.vehicles.setVoxelCollider(archGroundCollider);
+			} else {
+				this.archManager.clear();
+			}
+		}
+		if (this.voxelManager) {
+			if (isVoxel) {
+				this.voxelManager.configure(this.map.seed ?? 2027, this.map.voxelDeltas);
+				const vCol = {
+					isSolid: (wx: number, wy: number, wz: number) => this.voxelManager!.isSolidWorld(wx, wy, wz),
+					getSupportY: (x: number, z: number, feetY: number, radius?: number) =>
+						this.voxelManager!.getSupportY(x, z, feetY, radius)
+				};
+				this.controls.setVoxelCollider(vCol, SECTOR_MIN_Y);
+				this.vehicles.setVoxelCollider(vCol);
+			} else if (!isArch) {
+				this.voxelManager.clear();
+				this.controls.setVoxelCollider(null, 0);
+				this.vehicles.setVoxelCollider(null);
+			} else {
+				this.voxelManager.clear();
+			}
+		}
 		this.chunkManager.configure({
-			enabled: infEnabled,
+			enabled: infEnabled && !isVoxel && !isArch,
 			seed: this.map.seed ?? 2027,
 			biome: this.map.biome ?? 'cyber-city',
 			removedIds: this.map.removedProceduralIds
 		});
-		if (infEnabled) {
+		if (infEnabled && !isVoxel && !isArch) {
 			const curP = this.getPlayerPosition();
 			this.chunkManager.updateCenter(curP.x, curP.z, true);
 		}
-		const combinedObjects = infEnabled
-			? [...this.map.objects, ...this.chunkManager.getLoadedObjects()]
-			: this.map.objects;
+		const combinedObjects =
+			infEnabled && !isVoxel && !isArch ? [...this.map.objects, ...this.chunkManager.getLoadedObjects()] : this.map.objects;
 		this.ecosystemSystem.syncObjects(combinedObjects);
 		this.clearGroups();
 
@@ -1184,6 +1430,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.allObstacles = [
 			...this.mapRenderer.getAllObstacles(),
 			...this.chunkManager.getObstacles(),
+			...(this.isArchWorldMap() && this.archManager ? this.archManager.getObstacles() : []),
 			...this.spawner.getBoxObstacles(),
 			...(this.buildMode || !this.purgeEngine ? [] : this.purgeEngine.getDynamicObstacles())
 		];
@@ -1598,6 +1845,272 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitBuilderHud(true);
 		this.emitCombatHud(true);
 		return mode.toUpperCase();
+	}
+
+	setSelectedArchKind(kind: ArchModuleKind) {
+		this.selectedArchKind = kind;
+		const spec = PLAYABLE_ARCH_MODULES.find((m) => m.kind === kind) ?? PLAYABLE_ARCH_MODULES[0];
+		if (this.archGhostGroup) {
+			const prevVis = this.archGhostGroup.visible;
+			this.scene.remove(this.archGhostGroup);
+			(this.archGhostGroup.userData.disposeGhost as (() => void) | undefined)?.();
+			this.archGhostGroup = createModuleHologramGhost(kind, spec.color);
+			this.archGhostGroup.visible = prevVis;
+			this.scene.add(this.archGhostGroup);
+		}
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+	}
+
+	rotateArchModule() {
+		this.archRotationDeg = (this.archRotationDeg + 90) % 360;
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+	}
+
+	compileAimedArchModule(): boolean {
+		if (!this.isArchWorldMap() || !this.archManager) return false;
+		const spot = this.archCompileSpot;
+		if (!spot) return false;
+		const spec = PLAYABLE_ARCH_MODULES.find((m) => m.kind === this.selectedArchKind) ?? PLAYABLE_ARCH_MODULES[0];
+		const id = `arch-${Date.now().toString(36)}-${Math.floor(Math.random() * 999)}`;
+		const mod: ArchModuleDef = {
+			id,
+			kind: this.selectedArchKind,
+			x: spot.x,
+			y: spot.y,
+			z: spot.z,
+			ry: (this.archRotationDeg * Math.PI) / 180,
+			color: spec.color,
+			procedural: false
+		};
+		this.archManager.addUserModule(mod);
+		this.map.archWorld = true;
+		this.map.archModules = this.archManager.exportUserModules();
+		this.syncObstacles();
+		soundEngine.playEnergyPickup();
+		this.emitSparks(new THREE.Vector3(spot.x, spot.y + 1.5, spot.z), spec.color, 12);
+		this.emitLiveOp({ op: 'arch-add', module: mod });
+		const qDone = this.botQuestManager.recordModuleCompiled();
+		if (qDone) this.applyQuestCompletion(qDone.credits, qDone.buffer, qDone.titleKey);
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	decompileAimedArchModule(): boolean {
+		if (!this.isArchWorldMap() || !this.archManager) return false;
+		const hit = this.archAimedModule;
+		if (!hit) return false;
+		const res = this.archManager.removeModuleById(hit.id);
+		if (!res.removed) return false;
+		this.map.archWorld = true;
+		this.map.archModules = this.archManager.exportUserModules();
+		this.map.removedArchIds = this.archManager.exportRemovedIds();
+		const isPrism = hit.kind === 'corrupt-prism';
+		this.voxelBufferCount += isPrism ? 3 : 1;
+		this.spawnVoxelPullParticles(hit.x, hit.y + 1.0, hit.z, isPrism ? '#ff2e63' : '#00f0ff');
+		this.syncObstacles();
+		soundEngine.playUiClick();
+		this.emitLiveOp({ op: 'arch-del', id: hit.id, isProcedural: res.wasProcedural });
+		if (isPrism) {
+			const qDone = this.botQuestManager.recordPrismDecompiled();
+			if (qDone) this.applyQuestCompletion(qDone.credits, qDone.buffer, qDone.titleKey);
+		}
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	private applyQuestCompletion(credits: number, buffer: number, _titleKey: string) {
+		appState.addCredits(credits);
+		this.voxelBufferCount += buffer;
+		this.waypointTarget = null;
+		this.waypointBeam.visible = false;
+		soundEngine.playEnergyPickup();
+		appState.showToast(`QUEST COMPLETE · +${credits} CR · +${buffer} BUFFER`, 3800);
+	}
+
+	/**
+	 * Unified interaction handler shared by PC [E] and Mobile Interact slot:
+	 * 1) If hovering or close to a Daemon Bot -> instant quick buff/effect + compact interactive card
+	 * 2) Otherwise mount/dismount nearest Neon Motor or NeoCopter.
+	 */
+	triggerInteract(): boolean {
+		if (this.buildMode) return false;
+		const ping = this.daemonSystem?.pingHovered();
+		if (ping?.ok && ping.agent) {
+			const a = ping.agent;
+			const quick = this.botQuestManager.triggerQuickAction(a.daemonClass);
+			if (quick.energyDelta > 0) appState.addEnergy(quick.energyDelta);
+			if (quick.creditDelta > 0) appState.addCredits(quick.creditDelta);
+			if (quick.bufferDelta > 0) this.voxelBufferCount += quick.bufferDelta;
+			if (quick.speedBoostSec > 0) this.botSpeedBoostTimer = Math.max(this.botSpeedBoostTimer, quick.speedBoostSec);
+			if (quick.shieldSec > 0) this.botShieldTimer = Math.max(this.botShieldTimer, quick.shieldSec);
+			if (quick.scanTrigger) this.triggerActiveBotScan(a.x, a.z);
+
+			this.activeBotCard = {
+				id: a.id,
+				pid: a.pid,
+				daemonClass: a.daemonClass,
+				statusLabel: a.statusLabel,
+				following: Boolean(a.followUser),
+				quickSummary: quick.summaryKey,
+				canFollow: a.daemonClass === 'crawler-guide' || a.daemonClass === 'garbage-collector'
+			};
+			soundEngine.playEnergyPickup();
+			if (ping.message) appState.showToast(ping.message, 3200);
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (this.vehicles.isMounted() || this.vehicles.findNearestCycle(this.getPlayerPosition().x, this.getPlayerPosition().z)) {
+			this.toggleMountCycle();
+			return false;
+		}
+		return false;
+	}
+
+	toggleActiveBotFollow(): void {
+		if (!this.activeBotCard) return;
+		const next = this.daemonSystem.toggleFollow(this.activeBotCard.id);
+		this.activeBotCard = { ...this.activeBotCard, following: next };
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+	}
+
+	triggerActiveBotScan(fromX?: number, fromZ?: number): void {
+		const p = this.getPlayerPosition();
+		const fx = fromX ?? p.x;
+		const fz = fromZ ?? p.z;
+		let target = this.archManager?.findNearestInterestPoint(fx, fz) ?? null;
+		if (!target && this.isLegacyCityMap()) {
+			const loaded = [...this.map.objects, ...this.chunkManager.getLoadedObjects()];
+			let bestDistSq = Infinity;
+			for (let i = 0; i < loaded.length; i++) {
+				const o = loaded[i];
+				if (o.t !== 'firewall-bldg' && o.t !== 'ping-beacon' && o.t !== 'gc-tree' && o.t !== 'slope') continue;
+				const d2 = (o.x - fx) * (o.x - fx) + (o.z - fz) * (o.z - fz);
+				if (d2 > 49 && d2 < bestDistSq) {
+					bestDistSq = d2;
+					target = { x: o.x, y: o.y, z: o.z, kind: o.t };
+				}
+			}
+		}
+		if (target) {
+			this.waypointTarget = { x: target.x, y: target.y, z: target.z, timer: 24 };
+			soundEngine.playUiClick();
+			appState.showToast(`SCAN LOCKED: ${target.kind.toUpperCase()} (${Math.round(Math.hypot(target.x - p.x, target.z - p.z))}m)`, 2800);
+		}
+	}
+
+	acceptBotQuest(kind: BotQuestKind | 'next' = 'next'): void {
+		const p = this.getPlayerPosition();
+		const biome: ArchBiomeId = this.archManager ? this.archManager.getBiomeAt(p.x, p.z) : 'ram-plains';
+		const q = this.botQuestManager.startQuest(kind, p.x, p.z, biome);
+		if (q.beaconX !== undefined && q.beaconZ !== undefined) {
+			const gy = this.archManager ? this.archManager.getGroundHeight(q.beaconX, q.beaconZ) : 0;
+			this.waypointTarget = { x: q.beaconX, y: gy, z: q.beaconZ, timer: 90 };
+		}
+		soundEngine.playEnergyPickup();
+		this.emitBuilderHud(true);
+	}
+
+	tradeBotBuffer(): boolean {
+		const res = this.botQuestManager.tradeBuffer(this.voxelBufferCount);
+		if (!res.ok) {
+			soundEngine.playUiClick();
+			appState.showToast(`NEED ${res.bufferCost} BUFFER`, 1800);
+			return false;
+		}
+		this.voxelBufferCount -= res.bufferCost;
+		appState.addCredits(res.creditsGain);
+		appState.addEnergy(res.energyGain);
+		soundEngine.playEnergyPickup();
+		appState.showToast(`+${res.creditsGain} CR · +${res.energyGain} ENERGY`, 2400);
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	closeActiveBotCard(): void {
+		this.activeBotCard = null;
+		this.emitBuilderHud(true);
+	}
+
+	setSelectedVoxelBlock(id: number) {
+		this.selectedVoxelBlock = id;
+		const entry = VOXEL_PALETTE_BLOCKS.find((b) => b.id === id);
+		if (entry) {
+			(this.voxelCompilePreview.material as THREE.MeshBasicMaterial).color.set(entry.color);
+		}
+		soundEngine.playUiClick();
+		this.emitBuilderHud(true);
+	}
+
+	private spawnVoxelPullParticles(wx: number, wy: number, wz: number, colorHex: string) {
+		const geo = new THREE.OctahedronGeometry(0.16, 0);
+		this.coreDisposables.push(geo);
+		for (let i = 0; i < 6; i++) {
+			const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+			const mesh = new THREE.Mesh(geo, mat);
+			mesh.position.set(
+				wx + 0.5 + (Math.random() - 0.5) * 0.65,
+				wy + 0.5 + (Math.random() - 0.5) * 0.65,
+				wz + 0.5 + (Math.random() - 0.5) * 0.65
+			);
+			const vel = new THREE.Vector3(
+				(Math.random() - 0.5) * 3.2,
+				1.8 + Math.random() * 2.5,
+				(Math.random() - 0.5) * 3.2
+			);
+			this.scene.add(mesh);
+			this.voxelPullParticles.push({ mesh, mat, vel, life: 0.65 });
+		}
+	}
+
+	decompileAimedVoxel(): boolean {
+		if (!this.map.voxelWorld || !this.voxelManager) return false;
+		const hit = this.voxelHit;
+		if (!hit) return false;
+		if ((unpackFlags(hit.val) & VOXEL_FLAG_UNBREAKABLE) !== 0) {
+			appState.showToast('ROOT BEDROCK // UNBREAKABLE', 1500);
+			return false;
+		}
+		const res = this.voxelManager.setVoxelWorld(hit.x, hit.y, hit.z, 0);
+		if (!res.changed) return false;
+		this.map.voxelDeltas = this.voxelManager.exportDeltas();
+		this.voxelBufferCount += 1;
+		this.spawnVoxelPullParticles(hit.x, hit.y, hit.z, '#00f0ff');
+		soundEngine.playUiClick();
+		this.emitLiveOp({ op: 'voxel-set', x: hit.x, y: hit.y, z: hit.z, val: 0 });
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	compileAimedVoxel(): boolean {
+		if (!this.map.voxelWorld || !this.voxelManager) return false;
+		const hit = this.voxelHit;
+		if (!hit) return false;
+		const tx = hit.x + hit.nx;
+		const ty = hit.y + hit.ny;
+		const tz = hit.z + hit.nz;
+		// Prevent compiling inside player body
+		const p = this.getPlayerPosition();
+		if (
+			Math.abs(p.x - (tx + 0.5)) < 0.72 &&
+			Math.abs(p.z - (tz + 0.5)) < 0.72 &&
+			ty >= Math.floor(p.y - 1.75) &&
+			ty <= Math.floor(p.y + 0.1)
+		) {
+			return false;
+		}
+		const spec = VOXEL_PALETTE_BLOCKS.find((b) => b.id === this.selectedVoxelBlock) ?? VOXEL_PALETTE_BLOCKS[0];
+		const packed = packVoxel(spec.id, spec.defaultSignal, 15, 0, spec.defaultSubnet, spec.flags);
+		const res = this.voxelManager.setVoxelWorld(tx, ty, tz, packed);
+		if (!res.changed) return false;
+		this.map.voxelDeltas = this.voxelManager.exportDeltas();
+		soundEngine.playEnergyPickup();
+		this.emitSparks(new THREE.Vector3(tx + 0.5, ty + 0.5, tz + 0.5), spec.color, 10);
+		this.emitLiveOp({ op: 'voxel-set', x: tx, y: ty, z: tz, val: packed });
+		this.emitBuilderHud(true);
+		return true;
 	}
 
 	eyedropHovered(): boolean {
@@ -2207,6 +2720,22 @@ export class CustomMapWorld implements SceneRuntime {
 			return;
 		}
 
+		// Arch World / Voxel World Decompile & Compile click actions when peaceful or not charging disc
+		if ((this.isArchWorldMap() || this.map.voxelWorld) && this.controls.isPointerLocked()) {
+			if (e.button === 0 && (!this.rules.discs || !this.rules.combat)) {
+				e.preventDefault();
+				if (this.isArchWorldMap()) this.decompileAimedArchModule();
+				else this.decompileAimedVoxel();
+				return;
+			}
+			if (e.button === 2) {
+				e.preventDefault();
+				if (this.isArchWorldMap()) this.compileAimedArchModule();
+				else this.compileAimedVoxel();
+				return;
+			}
+		}
+
 		// Play mode Disc charge
 		if (!this.rules.discs || this.hasActiveDisc(networkManager.getLocalId()) || this.desyncTimer > 0) return;
 		if (this.controls.isPointerLocked() && e.button === 0) {
@@ -2332,6 +2861,31 @@ export class CustomMapWorld implements SceneRuntime {
 			} else if (controlBindings.matchesAction('parry', e) && this.rules.combat) {
 				e.preventDefault();
 				this.triggerParry();
+			} else if ((this.isArchWorldMap() || this.map.voxelWorld) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
+				e.preventDefault();
+				if (this.isArchWorldMap()) this.decompileAimedArchModule();
+				else this.decompileAimedVoxel();
+			} else if ((this.isArchWorldMap() || this.map.voxelWorld) && (e.code === 'KeyG' || e.key.toLowerCase() === 'g')) {
+				e.preventDefault();
+				if (this.isArchWorldMap()) this.compileAimedArchModule();
+				else this.compileAimedVoxel();
+			} else if (this.isArchWorldMap() && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+				e.preventDefault();
+				this.rotateArchModule();
+			} else if (this.isArchWorldMap() && /^Digit[1-7]$/.test(e.code)) {
+				const idx = Number(e.code.replace('Digit', '')) - 1;
+				const entry = PLAYABLE_ARCH_MODULES[idx];
+				if (entry) {
+					e.preventDefault();
+					this.setSelectedArchKind(entry.kind);
+				}
+			} else if (!this.isArchWorldMap() && this.map.voxelWorld && /^Digit[1-7]$/.test(e.code)) {
+				const idx = Number(e.code.replace('Digit', '')) - 1;
+				const entry = VOXEL_PALETTE_BLOCKS[idx];
+				if (entry) {
+					e.preventDefault();
+					this.setSelectedVoxelBlock(entry.id);
+				}
 			}
 		}
 	};
@@ -2798,6 +3352,9 @@ export class CustomMapWorld implements SceneRuntime {
 		this.camera.aspect = w / h;
 		this.camera.updateProjectionMatrix();
 		this.renderer.setSize(w, h);
+		this.bloomComposer?.setSize(w, h);
+		const bloomScale = this.isTouch ? 0.5 : 1.0;
+		this.bloomPass?.setSize(Math.max(1, Math.floor(w * bloomScale)), Math.max(1, Math.floor(h * bloomScale)));
 	}
 
 	private startLoop() {
@@ -2964,9 +3521,139 @@ export class CustomMapWorld implements SceneRuntime {
 				this.trailSystem.update(dt);
 
 				const curPos = this.getPlayerPosition();
+				const isArch = this.isArchWorldMap();
+				if (this.botSpeedBoostTimer > 0) this.botSpeedBoostTimer = Math.max(0, this.botSpeedBoostTimer - dt);
+				if (this.botShieldTimer > 0) this.botShieldTimer = Math.max(0, this.botShieldTimer - dt);
+
+				// Smooth 4-Biome Digital Architecture streaming + module compile/decompile aim
+				if (isArch && this.archManager) {
+					this.archAtmosphere?.update(dt, curPos.x, curPos.z);
+					const archStep = this.archManager.update(dt, curPos.x, curPos.z);
+					if (archStep.obstaclesChanged) {
+						this.syncObstacles();
+					}
+					const bId = this.archManager.getBiomeAt(curPos.x, curPos.z);
+					const nextBiomeLabel = bId.toUpperCase();
+					if (nextBiomeLabel !== this.voxelBiomeLabel) {
+						this.voxelBiomeLabel = nextBiomeLabel;
+						this.emitBuilderHud(true);
+					}
+					const qDoneMove = this.botQuestManager.recordPlayerPosition(curPos.x, curPos.z, bId);
+					if (qDoneMove) {
+						this.applyQuestCompletion(qDoneMove.credits, qDoneMove.buffer, qDoneMove.titleKey);
+						this.emitBuilderHud(true);
+					}
+					if (!this.buildMode) {
+						const aimDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+						this.archAimedModule = this.archManager.raycastModule(this.camera.position, aimDir, 26);
+						if (this.archAimedModule) {
+							const am = this.archAimedModule;
+							this.archAimWire.visible = true;
+							this.archAimWire.position.set(am.x, am.y + 1.5, am.z);
+							this.archAimWire.scale.set(2.4, 3.0, 2.4);
+						} else {
+							this.archAimWire.visible = false;
+						}
+						this.archCompileSpot = this.archManager.raycastCompileSpot(this.camera.position, aimDir, 24);
+						if (this.archCompileSpot && this.archGhostGroup && !this.archAimedModule) {
+							this.archGhostGroup.visible = true;
+							this.archGhostGroup.position.set(
+								this.archCompileSpot.x,
+								this.archCompileSpot.y,
+								this.archCompileSpot.z
+							);
+							this.archGhostGroup.rotation.y = (this.archRotationDeg * Math.PI) / 180;
+						} else if (this.archGhostGroup) {
+							this.archGhostGroup.visible = false;
+						}
+					} else {
+						this.archAimWire.visible = false;
+						if (this.archGhostGroup) this.archGhostGroup.visible = false;
+					}
+				} else {
+					this.archAimWire.visible = false;
+					if (this.archGhostGroup) this.archGhostGroup.visible = false;
+					this.archAimedModule = null;
+					this.archCompileSpot = null;
+				}
+
+				// Bit-Packed Voxel Memory Sector streaming + aim glitch/compile preview + particle pull
+				if (!isArch && this.map.voxelWorld && this.voxelManager) {
+					this.voxelManager.update(dt, curPos.x, curPos.z);
+					const bId = this.voxelManager.getBiomeAt(curPos.x, curPos.z);
+					const nextBiomeLabel = bId.toUpperCase();
+					if (nextBiomeLabel !== this.voxelBiomeLabel) {
+						this.voxelBiomeLabel = nextBiomeLabel;
+						this.emitBuilderHud(true);
+					}
+					const aimDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+					this.voxelHit = !this.buildMode ? this.voxelManager.raycastVoxel(this.camera.position, aimDir, 8.5) : null;
+					if (this.voxelHit) {
+						this.voxelAimWire.visible = true;
+						this.voxelAimWire.position.set(this.voxelHit.x + 0.5, this.voxelHit.y + 0.5, this.voxelHit.z + 0.5);
+						this.voxelAimWire.scale.set(1.03, 1.03, 1.03);
+						this.voxelCompilePreview.visible = true;
+						this.voxelCompilePreview.position.set(
+							this.voxelHit.x + this.voxelHit.nx + 0.5,
+							this.voxelHit.y + this.voxelHit.ny + 0.5,
+							this.voxelHit.z + this.voxelHit.nz + 0.5
+						);
+						this.voxelCompilePreview.scale.set(0.98, 0.98, 0.98);
+					} else {
+						this.voxelAimWire.visible = false;
+						this.voxelCompilePreview.visible = false;
+					}
+				} else {
+					this.voxelHit = null;
+					this.voxelAimWire.visible = false;
+					this.voxelCompilePreview.visible = false;
+				}
+				for (let pIdx = this.voxelPullParticles.length - 1; pIdx >= 0; pIdx--) {
+					const pt = this.voxelPullParticles[pIdx];
+					pt.life -= dt;
+					if (pt.life <= 0) {
+						this.scene.remove(pt.mesh);
+						pt.mat.dispose();
+						this.voxelPullParticles.splice(pIdx, 1);
+					} else {
+						const toCam = new THREE.Vector3(
+							this.camera.position.x - pt.mesh.position.x,
+							this.camera.position.y - 0.35 - pt.mesh.position.y,
+							this.camera.position.z - pt.mesh.position.z
+						);
+						pt.vel.lerp(toCam.multiplyScalar(5.5), Math.min(1, dt * 8));
+						pt.mesh.position.addScaledVector(pt.vel, dt);
+						pt.mesh.rotation.x += dt * 10;
+						pt.mesh.rotation.y += dt * 8;
+					}
+				}
 
 				// Infinite chunk streaming + endless floor follower + Cyber-OS Ecosystem Props & Weather & Daemons
-				if (this.map.infinite) {
+				const isLegacyCity = this.isLegacyCityMap();
+				if (isLegacyCity) {
+					this.archAtmosphere?.update(dt, curPos.x, curPos.z);
+					const { cx, cz } = worldToChunkCoords(curPos.x, curPos.z);
+					const district = getCyberCityDistrict(cx, cz, this.map.seed ?? 2027);
+					const distName = district.toUpperCase();
+					if (distName !== this.voxelBiomeLabel) {
+						this.voxelBiomeLabel = distName;
+						this.emitBuilderHud(true);
+					}
+					const mappedBiome: ArchBiomeId =
+						district === 'skyway-corridor'
+							? 'core-monoliths'
+							: district === 'sanctuary-plaza'
+								? 'heap-waste'
+								: district === 'spire-parkour'
+									? 'quarantine'
+									: 'ram-plains';
+					const qMoveLegacy = this.botQuestManager.recordPlayerPosition(curPos.x, curPos.z, mappedBiome);
+					if (qMoveLegacy) {
+						this.applyQuestCompletion(qMoveLegacy.credits, qMoveLegacy.buffer, qMoveLegacy.titleKey);
+						this.emitBuilderHud(true);
+					}
+				}
+				if (this.map.infinite && !this.map.voxelWorld && !isArch) {
 					const chunkChanged = this.chunkManager.updateCenter(curPos.x, curPos.z);
 					if (chunkChanged) {
 						this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
@@ -2978,21 +3665,31 @@ export class CustomMapWorld implements SceneRuntime {
 				}
 
 				const ecoRes = this.ecosystemSystem.update(dt, curPos);
+				const archEco =
+					isArch && this.archManager
+						? this.archManager.queryEcosystemAt(curPos.x, curPos.y - 1.75, curPos.z)
+						: { inFirewall: false, nearEnergyPillar: false, inDataArch: false };
+				const inFirewallNow = ecoRes.inFirewall || archEco.inFirewall || this.botShieldTimer > 0;
+				const nearEnergyNow = ecoRes.nearGcTree || archEco.nearEnergyPillar;
+				const dataBoostMul = archEco.inDataArch ? 1.25 : 1.0;
+
 				const weatherEnabled =
 					!this.buildMode &&
 					(Boolean(this.map.infinite) || this.map.biome === 'cyber-city' || this.weatherManualActive);
-				const wRes = this.weatherSystem.update(dt, curPos, ecoRes.inFirewall, weatherEnabled);
+				const wRes = this.weatherSystem.update(dt, curPos, inFirewallNow, weatherEnabled);
 				this.weatherHudLabel = wRes.hudLabel;
-				this.weatherShielded = wRes.shielded;
+				this.weatherShielded = wRes.shielded || this.botShieldTimer > 0;
 
 				if (!this.buildMode) {
-					if (ecoRes.nearGcTree) appState.addEnergy(dt * 8);
+					if (nearEnergyNow) appState.addEnergy(dt * 10);
 					if (ecoRes.onCacheBench) appState.addEnergy(dt * 12);
-					if (ecoRes.onDataBus) appState.addEnergy(dt * 10);
+					if (ecoRes.onDataBus || archEco.inDataArch) appState.addEnergy(dt * 10);
 					if (wRes.energyDelta > 0) appState.addEnergy(wRes.energyDelta);
 					else if (wRes.energyDelta < 0) appState.consumeEnergy(-wRes.energyDelta);
 					if (wRes.hpDelta > 0) appState.heal(wRes.hpDelta);
-					const combinedSpeedMul = this.speedMul * (ecoRes.onDataBus ? 1.2 : 1.0) * wRes.speedMul;
+					const botSpeedMul = this.botSpeedBoostTimer > 0 ? 1.35 : 1.0;
+					const combinedSpeedMul =
+						this.speedMul * (ecoRes.onDataBus ? 1.2 : 1.0) * dataBoostMul * botSpeedMul * wRes.speedMul;
 					this.controls.setMultipliers(combinedSpeedMul, this.jumpMul);
 				}
 
@@ -3000,6 +3697,19 @@ export class CustomMapWorld implements SceneRuntime {
 					Math.hypot(curPos.x - this.lastUserMoveVec.x, curPos.z - this.lastUserMoveVec.z) / Math.max(0.008, dt);
 				this.lastUserMoveVec.set(curPos.x, curPos.y, curPos.z);
 				const firstFirewall = this.map.objects.find((o) => o.t === 'firewall-bldg');
+				if ((isArch || this.map.infinite) && !this.buildMode) {
+					this.sectorPopTimer += dt;
+					if (this.sectorPopTimer >= 0.9) {
+						this.sectorPopTimer = 0;
+						this.daemonSystem.syncSectorPopulation(
+							curPos.x,
+							curPos.z,
+							this.map.seed ?? 2027,
+							(x, z) => (isArch && this.archManager ? this.archManager.getGroundHeight(x, z) : 0),
+							(x, z) => (isArch && this.archManager ? this.archManager.getBiomeAt(x, z) : 'ram-plains')
+						);
+					}
+				}
 				const daemonRes = this.daemonSystem.update(dt, this.camera, {
 					x: curPos.x,
 					y: curPos.y,
@@ -3008,17 +3718,37 @@ export class CustomMapWorld implements SceneRuntime {
 					speed: userSpd,
 					ddosActive: wRes.state === 'ddos-storm',
 					shelterPos: firstFirewall ? { x: firstFirewall.x, z: firstFirewall.z } : null,
-					bounds: this.map.infinite ? null : this.map.bounds
+					bounds: this.map.infinite ? null : this.map.bounds,
+					sampleGroundY: isArch && this.archManager ? (x, z) => this.archManager!.getGroundHeight(x, z) : undefined
 				});
+				const prevHoveredBot = this.hoveredDaemonLabel;
 				this.hoveredDaemonLabel = daemonRes.hoveredLabel;
-
-				// Dino-Run volcanic sky mood + subtle camera shake
-				const dinoMood = !this.buildMode && this.rules.purge && this.rules.purgeVariant === 'dino-run';
-				if (this.scene.background instanceof THREE.Color) {
-					this.scene.background.setHex(dinoMood ? 0x1a040a : 0x010409);
+				if (prevHoveredBot !== this.hoveredDaemonLabel) {
+					this.emitBuilderHud(true);
 				}
-				if (this.scene.fog instanceof THREE.FogExp2) {
-					this.scene.fog.color.setHex(dinoMood ? 0x26060d : 0x010409);
+				if (this.waypointTarget) {
+					this.waypointTarget.timer -= dt;
+					if (this.waypointTarget.timer <= 0) {
+						this.waypointTarget = null;
+						this.waypointBeam.visible = false;
+					} else {
+						this.waypointBeam.visible = true;
+						this.waypointBeam.position.set(this.waypointTarget.x, this.waypointTarget.y + 22, this.waypointTarget.z);
+						this.waypointBeam.rotation.y += dt * 1.4;
+					}
+				} else {
+					this.waypointBeam.visible = false;
+				}
+
+				// Dino-Run volcanic sky mood + subtle camera shake (preserve Neo-Noir sky in Legacy City & archWorld)
+				const dinoMood = !this.buildMode && this.rules.purge && this.rules.purgeVariant === 'dino-run';
+				if ((!isArch && !isLegacyCity) || dinoMood) {
+					if (this.scene.background instanceof THREE.Color) {
+						this.scene.background.setHex(dinoMood ? 0x1a040a : 0x010409);
+					}
+					if (this.scene.fog instanceof THREE.FogExp2) {
+						this.scene.fog.color.setHex(dinoMood ? 0x26060d : 0x010409);
+					}
 				}
 
 				if (!this.buildMode) {
@@ -3146,7 +3876,7 @@ export class CustomMapWorld implements SceneRuntime {
 			const isGlidingNow = !this.buildMode && !this.vehicles.isMounted() && this.controls.isGliding();
 			this.gliderRig.update(dt, isGlidingNow, 0);
 
-			this.mapRenderer.updateCulling(this.camera, 140);
+			this.mapRenderer.updateCulling(this.camera, this.isLegacyCityMap() ? 240 : 140);
 
 			const activeCycle = this.vehicles.getActiveCycle();
 			const pose = activeCycle
@@ -3264,7 +3994,11 @@ export class CustomMapWorld implements SceneRuntime {
 			this.emitVehicleHud(ridingSpeedKmh, ridingBoosting);
 			this.emitCombatHud(false);
 
-			this.renderer.render(this.scene, this.camera);
+			if (this.bloomComposer && (this.isLegacyCityMap() || this.isArchWorldMap())) {
+				this.bloomComposer.render();
+			} else {
+				this.renderer.render(this.scene, this.camera);
+			}
 			this.updateTelemetry(dt);
 		};
 		tick();
@@ -3326,6 +4060,14 @@ export class CustomMapWorld implements SceneRuntime {
 		const totalCheckpoints = interactables.filter((x) => x.t === 'checkpoint').length;
 		const hasFinish = interactables.some((x) => x.t === 'finish');
 
+		const isArch = this.isArchWorldMap();
+		const qState = this.botQuestManager.getActiveQuest();
+		const curP = this.getPlayerPosition();
+		const qDistM =
+			qState && qState.beaconX !== undefined && qState.beaconZ !== undefined
+				? Math.round(Math.hypot(qState.beaconX - curP.x, qState.beaconZ - curP.z))
+				: null;
+
 		this.callbacks.onBuilderHud?.({
 			buildMode: this.buildMode,
 			skyCamera: this.skyCamera,
@@ -3383,7 +4125,27 @@ export class CustomMapWorld implements SceneRuntime {
 			nextAutoTeleporterTag: getNextAutoTeleporterTag(this.map.interactables ?? []),
 			infiniteWorld: Boolean(this.map.infinite),
 			weatherState: this.weatherSystem.getWeather(),
-			daemonClass: this.daemonClass
+			daemonClass: this.daemonClass,
+			voxelWorld: Boolean(this.map.voxelWorld) && !isArch,
+			selectedVoxelBlock: this.selectedVoxelBlock,
+			voxelBufferCount: this.voxelBufferCount,
+			voxelBiomeLabel: this.voxelBiomeLabel,
+			archWorld: isArch,
+			selectedArchKind: this.selectedArchKind,
+			archRotationDeg: this.archRotationDeg,
+			nearBotLabel: !this.buildMode ? this.hoveredDaemonLabel : null,
+			activeBotCard: !this.buildMode ? this.activeBotCard : null,
+			activeQuest:
+				!this.buildMode && qState
+					? {
+							titleKey: qState.titleKey,
+							progress: qState.progress,
+							target: qState.target,
+							rewardCredits: qState.rewardCredits,
+							targetBiome: qState.targetBiome,
+							distM: qDistM
+						}
+					: null
 		});
 	}
 
@@ -3631,9 +4393,27 @@ export class CustomMapWorld implements SceneRuntime {
 		this.trailSystem.dispose();
 		this.purgeEngine.dispose();
 		this.chunkManager.dispose();
+		this.voxelManager?.dispose();
+		this.archManager?.dispose();
+		this.archAtmosphere?.dispose();
+		this.bloomComposer?.dispose();
 		this.ecosystemSystem.dispose();
 		this.weatherSystem.dispose();
 		this.daemonSystem.dispose();
+		this.scene.remove(this.voxelAimWire, this.voxelCompilePreview, this.archAimWire, this.waypointBeam);
+		(this.voxelAimWire.material as THREE.Material).dispose();
+		(this.voxelCompilePreview.material as THREE.Material).dispose();
+		(this.archAimWire.material as THREE.Material).dispose();
+		(this.waypointBeam.material as THREE.Material).dispose();
+		if (this.archGhostGroup) {
+			this.scene.remove(this.archGhostGroup);
+			(this.archGhostGroup.userData.disposeGhost as (() => void) | undefined)?.();
+		}
+		for (const vp of this.voxelPullParticles) {
+			this.scene.remove(vp.mesh);
+			vp.mat.dispose();
+		}
+		this.voxelPullParticles = [];
 		this.container.removeEventListener('mousedown', this.onMouseDown);
 		this.container.removeEventListener('mousemove', this.onMouseMove);
 		this.container.removeEventListener('wheel', this.onWheel);

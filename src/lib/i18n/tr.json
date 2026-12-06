@@ -390,5 +390,78 @@
       "null-unit": "Null Ünitesi",
       "cache-bench": "Cache Bankı"
     }
+  },
+  "voxel": {
+    "compile": "DERLE",
+    "decompile": "AYRIŞTIR",
+    "buffer": "Tampon",
+    "biomes": {
+      "ram-plains": "METROPOL MERKEZİ",
+      "heap-waste": "ALT-ŞEBEKE GEÇİDİ",
+      "core-monoliths": "YÜKSEK KULELER",
+      "quarantine": "OBSİDYEN DIŞ TOPRAKLAR",
+      "metropolis-core": "METROPOL MERKEZİ",
+      "skyway-corridor": "ÜST GEÇİT OTOYOLU",
+      "spire-parkour": "KULE TERASLARI",
+      "sanctuary-plaza": "SIĞINAK MEYDANI"
+    },
+    "blocks": {
+      "anthracite": "Antrasit",
+      "pcbTrace": "PCB İzi",
+      "darkGlass": "Koyu Cam",
+      "firewallShell": "Firewall",
+      "energyColumn": "Enerji",
+      "archiveMonolith": "Monolit",
+      "corruptVoxel": "Bozuk"
+    }
+  },
+  "arch": {
+    "rotate": "DÖN",
+    "modules": {
+      "lightBridge": "Üst Geçit Işık Köprüsü",
+      "firewallDome": "Cam Sığınak Pavilyonu",
+      "energyPillar": "Monolit Işık Pilonu",
+      "glassDeck": "Aydınlatmalı Cam Teras",
+      "archRamp": "Obsidyen Otoyol Rampası",
+      "relayTower": "Anıtsal Sinyal Gökdeleni",
+      "dataArch": "Işık Portalı Kemeri"
+    },
+    "short": {
+      "lightBridge": "Köprü",
+      "firewallDome": "Barınak",
+      "energyPillar": "Ağaç",
+      "glassDeck": "Teras",
+      "archRamp": "Rampa",
+      "relayTower": "Kule",
+      "dataArch": "Kemer"
+    }
+  },
+  "bots": {
+    "interact": "BOT [E]",
+    "follow": "Takip Et",
+    "unfollow": "Serbest Bırak",
+    "scan": "Sektörü Tara",
+    "quest": "Görev Al",
+    "trade": "3 Tampon → 60 CR",
+    "roles": {
+      "crawler-guide": "Rehber Küre",
+      "garbage-collector": "Temizlik Dronu",
+      "firewall-guard": "Firewall Muhafızı",
+      "data-runner": "Veri Kuryesi",
+      "cron-swarm": "Cron Sürüsü"
+    },
+    "quick": {
+      "guide": "+35 Enerji · Sektör tarama ışını açıldı",
+      "runner": "6sn %35 Hız Dalgası · +15 CR",
+      "gc": "Önbellek temizlendi · +2 Tampon · +20 CR",
+      "guard": "12sn Firewall Kalkanı aktif · +10 CR",
+      "swarm": "+25 Enerji · +1 Tampon · Kısa Hız"
+    },
+    "quests": {
+      "purgePrisms": "Karantina Prizması Ayrıştır",
+      "compileModules": "3B Mimari Modül Derle",
+      "exploreBiome": "Hedef Biyoma Ulaş",
+      "courierBeacon": "Veri İşaretine Ulaş"
+    }
   }
 }

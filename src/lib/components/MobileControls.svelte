@@ -43,10 +43,14 @@
 		gyroActive?: boolean;
 		gyroSupported?: boolean;
 		hasNearest: boolean;
+		nearBot?: boolean;
 		builderMode?: boolean;
 		onBuildPlace?: () => void;
 		onBuildDelete?: () => void;
 		onBuildRotate?: () => void;
+		voxelMode?: boolean;
+		onVoxelCompile?: () => void;
+		onVoxelDecompile?: () => void;
 	}
 
 	let {
@@ -72,10 +76,14 @@
 		gyroActive = false,
 		gyroSupported = false,
 		hasNearest,
+		nearBot = false,
 		builderMode = false,
 		onBuildPlace,
 		onBuildDelete,
-		onBuildRotate
+		onBuildRotate,
+		voxelMode = false,
+		onVoxelCompile,
+		onVoxelDecompile
 	}: Props = $props();
 
 	let cfg = $state<ControlConfig>(controlBindings.getConfig());
@@ -115,6 +123,10 @@
 			onBuildPlace?.();
 			return;
 		}
+		if (voxelMode) {
+			onVoxelCompile?.();
+			return;
+		}
 		const touch = e.changedTouches[0];
 		if (!touch) return;
 		throwTouchId = touch.identifier;
@@ -124,7 +136,7 @@
 	}
 
 	function onThrowMove(e: TouchEvent) {
-		if (builderMode || throwTouchId === null) return;
+		if (builderMode || voxelMode || throwTouchId === null) return;
 		e.stopPropagation();
 		e.preventDefault();
 		for (const touch of Array.from(e.changedTouches)) {
@@ -140,7 +152,7 @@
 	}
 
 	function onThrowEnd(e: TouchEvent) {
-		if (builderMode || throwTouchId === null) return;
+		if (builderMode || voxelMode || throwTouchId === null) return;
 		e.stopPropagation();
 		for (const touch of Array.from(e.changedTouches)) {
 			if (touch.identifier === throwTouchId) {
@@ -281,6 +293,10 @@
 			onBuildRotate?.();
 			return;
 		}
+		if (nearBot) {
+			onInteract();
+			return;
+		}
 		if ((nearVehicle || mountedVehicle !== 'none') && onToggleMount) {
 			onToggleMount();
 			return;
@@ -291,6 +307,10 @@
 	function handleParrySlot() {
 		if (builderMode) {
 			onBuildDelete?.();
+			return;
+		}
+		if (voxelMode) {
+			onVoxelDecompile?.();
 			return;
 		}
 		onParry?.();
@@ -339,15 +359,17 @@
 		return `left: ${slot.xPct}%; top: ${slot.yPct}%; transform: translate(-50%, -50%) scale(${combinedScale});`;
 	}
 
-	const canInteract = $derived(builderMode || nearVehicle || mountedVehicle !== 'none' || hasNearest);
+	const canInteract = $derived(builderMode || nearBot || nearVehicle || mountedVehicle !== 'none' || hasNearest);
 	const interactLabel = $derived(
 		builderMode
 			? t('hud.rotateShort', appState.lang)
-			: mountedVehicle !== 'none'
-				? t('hud.dismountBtn', appState.lang)
-				: nearVehicle
-					? t('hud.mountBtn', appState.lang)
-					: t('hud.interact', appState.lang)
+			: nearBot
+				? t('bots.interact', appState.lang)
+				: mountedVehicle !== 'none'
+					? t('hud.dismountBtn', appState.lang)
+					: nearVehicle
+						? t('hud.mountBtn', appState.lang)
+						: t('hud.interact', appState.lang)
 	);
 </script>
 
@@ -498,7 +520,7 @@
 	type="button"
 	class="slot-btn throw-pad"
 	class:charging={throwTouchId !== null}
-	class:dimmed={!builderMode && !onPracticeStart}
+	class:dimmed={!builderMode && !voxelMode && !onPracticeStart}
 	style={slotStyle('throw')}
 	ontouchstart={onThrowStart}
 	ontouchmove={onThrowMove}
@@ -506,11 +528,15 @@
 	ontouchcancel={onThrowEnd}
 	onclick={() => {
 		if (builderMode) handleClickFallback(() => onBuildPlace?.());
+		else if (voxelMode) handleClickFallback(() => onVoxelCompile?.());
 	}}
 >
 	{#if builderMode}
 		<Plus size={17} />
 		<span>{t('builder.place', appState.lang)}</span>
+	{:else if voxelMode}
+		<Plus size={17} />
+		<span>{t('voxel.compile', appState.lang)}</span>
 	{:else}
 		<Disc size={16} />
 		<span>{t('hud.practiceThrow', appState.lang)}</span>
@@ -520,8 +546,8 @@
 <button
 	type="button"
 	class="slot-btn parry"
-	class:danger={builderMode}
-	class:dimmed={!builderMode && !onParry}
+	class:danger={builderMode || voxelMode}
+	class:dimmed={!builderMode && !voxelMode && !onParry}
 	style={slotStyle('parry')}
 	ontouchstart={(e) => handleMultiTouchAction(e, handleParrySlot)}
 	onclick={() => handleClickFallback(handleParrySlot)}
@@ -529,6 +555,9 @@
 	{#if builderMode}
 		<Trash2 size={16} />
 		<span>{t('builder.delete', appState.lang)}</span>
+	{:else if voxelMode}
+		<Trash2 size={16} />
+		<span>{t('voxel.decompile', appState.lang)}</span>
 	{:else}
 		<Shield size={16} />
 		<span>{t('arena3d.blockBtn', appState.lang)}</span>

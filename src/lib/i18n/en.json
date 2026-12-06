@@ -390,5 +390,78 @@
       "null-unit": "Null Unit",
       "cache-bench": "Cache Bench"
     }
+  },
+  "voxel": {
+    "compile": "COMPILE",
+    "decompile": "DECOMPILE",
+    "buffer": "Buffer",
+    "biomes": {
+      "ram-plains": "METROPOLIS CORE",
+      "heap-waste": "SUB-GRID TRANSIT",
+      "core-monoliths": "SPIRE DISTRICT",
+      "quarantine": "OBSIDIAN OUTLANDS",
+      "metropolis-core": "METROPOLIS CORE",
+      "skyway-corridor": "SKYWAY OVERPASS",
+      "spire-parkour": "SPIRE TERRACES",
+      "sanctuary-plaza": "SANCTUARY PLAZA"
+    },
+    "blocks": {
+      "anthracite": "Anthracite",
+      "pcbTrace": "PCB Trace",
+      "darkGlass": "Dark Glass",
+      "firewallShell": "Firewall",
+      "energyColumn": "Energy",
+      "archiveMonolith": "Monolith",
+      "corruptVoxel": "Corrupt"
+    }
+  },
+  "arch": {
+    "rotate": "ROT",
+    "modules": {
+      "lightBridge": "Elevated Light Bridge",
+      "firewallDome": "Glass Sanctuary Pavilion",
+      "energyPillar": "Monolith Light Pylon",
+      "glassDeck": "Backlit Glass Terrace",
+      "archRamp": "Obsidian Skyway Ramp",
+      "relayTower": "Monumental Signal Spire",
+      "dataArch": "Portal Light Arch"
+    },
+    "short": {
+      "lightBridge": "Bridge",
+      "firewallDome": "Shelter",
+      "energyPillar": "Tree",
+      "glassDeck": "Deck",
+      "archRamp": "Ramp",
+      "relayTower": "Tower",
+      "dataArch": "Arch"
+    }
+  },
+  "bots": {
+    "interact": "BOT [E]",
+    "follow": "Follow Me",
+    "unfollow": "Release",
+    "scan": "Scan Sector",
+    "quest": "Take Quest",
+    "trade": "3 Buffer → 60 CR",
+    "roles": {
+      "crawler-guide": "Guide Crawler",
+      "garbage-collector": "GC Maintainer",
+      "firewall-guard": "Firewall Guard",
+      "data-runner": "Packet Courier",
+      "cron-swarm": "Cron Swarm"
+    },
+    "quick": {
+      "guide": "+35 Energy · Sector scan beam online",
+      "runner": "6s +35% Speed Surge · +15 CR",
+      "gc": "Cache purged · +2 Buffer · +20 CR",
+      "guard": "12s Firewall Shield active · +10 CR",
+      "swarm": "+25 Energy · +1 Buffer · Micro Surge"
+    },
+    "quests": {
+      "purgePrisms": "Decompile Quarantine Prisms",
+      "compileModules": "Compile 3D Arch Modules",
+      "exploreBiome": "Reach Target Biome",
+      "courierBeacon": "Reach Data Beacon"
+    }
   }
 }

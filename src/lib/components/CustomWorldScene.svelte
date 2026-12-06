@@ -28,6 +28,8 @@
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
+	import { VOXEL_PALETTE_BLOCKS } from '$lib/engine/voxel/VoxelTypes';
+	import { PLAYABLE_ARCH_MODULES } from '$lib/engine/arch/ArchModuleCatalog';
 	import { soundEngine } from '$lib/audio/SoundEngine';
 	import {
 		CustomMapWorld,
@@ -121,7 +123,17 @@
 		nextAutoTeleporterTag: '1A',
 		infiniteWorld: false,
 		weatherState: 'clear',
-		daemonClass: 'none'
+		daemonClass: 'none',
+		voxelWorld: false,
+		selectedVoxelBlock: 2,
+		voxelBufferCount: 0,
+		voxelBiomeLabel: 'RAM-PLAINS',
+		archWorld: false,
+		selectedArchKind: 'light-bridge',
+		archRotationDeg: 0,
+		nearBotLabel: null,
+		activeBotCard: null,
+		activeQuest: null
 	});
 
 	const daemonClassChoices: Array<{ id: DaemonClass | 'none'; label: string }> = [
@@ -968,7 +980,7 @@
 	{/if}
 
 	{#if !hud.buildMode}
-		{#if (fpsLocked || hud.charging) && !appState.gameMenuOpen && !appState.portalModalOpen}
+		{#if (fpsLocked || hud.charging || hud.voxelWorld || hud.archWorld) && !appState.gameMenuOpen && !appState.portalModalOpen}
 			<div class="crosshair-wrap" aria-hidden="true">
 				<div class="crosshair-dot"></div>
 			</div>
@@ -992,6 +1004,110 @@
 					<span class="best-lap">BEST {hud.bestRaceSec.toFixed(2)}s</span>
 				{/if}
 			</div>
+		{/if}
+
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
+			<div class="voxel-status-strip" aria-live="polite">
+				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld}
+					<span class="voxel-biome-chip">{t(`voxel.biomes.${hud.voxelBiomeLabel.toLowerCase()}`, appState.lang)}</span>
+				{/if}
+				{#if hud.voxelWorld || hud.archWorld}
+					<span class="voxel-buffer-chip">{t('voxel.buffer', appState.lang)}: {hud.voxelBufferCount}</span>
+				{/if}
+				{#if hud.activeQuest}
+					<span class="quest-pill">
+						{t(hud.activeQuest.titleKey, appState.lang)}
+						{#if hud.activeQuest.targetBiome}
+							({t(`voxel.biomes.${hud.activeQuest.targetBiome}`, appState.lang)})
+						{:else}
+							{hud.activeQuest.progress}/{hud.activeQuest.target}
+						{/if}
+						{#if hud.activeQuest.distM !== null}
+							· {hud.activeQuest.distM}m
+						{/if}
+					</span>
+				{/if}
+			</div>
+		{/if}
+
+		{#if hud.activeBotCard}
+			<div class="bot-card" role="region" aria-label="Daemon Interaction">
+				<div class="bot-card-head">
+					<div>
+						<div class="bot-card-title">
+							{t(`bots.roles.${hud.activeBotCard.daemonClass}`, appState.lang)}
+							<span class="bot-pid">PID:{hud.activeBotCard.pid}</span>
+						</div>
+						<div class="bot-card-sub">{t(hud.activeBotCard.quickSummary, appState.lang)}</div>
+					</div>
+					<button type="button" class="bot-close-btn" onclick={() => world?.closeActiveBotCard()}>×</button>
+				</div>
+				<div class="bot-card-actions">
+					{#if hud.activeBotCard.canFollow}
+						<button
+							type="button"
+							class="bot-act-btn"
+							class:active={hud.activeBotCard.following}
+							onclick={() => world?.toggleActiveBotFollow()}
+						>
+							{hud.activeBotCard.following ? t('bots.unfollow', appState.lang) : t('bots.follow', appState.lang)}
+						</button>
+					{/if}
+					<button type="button" class="bot-act-btn" onclick={() => world?.triggerActiveBotScan()}>
+						{t('bots.scan', appState.lang)}
+					</button>
+					<button type="button" class="bot-act-btn accent" onclick={() => world?.acceptBotQuest('next')}>
+						{t('bots.quest', appState.lang)}
+					</button>
+					<button type="button" class="bot-act-btn" onclick={() => world?.tradeBotBuffer()}>
+						{t('bots.trade', appState.lang)}
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if hud.voxelWorld || hud.archWorld}
+			{#if hud.archWorld}
+				<div class="voxel-hotbar" role="toolbar" aria-label="Architectural Modules">
+					{#each PLAYABLE_ARCH_MODULES as mod, idx (mod.kind)}
+						<button
+							type="button"
+							class="arch-slot"
+							class:active={hud.selectedArchKind === mod.kind}
+							title={`${idx + 1}: ${t(mod.labelKey, appState.lang)}`}
+							onclick={() => world?.setSelectedArchKind(mod.kind)}
+						>
+							<span class="voxel-swatch" style:background={mod.color}></span>
+							<span class="arch-short">{t(mod.shortKey, appState.lang)}</span>
+							<span class="voxel-key">{idx + 1}</span>
+						</button>
+					{/each}
+					<button
+						type="button"
+						class="arch-rot-btn"
+						title="Rotate 90° [R]"
+						onclick={() => world?.rotateArchModule()}
+					>
+						<RotateCw size={13} />
+						<span>{hud.archRotationDeg}°</span>
+					</button>
+				</div>
+			{:else}
+				<div class="voxel-hotbar" role="toolbar" aria-label="Voxel Blocks">
+					{#each VOXEL_PALETTE_BLOCKS as blk, idx (blk.id)}
+						<button
+							type="button"
+							class="voxel-slot"
+							class:active={hud.selectedVoxelBlock === blk.id}
+							title={`${idx + 1}: ${t(blk.nameKey, appState.lang)}`}
+							onclick={() => world?.setSelectedVoxelBlock(blk.id)}
+						>
+							<span class="voxel-swatch" style:background={blk.color}></span>
+							<span class="voxel-key">{idx + 1}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
 		{/if}
 	{/if}
 
@@ -1018,7 +1134,7 @@
 			onCrouchHold={(held) => world?.setTouchCrouchHeld(held)}
 			onInteract={() => {
 				if (hud.buildMode) world?.handlePrimaryBuildAction();
-				else world?.toggleMountCycle();
+				else world?.triggerInteract();
 			}}
 			onLandscape={() => {}}
 			onPracticeStart={() => world?.startTouchCharge()}
@@ -1028,12 +1144,16 @@
 			onToggleVehicleCam={() => world?.toggleVehicleCamera()}
 			mountedVehicle={appState.mountedVehicle}
 			nearVehicle={appState.nearVehicle}
+			nearBot={Boolean(hud.nearBotLabel)}
 			onToggleMount={() => world?.toggleMountCycle()}
 			hasNearest={false}
 			builderMode={hud.buildMode}
 			onBuildPlace={() => world?.handlePrimaryBuildAction()}
 			onBuildDelete={() => world?.deleteAtGhost()}
 			onBuildRotate={() => world?.rotateSelection()}
+			voxelMode={(hud.voxelWorld || hud.archWorld) && !hud.buildMode}
+			onVoxelCompile={() => (hud.archWorld ? world?.compileAimedArchModule() : world?.compileAimedVoxel())}
+			onVoxelDecompile={() => (hud.archWorld ? world?.decompileAimedArchModule() : world?.decompileAimedVoxel())}
 		/>
 	{/if}
 </div>
@@ -1479,5 +1599,211 @@
 	.palette-dock.mobile-drawer {
 		bottom: 14px;
 		z-index: 50;
+	}
+
+	.voxel-status-strip {
+		position: absolute;
+		top: 12px;
+		left: 14px;
+		z-index: 35;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		pointer-events: none;
+	}
+
+	.voxel-biome-chip,
+	.voxel-buffer-chip {
+		padding: 4px 10px;
+		border-radius: 999px;
+		background: rgba(2, 12, 24, 0.85);
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		color: #9ff7ff;
+		font-size: 0.7rem;
+		letter-spacing: 0.04em;
+	}
+
+	.voxel-hotbar {
+		position: absolute;
+		bottom: 12px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 440;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 5px 8px;
+		border-radius: 10px;
+		background: rgba(2, 10, 20, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+	}
+
+	.voxel-slot {
+		position: relative;
+		width: 34px;
+		height: 34px;
+		border-radius: 6px;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(12, 22, 36, 0.9);
+		display: grid;
+		place-items: center;
+		cursor: pointer;
+		padding: 0;
+		transition: border-color 0.12s, transform 0.12s, box-shadow 0.12s;
+	}
+
+	.voxel-slot.active {
+		border-color: #00f0ff;
+		box-shadow: 0 0 10px rgba(0, 240, 255, 0.55);
+		transform: translateY(-2px);
+	}
+
+	.voxel-swatch {
+		width: 18px;
+		height: 18px;
+		border-radius: 3px;
+		border: 1px solid rgba(255, 255, 255, 0.25);
+	}
+
+	.voxel-key {
+		position: absolute;
+		bottom: 1px;
+		right: 3px;
+		font-size: 0.56rem;
+		color: rgba(255, 255, 255, 0.7);
+		line-height: 1;
+	}
+
+	.quest-pill {
+		padding: 4px 10px;
+		border-radius: 999px;
+		background: rgba(0, 36, 28, 0.88);
+		border: 1px solid rgba(0, 255, 157, 0.55);
+		color: #9effd8;
+		font-size: 0.7rem;
+	}
+
+	.bot-card {
+		position: absolute;
+		top: 48px;
+		left: 14px;
+		z-index: 445;
+		width: min(330px, calc(100vw - 28px));
+		padding: 10px 12px;
+		border-radius: 10px;
+		background: rgba(2, 12, 24, 0.92);
+		border: 1px solid rgba(0, 240, 255, 0.5);
+		box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.bot-card-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 8px;
+	}
+
+	.bot-card-title {
+		color: #9ff7ff;
+		font-size: 0.78rem;
+		font-weight: 700;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.bot-pid {
+		font-size: 0.66rem;
+		color: rgba(159, 247, 255, 0.65);
+	}
+
+	.bot-card-sub {
+		font-size: 0.7rem;
+		color: #00ff9d;
+		margin-top: 2px;
+	}
+
+	.bot-close-btn {
+		border: 1px solid rgba(255, 255, 255, 0.2);
+		background: rgba(255, 255, 255, 0.06);
+		color: #d8f8ff;
+		width: 24px;
+		height: 24px;
+		border-radius: 6px;
+		cursor: pointer;
+		line-height: 1;
+	}
+
+	.bot-card-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+	}
+
+	.bot-act-btn {
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		background: rgba(6, 24, 42, 0.85);
+		color: #cfefff;
+		border-radius: 6px;
+		padding: 5px 8px;
+		font-size: 0.68rem;
+		cursor: pointer;
+	}
+
+	.bot-act-btn.active {
+		border-color: #00ff9d;
+		color: #9effd8;
+		background: rgba(0, 48, 36, 0.85);
+	}
+
+	.bot-act-btn.accent {
+		border-color: #ffaa00;
+		color: #ffd88a;
+	}
+
+	.arch-slot {
+		position: relative;
+		min-width: 44px;
+		height: 36px;
+		border-radius: 6px;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(10, 20, 34, 0.9);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+		cursor: pointer;
+		padding: 2px 6px;
+	}
+
+	.arch-slot.active {
+		border-color: #00f0ff;
+		box-shadow: 0 0 10px rgba(0, 240, 255, 0.55);
+		transform: translateY(-2px);
+	}
+
+	.arch-short {
+		font-size: 0.58rem;
+		color: #cfefff;
+		line-height: 1;
+	}
+
+	.arch-rot-btn {
+		height: 36px;
+		border-radius: 6px;
+		border: 1px solid rgba(255, 230, 0, 0.45);
+		background: rgba(34, 30, 6, 0.88);
+		color: #ffe875;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0 8px;
+		font-size: 0.66rem;
+		cursor: pointer;
 	}
 </style>

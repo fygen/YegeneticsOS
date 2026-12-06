@@ -29,6 +29,8 @@ export interface DaemonAgentState {
 	cleanedCount: number;
 	handshakeTimer: number;
 	statusLabel: string;
+	followUser?: boolean;
+	sectorKey?: string;
 }
 
 export interface DaemonStepContext {
@@ -41,6 +43,7 @@ export interface DaemonStepContext {
 	footprints: readonly SessionFootprintNode[];
 	shelterPos?: { x: number; z: number } | null;
 	bounds?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
+	sampleGroundY?: (x: number, z: number) => number;
 }
 
 export function classifyProximity(dist: number): ProximityZone {
@@ -139,6 +142,11 @@ export function stepDaemonAgent(
 				agent.statusLabel = '90° REROUTE';
 				const stepAngle = Math.round((Math.atan2(-dxU, -dzU) + Math.PI * 0.5) / (Math.PI * 0.5)) * (Math.PI * 0.5);
 				agent.yaw = stepAngle;
+			} else if (Math.hypot(agent.x - agent.homeX, agent.z - agent.homeZ) > 26) {
+				// Tether back into home sector corridor so runners never drift off infinitely
+				agent.yaw = Math.atan2(-(agent.homeX - agent.x), -(agent.homeZ - agent.z));
+				agent.state = 'DISPATCH';
+				agent.statusLabel = 'PATROL RETURN';
 			} else if (agent.stateTimer <= 0) {
 				const prevCard = Math.round(agent.yaw / (Math.PI * 0.5)) * (Math.PI * 0.5);
 				const turnDir = Math.floor(agent.phase * 3) % 2 === 0 ? 1 : -1;
@@ -152,51 +160,60 @@ export function stepDaemonAgent(
 			agent.z += -Math.cos(agent.yaw) * agent.speed * clampedDt;
 		}
 	} else if (agent.daemonClass === 'garbage-collector') {
-		// Seeks nearest User Session Footprint to purge; yields politely aside when User approaches closely
-		let nearestFp: SessionFootprintNode | null = null;
-		let bestFpDist = 26;
-		for (let i = 0; i < ctx.footprints.length; i++) {
-			const fp = ctx.footprints[i];
-			const d = Math.hypot(fp.x - agent.x, fp.z - agent.z);
-			if (d < bestFpDist) {
-				bestFpDist = d;
-				nearestFp = fp;
-			}
-		}
-
-		if (distU < 3.4 && distU > 0.05) {
-			// Politely step aside to respect External User priority
-			agent.state = 'IDLE';
-			agent.statusLabel = 'YIELDING TO USER';
-			const awayX = -dxU / distU;
-			const awayZ = -dzU / distU;
-			agent.x += awayX * 3.8 * clampedDt;
-			agent.z += awayZ * 3.8 * clampedDt;
-		} else if (nearestFp) {
-			agent.state = 'EXECUTE';
+		if (agent.followUser && distU > 3.8 && distU > 0.05) {
+			agent.state = 'SYNC';
 			agent.alert = false;
-			agent.statusLabel = 'PURGING CACHE';
-			const tx = nearestFp.x - agent.x;
-			const tz = nearestFp.z - agent.z;
-			const d = Math.hypot(tx, tz);
-			if (d < 1.2) {
-				clearedFootprintId = nearestFp.id;
-				agent.cleanedCount += 1;
-				agent.state = 'SYNC';
-				agent.stateTimer = 0.7;
-				agent.statusLabel = `GC +${agent.cleanedCount}`;
-			} else {
-				agent.yaw = Math.atan2(-tx, -tz);
-				agent.x += (tx / d) * 4.6 * clampedDt;
-				agent.z += (tz / d) * 4.6 * clampedDt;
-			}
+			agent.statusLabel = 'ESCORT GC';
+			agent.yaw = Math.atan2(-dxU, -dzU);
+			agent.x += (dxU / distU) * 5.8 * clampedDt;
+			agent.z += (dzU / distU) * 5.8 * clampedDt;
 		} else {
-			agent.state = ctx.ddosActive ? 'DISPATCH' : 'IDLE';
-			agent.statusLabel = ctx.ddosActive ? 'GRID REPAIR' : 'GC STANDBY';
-			const px = agent.homeX + Math.cos(agent.phase * 0.45) * 6.5;
-			const pz = agent.homeZ + Math.sin(agent.phase * 0.45) * 6.5;
-			agent.x += (px - agent.x) * Math.min(1, clampedDt * 1.6);
-			agent.z += (pz - agent.z) * Math.min(1, clampedDt * 1.6);
+			// Seeks nearest User Session Footprint to purge; yields politely aside when User approaches closely
+			let nearestFp: SessionFootprintNode | null = null;
+			let bestFpDist = 26;
+			for (let i = 0; i < ctx.footprints.length; i++) {
+				const fp = ctx.footprints[i];
+				const d = Math.hypot(fp.x - agent.x, fp.z - agent.z);
+				if (d < bestFpDist) {
+					bestFpDist = d;
+					nearestFp = fp;
+				}
+			}
+
+			if (distU < 3.4 && distU > 0.05) {
+				// Politely step aside to respect External User priority
+				agent.state = 'IDLE';
+				agent.statusLabel = 'YIELDING TO USER';
+				const awayX = -dxU / distU;
+				const awayZ = -dzU / distU;
+				agent.x += awayX * 3.8 * clampedDt;
+				agent.z += awayZ * 3.8 * clampedDt;
+			} else if (nearestFp) {
+				agent.state = 'EXECUTE';
+				agent.alert = false;
+				agent.statusLabel = 'PURGING CACHE';
+				const tx = nearestFp.x - agent.x;
+				const tz = nearestFp.z - agent.z;
+				const d = Math.hypot(tx, tz);
+				if (d < 1.2) {
+					clearedFootprintId = nearestFp.id;
+					agent.cleanedCount += 1;
+					agent.state = 'SYNC';
+					agent.stateTimer = 0.7;
+					agent.statusLabel = `GC +${agent.cleanedCount}`;
+				} else {
+					agent.yaw = Math.atan2(-tx, -tz);
+					agent.x += (tx / d) * 4.6 * clampedDt;
+					agent.z += (tz / d) * 4.6 * clampedDt;
+				}
+			} else {
+				agent.state = ctx.ddosActive ? 'DISPATCH' : 'IDLE';
+				agent.statusLabel = ctx.ddosActive ? 'GRID REPAIR' : 'GC STANDBY';
+				const px = agent.homeX + Math.cos(agent.phase * 0.45) * 6.5;
+				const pz = agent.homeZ + Math.sin(agent.phase * 0.45) * 6.5;
+				agent.x += (px - agent.x) * Math.min(1, clampedDt * 1.6);
+				agent.z += (pz - agent.z) * Math.min(1, clampedDt * 1.6);
+			}
 		}
 	} else if (agent.daemonClass === 'firewall-guard') {
 		// Patrols perimeter; MID/NEAR scans User; ANOMALY or DDoS triggers RED Alert
@@ -225,18 +242,19 @@ export function stepDaemonAgent(
 			}
 		}
 	} else if (agent.daemonClass === 'crawler-guide') {
-		// Escorts peaceful OBSERVER User in MID/NEAR range at a respectful 4.2m hover offset
+		// Escorts User closely when followUser is toggled, or peacefully in MID/NEAR range
 		agent.alert = false;
-		if (zone !== 'FAR' && intent === 'OBSERVER') {
+		if (agent.followUser || (zone !== 'FAR' && intent === 'OBSERVER')) {
 			agent.yaw = Math.atan2(-dxU, -dzU);
-			if (distU > 4.4) {
+			if (distU > (agent.followUser ? 3.8 : 4.4)) {
 				agent.state = 'DISPATCH';
-				agent.statusLabel = 'APPROACHING USER';
-				agent.x += (dxU / distU) * 4.8 * clampedDt;
-				agent.z += (dzU / distU) * 4.8 * clampedDt;
+				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'APPROACHING USER';
+				const followSpd = agent.followUser ? 7.2 : 4.8;
+				agent.x += (dxU / distU) * followSpd * clampedDt;
+				agent.z += (dzU / distU) * followSpd * clampedDt;
 			} else {
 				agent.state = 'SYNC';
-				agent.statusLabel = 'GUIDE ESCORT';
+				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'GUIDE ESCORT';
 			}
 		} else {
 			agent.state = 'IDLE';
@@ -296,6 +314,18 @@ export function stepDaemonAgent(
 		} else if (agent.z > ctx.bounds.maxZ - 1.5) {
 			agent.z = ctx.bounds.maxZ - 1.5;
 			agent.yaw += Math.PI * 0.5;
+		}
+	}
+
+	// Snap cleanly onto sculpted continuous terrain height (plus hover altitude for aerial units)
+	if (ctx.sampleGroundY) {
+		const groundY = ctx.sampleGroundY(agent.x, agent.z);
+		if (agent.daemonClass === 'crawler-guide') {
+			agent.y = groundY + 1.85 + Math.sin(agent.phase * 2.1) * 0.24;
+		} else if (agent.daemonClass === 'cron-swarm') {
+			agent.y = groundY + 2.35 + Math.sin(agent.phase * 2.5) * 0.32;
+		} else {
+			agent.y += (groundY - agent.y) * Math.min(1, clampedDt * 12);
 		}
 	}
 

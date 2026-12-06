@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { computeObstacleSurfaceY, doesVerticalRangeOverlap, type BoxObstacle } from '$lib/engine/SlopeMath';
+import type { VoxelCollider } from '$lib/three/ControlsManager';
 import type { GravityMode, VehicleKind } from '$lib/types';
 
 export interface VehicleEntity {
@@ -58,6 +59,7 @@ export class PulseCycleManager {
 	private cameraMode: 'third' | 'first' = 'third';
 	private idSeq = 0;
 	private boostSoundCooldown = 0;
+	private voxelCollider: VoxelCollider | null = null;
 
 	// Shared geometries across all vehicles
 	private hullGeo = new THREE.BoxGeometry(0.76, 0.48, 2.25);
@@ -251,6 +253,10 @@ export class PulseCycleManager {
 
 	getCameraMode(): 'third' | 'first' {
 		return this.cameraMode;
+	}
+
+	setVoxelCollider(collider: VoxelCollider | null) {
+		this.voxelCollider = collider;
 	}
 
 	toggleCameraMode(): 'third' | 'first' {
@@ -577,6 +583,18 @@ export class PulseCycleManager {
 				return true;
 			}
 		}
+		if (this.voxelCollider) {
+			const vr = 0.55;
+			const iy = Math.floor(y + 1.08);
+			if (
+				this.voxelCollider.isSolid(x - vr, iy, z - vr) ||
+				this.voxelCollider.isSolid(x + vr, iy, z - vr) ||
+				this.voxelCollider.isSolid(x - vr, iy, z + vr) ||
+				this.voxelCollider.isSolid(x + vr, iy, z + vr)
+			) {
+				return true;
+			}
+		}
 		return false;
 	}
 
@@ -586,7 +604,7 @@ export class PulseCycleManager {
 		y: number,
 		obstacles: BoxObstacle[]
 	): { y: number; onSlope: boolean; slopeRatio: number; slopeTopY: number } {
-		let best = 0;
+		let best = this.voxelCollider ? this.voxelCollider.getSupportY(x, z, y, 0.4) : 0;
 		let onSlope = false;
 		let slopeRatio = 0.45;
 		let slopeTopY = 0;

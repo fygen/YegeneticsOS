@@ -1,6 +1,22 @@
 import type { DaemonClass, EcosystemBiome, MapBlockBehavior } from '../types.ts';
+import type { ArchModuleDef, ArchModuleKind } from './arch/ArchTerrainMath.ts';
 import type { BotSpawnSpec } from './ActorSkillKit.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
+
+const VALID_ARCH_KINDS = new Set<ArchModuleKind>([
+	'light-bridge',
+	'firewall-dome',
+	'energy-pillar',
+	'glass-deck',
+	'arch-ramp',
+	'relay-tower',
+	'data-arch',
+	'vault-tunnel',
+	'corrupt-prism',
+	'skyscraper-spire',
+	'skyway-span',
+	'glass-safehouse'
+]);
 
 export const MAX_MAP_OBJECTS = 2000;
 export const MAX_MAP_BOTS = 6;
@@ -108,6 +124,11 @@ export interface WorldMapSchema {
 	seed?: number;
 	biome?: EcosystemBiome;
 	removedProceduralIds?: string[];
+	voxelWorld?: boolean;
+	voxelDeltas?: Array<[number, number, number, number]>;
+	archWorld?: boolean;
+	archModules?: ArchModuleDef[];
+	removedArchIds?: string[];
 	bounds: {
 		minX: number;
 		maxX: number;
@@ -323,6 +344,52 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 	const removedProceduralIds = Array.isArray(obj.removedProceduralIds)
 		? obj.removedProceduralIds.filter((s): s is string => typeof s === 'string' && s.length <= 48).slice(0, 2000)
 		: undefined;
+	const voxelWorld = obj.voxelWorld === true ? true : undefined;
+	const voxelDeltas: Array<[number, number, number, number]> | undefined = Array.isArray(obj.voxelDeltas)
+		? obj.voxelDeltas
+				.filter(
+					(d): d is [number, number, number, number] =>
+						Array.isArray(d) &&
+						d.length === 4 &&
+						isFiniteNum(d[0]) &&
+						isFiniteNum(d[1]) &&
+						isFiniteNum(d[2]) &&
+						isFiniteNum(d[3])
+				)
+				.map((d) => [Math.floor(d[0]), Math.floor(d[1]), Math.floor(d[2]), d[3] >>> 0] as [number, number, number, number])
+				.slice(0, 8000)
+		: undefined;
+	const archWorld = obj.archWorld === true ? true : undefined;
+	const archModules: ArchModuleDef[] | undefined = Array.isArray(obj.archModules)
+		? obj.archModules
+				.filter((m): m is ArchModuleDef => {
+					const r = m as Record<string, unknown> | null;
+					return Boolean(
+						r &&
+							typeof r.id === 'string' &&
+							typeof r.kind === 'string' &&
+							VALID_ARCH_KINDS.has(r.kind as ArchModuleKind) &&
+							isFiniteNum(r.x) &&
+							isFiniteNum(r.y) &&
+							isFiniteNum(r.z) &&
+							isFiniteNum(r.ry)
+					);
+				})
+				.map((m) => ({
+					id: m.id.slice(0, 48),
+					kind: m.kind,
+					x: m.x,
+					y: m.y,
+					z: m.z,
+					ry: m.ry,
+					...(typeof m.color === 'string' ? { color: m.color } : {}),
+					...(m.procedural ? { procedural: true } : {})
+				}))
+				.slice(0, 1500)
+		: undefined;
+	const removedArchIds = Array.isArray(obj.removedArchIds)
+		? obj.removedArchIds.filter((s): s is string => typeof s === 'string' && s.length <= 48).slice(0, 1500)
+		: undefined;
 
 	return {
 		ok: true,
@@ -336,6 +403,11 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			...(seed !== undefined ? { seed } : {}),
 			...(biome ? { biome } : {}),
 			...(removedProceduralIds && removedProceduralIds.length ? { removedProceduralIds } : {}),
+			...(voxelWorld ? { voxelWorld } : {}),
+			...(voxelDeltas && voxelDeltas.length ? { voxelDeltas } : {}),
+			...(archWorld ? { archWorld } : {}),
+			...(archModules && archModules.length ? { archModules } : {}),
+			...(removedArchIds && removedArchIds.length ? { removedArchIds } : {}),
 			bounds: {
 				minX: b.minX,
 				maxX: b.maxX,

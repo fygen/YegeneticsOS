@@ -1,10 +1,14 @@
+import type { ArchModuleDef } from './arch/ArchTerrainMath.ts';
 import { MAX_MAP_OBJECTS, validateWorldMap, type MapObjectDef, type WorldMapSchema } from './WorldMapSchema.ts';
 
 export type MapLiveOp =
 	| { op: 'add-obj'; obj: MapObjectDef }
 	| { op: 'del-obj'; index: number }
 	| { op: 'set-snapshot'; map: WorldMapSchema }
-	| { op: 'coop-perm'; allowGuestBuild: boolean };
+	| { op: 'coop-perm'; allowGuestBuild: boolean }
+	| { op: 'voxel-set'; x: number; y: number; z: number; val: number }
+	| { op: 'arch-add'; module: ArchModuleDef }
+	| { op: 'arch-del'; id: string; isProcedural?: boolean };
 
 export interface MapLiveOpPacket {
 	mapId: string;
@@ -74,6 +78,57 @@ export function applyMapLiveOp(
 			map: {
 				...map,
 				objects: nextObjs
+			}
+		};
+	}
+
+	if (op.op === 'voxel-set') {
+		if (!Number.isFinite(op.x) || !Number.isFinite(op.y) || !Number.isFinite(op.z) || !Number.isFinite(op.val)) {
+			return { changed: false, map };
+		}
+		const ix = Math.floor(op.x);
+		const iy = Math.floor(op.y);
+		const iz = Math.floor(op.z);
+		const iv = op.val >>> 0;
+		const existing = map.voxelDeltas ? map.voxelDeltas.slice() : [];
+		const filtered = existing.filter((d) => d[0] !== ix || d[1] !== iy || d[2] !== iz);
+		if (filtered.length >= 8000) filtered.shift();
+		filtered.push([ix, iy, iz, iv]);
+		return {
+			changed: false,
+			map: {
+				...map,
+				voxelDeltas: filtered
+			}
+		};
+	}
+
+	if (op.op === 'arch-add') {
+		const list = map.archModules ? map.archModules.filter((m) => m.id !== op.module.id) : [];
+		if (list.length >= 1500) list.shift();
+		list.push({ ...op.module, procedural: false });
+		return {
+			changed: false,
+			map: {
+				...map,
+				archModules: list
+			}
+		};
+	}
+
+	if (op.op === 'arch-del') {
+		const archModules = map.archModules ? map.archModules.filter((m) => m.id !== op.id) : undefined;
+		const removed = map.removedArchIds ? map.removedArchIds.slice() : [];
+		if (op.isProcedural && !removed.includes(op.id)) {
+			if (removed.length >= 1500) removed.shift();
+			removed.push(op.id);
+		}
+		return {
+			changed: false,
+			map: {
+				...map,
+				...(archModules ? { archModules } : {}),
+				...(removed.length ? { removedArchIds: removed } : {})
 			}
 		};
 	}

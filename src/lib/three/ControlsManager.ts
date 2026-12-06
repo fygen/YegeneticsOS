@@ -11,6 +11,11 @@ import type { GravityMode } from '$lib/types';
 
 export { computeObstacleSurfaceY, type BoxObstacle };
 
+export interface VoxelCollider {
+	isSolid(wx: number, wy: number, wz: number): boolean;
+	getSupportY(x: number, z: number, feetY: number, radius?: number): number;
+}
+
 export interface ControlsCallbacks {
 	onInteract?: () => void;
 	onFpsChange?: (locked: boolean) => void;
@@ -106,6 +111,8 @@ export class ControlsManager {
 	private flyMode = false;
 	private externalFloorY = 0;
 	private infiniteBounds = false;
+	private voxelCollider: VoxelCollider | null = null;
+	private minFloorY = 0;
 
 	constructor(camera: THREE.PerspectiveCamera, domContainer: HTMLElement, callbacks: ControlsCallbacks = {}) {
 		this.camera = camera;
@@ -134,6 +141,11 @@ export class ControlsManager {
 
 	setInfiniteBounds(infinite: boolean) {
 		this.infiniteBounds = infinite;
+	}
+
+	setVoxelCollider(collider: VoxelCollider | null, minFloorY = 0) {
+		this.voxelCollider = collider;
+		this.minFloorY = minFloorY;
 	}
 
 	setMultipliers(speedMul: number, jumpMul: number) {
@@ -321,7 +333,7 @@ export class ControlsManager {
 			this.camera.position.z = this.infiniteBounds ? nz : Math.max(this.minZBound, Math.min(this.maxZBound, nz));
 		}
 		if (dy !== 0) {
-			this.feetY = Math.max(0, this.feetY + dy);
+			this.feetY = Math.max(this.minFloorY, this.feetY + dy);
 			this.camera.position.y = this.feetY + this.currentEyeHeight;
 		}
 	}
@@ -628,7 +640,11 @@ export class ControlsManager {
 			const nextX = this.camera.position.x + dx;
 			const hitX = this.findCollidingObstacle(nextX, this.camera.position.z, this.feetY);
 			if (!hitX) {
-				this.camera.position.x = this.infiniteBounds ? nextX : Math.max(this.minXBound, Math.min(this.maxXBound, nextX));
+				const stepX = this.tryVoxelStep(nextX, this.camera.position.z);
+				if (stepX.allowed) {
+					this.camera.position.x = this.infiniteBounds ? nextX : Math.max(this.minXBound, Math.min(this.maxXBound, nextX));
+					if (stepX.steppedY !== null) this.feetY = stepX.steppedY;
+				}
 			} else {
 				this.tryAutoMantle(hitX);
 			}
@@ -636,7 +652,11 @@ export class ControlsManager {
 			const nextZ = this.camera.position.z + dz;
 			const hitZ = this.findCollidingObstacle(this.camera.position.x, nextZ, this.feetY);
 			if (!hitZ) {
-				this.camera.position.z = this.infiniteBounds ? nextZ : Math.max(this.minZBound, Math.min(this.maxZBound, nextZ));
+				const stepZ = this.tryVoxelStep(this.camera.position.x, nextZ);
+				if (stepZ.allowed) {
+					this.camera.position.z = this.infiniteBounds ? nextZ : Math.max(this.minZBound, Math.min(this.maxZBound, nextZ));
+					if (stepZ.steppedY !== null) this.feetY = stepZ.steppedY;
+				}
 			} else {
 				this.tryAutoMantle(hitZ);
 			}
@@ -648,7 +668,7 @@ export class ControlsManager {
 				this.callbacks.onGlideChange?.(false);
 			}
 			const climb = this.getFlyVerticalInput();
-			this.feetY = Math.max(0, Math.min(64, this.feetY + climb * 12.5 * clampedDt));
+			this.feetY = Math.max(this.minFloorY, Math.min(64, this.feetY + climb * 12.5 * clampedDt));
 			this.velY = 0;
 			this.grounded = false;
 			this.camera.position.y = this.feetY + this.currentEyeHeight;
@@ -693,6 +713,10 @@ export class ControlsManager {
 							break;
 						}
 					}
+				}
+				if (this.voxelCollider && this.collidesVoxelAtHeight(px, pz, this.feetY + actorHeight - 0.1)) {
+					this.feetY = Math.floor(prevFeetY + 0.05);
+					this.velY = 0;
 				}
 			}
 
@@ -740,8 +764,44 @@ export class ControlsManager {
 		}
 	}
 
+	private collidesVoxelAtHeight(x: number, z: number, wy: number): boolean {
+		if (!this.voxelCollider) return false;
+		const r = 0.36;
+		const iy = Math.floor(wy);
+		return (
+			this.voxelCollider.isSolid(x - r, iy, z - r) ||
+			this.voxelCollider.isSolid(x + r, iy, z - r) ||
+			this.voxelCollider.isSolid(x - r, iy, z + r) ||
+			this.voxelCollider.isSolid(x + r, iy, z + r)
+		);
+	}
+
+	private tryVoxelStep(x: number, z: number): { allowed: boolean; steppedY: number | null } {
+		if (!this.voxelCollider) return { allowed: true, steppedY: null };
+		const bodyBlocked =
+			this.collidesVoxelAtHeight(x, z, this.feetY + 0.25) ||
+			this.collidesVoxelAtHeight(x, z, this.feetY + 1.15);
+		if (!bodyBlocked) return { allowed: true, steppedY: null };
+
+		// 1-block smooth auto-step when grounded and headroom is open
+		if (this.grounded) {
+			const stepY = Math.floor(this.feetY + 0.1) + 1;
+			if (
+				stepY - this.feetY <= 1.05 &&
+				!this.collidesVoxelAtHeight(x, z, stepY + 0.2) &&
+				!this.collidesVoxelAtHeight(x, z, stepY + 1.2)
+			) {
+				return { allowed: true, steppedY: stepY };
+			}
+		}
+		return { allowed: false, steppedY: null };
+	}
+
 	private getSupportY(x: number, z: number, feetY: number): number {
-		let bestY = this.externalFloorY;
+		let bestY = Math.max(this.externalFloorY, this.minFloorY);
+		if (this.voxelCollider) {
+			bestY = Math.max(bestY, this.voxelCollider.getSupportY(x, z, feetY, 0.28));
+		}
 		const margin = 0.28;
 		for (let i = 0; i < this.obstacles.length; i++) {
 			const obs = this.obstacles[i];

@@ -81,4 +81,15 @@ test('Phase 6B WorldMapSchema ecosystem props, infinite metadata & Dino-Run / Cy
 	assert.ok(city.objects.some((o) => o.t === 'firewall-bldg'));
 	assert.ok(city.objects.some((o) => o.t === 'data-bus'));
 	assert.ok((city.bots?.length ?? 0) >= 5);
+
+	// Verify Phase 6B ecosystem prop schemas remain valid in hybrid/custom maps
+	const propCheck = validateWorldMap({
+		...city,
+		objects: [
+			{ t: 'gc-tree', x: 6, y: 1, z: 6, sx: 2, sy: 6, sz: 2, ry: 0 },
+			{ t: 'firewall-bldg', x: -8, y: 1, z: 6, sx: 8, sy: 6, sz: 8, ry: 0 },
+			{ t: 'data-bus', x: 0, y: 1, z: -8, sx: 10, sy: 1, sz: 2, ry: 0 }
+		]
+	});
+	assert.equal(propCheck.ok, true);
 });
