@@ -99,6 +99,15 @@ export type ChunkInteractiveSpec =
 			z: number;
 			energyCost: number;
 			chunkKey: string;
+	  }
+	| {
+			kind: 'code-terminal';
+			id: string;
+			label: string;
+			x: number;
+			y: number;
+			z: number;
+			chunkKey: string;
 	  };
 
 const BIOME_PROFILES: Record<CyberCityDistrict, BiomeAtmosphereProfile> = {
@@ -563,6 +572,15 @@ export function getChunkInteractiveSpecs(
 				z: 9.2,
 				energyCost: 25,
 				chunkKey: k
+			},
+			{
+				kind: 'code-terminal',
+				id: 'code_0_0',
+				label: 'PLAZA DEBUG TERMINAL',
+				x: 4.2,
+				y: 0,
+				z: -2.0,
+				chunkKey: k
 			}
 		];
 	}
@@ -690,6 +708,15 @@ export function getChunkInteractiveSpecs(
 			energyCost: 15,
 			chunkKey: k
 		});
+		specs.push({
+			kind: 'code-terminal',
+			id: `code_slum_${cx}_${cz}`,
+			label: 'UNDERGRID PATCH NODE',
+			x: ox - side * 3.8,
+			y: 0,
+			z: oz + 2.0,
+			chunkKey: k
+		});
 		return specs;
 	}
 
@@ -726,6 +753,15 @@ export function getChunkInteractiveSpecs(
 			y: 0,
 			z: oz - 6.0,
 			energyCost: 15,
+			chunkKey: k
+		});
+		specs.push({
+			kind: 'code-terminal',
+			id: `code_blk_${cx}_${cz}`,
+			label: 'BLACKOUT KERNEL TERMINAL',
+			x: ox + side * 4.5,
+			y: 0,
+			z: oz + 6.5,
 			chunkKey: k
 		});
 		return specs;

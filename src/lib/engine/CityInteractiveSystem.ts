@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { EcosystemBiome } from '$lib/types';
 import {
+	createCodeRepairChallenge,
+	runCodeRepairTests,
+	type CodeRepairChallengeState
+} from './CodeRepairChallenge';
+import {
 	createCircuitPuzzle,
 	createWorldConduitChain,
 	rotatePuzzleCell,
@@ -87,6 +92,11 @@ export type CityInteractOutcome =
 			x: number;
 			y: number;
 			z: number;
+	  }
+	| {
+			type: 'open-code-terminal';
+			challenge: CodeRepairChallengeState;
+			chunkKey: string;
 	  };
 
 interface ChunkVisualBundle {
@@ -137,6 +147,11 @@ interface ChunkVisualBundle {
 		bulbMat: THREE.MeshBasicMaterial;
 		coneMesh: THREE.Mesh;
 	}>;
+	terminalVisuals: Array<{
+		spec: Extract<ChunkInteractiveSpec, { kind: 'code-terminal' }>;
+		screenMat: THREE.MeshBasicMaterial;
+		screenMesh: THREE.Mesh;
+	}>;
 	disposables: Array<{ dispose: () => void }>;
 }
 
@@ -152,6 +167,7 @@ export class CityInteractiveSystem {
 	// Persistent state across chunk streaming
 	private conduitChains = new Map<string, WorldConduitChainState>();
 	private puzzles = new Map<string, CircuitPuzzleState>();
+	private codeChallenges = new Map<string, CodeRepairChallengeState>();
 	private completedConduits = new Set<string>();
 	private repairedCircuits = new Set<string>();
 	private alignedAntennas = new Set<string>();
@@ -227,6 +243,7 @@ export class CityInteractiveSystem {
 			antennaVisuals: [],
 			wellVisuals: [],
 			lampVisuals: [],
+			terminalVisuals: [],
 			disposables
 		};
 
@@ -429,6 +446,29 @@ export class CityInteractiveSystem {
 				bGroup.add(pole, bulb, coneMesh);
 				disposables.push(bulbMat, coneMat);
 				bundle.lampVisuals.push({ spec: sp, bulbMat, coneMesh });
+			} else if (sp.kind === 'code-terminal') {
+				if (!this.codeChallenges.has(sp.id)) {
+					this.codeChallenges.set(
+						sp.id,
+						createCodeRepairChallenge(sp.id, hashChunkCoords(seed + 1301, cx, cz), sp.chunkKey)
+					);
+				}
+				const chal = this.codeChallenges.get(sp.id)!;
+				const desk = new THREE.Mesh(this.pedGeo, this.darkMat);
+				desk.position.set(sp.x, sp.y + 0.5, sp.z);
+				desk.scale.set(1.25, 1.25, 0.9);
+
+				const screenMat = new THREE.MeshBasicMaterial({
+					color: chal.solved ? 0x00ff9d : 0xffaa00
+				});
+				const screenMesh = new THREE.Mesh(this.dishGeo, screenMat);
+				screenMesh.position.set(sp.x, sp.y + 1.45, sp.z);
+				screenMesh.scale.set(0.68, 3.6, 0.14);
+				screenMesh.rotation.x = -0.35;
+
+				bGroup.add(desk, screenMesh);
+				disposables.push(screenMat);
+				bundle.terminalVisuals.push({ spec: sp, screenMat, screenMesh });
 			}
 		}
 
@@ -579,6 +619,22 @@ export class CityInteractiveSystem {
 					};
 				}
 			}
+
+			for (const tv of bundle.terminalVisuals) {
+				const chal = this.codeChallenges.get(tv.spec.id);
+				if (chal?.solved) continue;
+				const dSq = (feetPos.x - tv.spec.x) ** 2 + (feetPos.z - tv.spec.z) ** 2;
+				if (dSq < 15 && Math.abs(feetPos.y - tv.spec.y) < 3.5 && dSq < bestDistSq) {
+					bestDistSq = dSq;
+					nearestPrompt = {
+						id: tv.spec.id,
+						kind: 'code-terminal',
+						label: `[E] ${tv.spec.label} · TEST ÇALIŞTIR`,
+						energyCost: 0,
+						canAfford: true
+					};
+				}
+			}
 		}
 
 		return { activeShaft, nearestPrompt };
@@ -726,6 +782,18 @@ export class CityInteractiveSystem {
 					};
 				}
 			}
+
+			if (nearestPrompt.kind === 'code-terminal') {
+				const tv = bundle.terminalVisuals.find((x) => x.spec.id === nearestPrompt.id);
+				const chal = this.codeChallenges.get(nearestPrompt.id);
+				if (tv && chal) {
+					return {
+						type: 'open-code-terminal',
+						challenge: chal,
+						chunkKey: tv.spec.chunkKey
+					};
+				}
+			}
 		}
 
 		return { type: 'none' };
@@ -747,6 +815,48 @@ export class CityInteractiveSystem {
 			}
 		}
 		return { puzzle: next, newlySolved: false };
+	}
+
+	runCodeTerminalTests(
+		terminalId: string,
+		submittedLine: string
+	): { challenge: CodeRepairChallengeState | null; newlySolved: boolean; chunkKey?: string } {
+		const prev = this.codeChallenges.get(terminalId);
+		if (!prev) return { challenge: null, newlySolved: false };
+		const wasSolved = prev.solved;
+		const next = runCodeRepairTests(prev, submittedLine);
+		this.codeChallenges.set(terminalId, next);
+		if (!wasSolved && next.allPassed) {
+			for (const b of this.bundles.values()) {
+				const tv = b.terminalVisuals.find((x) => x.spec.id === terminalId);
+				if (tv) {
+					tv.screenMat.color.setHex(0x00ff9d);
+					this.unlockChunkVisuals(b.chunkKey);
+					return { challenge: next, newlySolved: true, chunkKey: b.chunkKey };
+				}
+			}
+		}
+		return { challenge: next, newlySolved: false };
+	}
+
+	igniteNearestLampAt(x: number, z: number, maxRange = 24): { lit: boolean; x?: number; z?: number } {
+		let best: { id: string; x: number; z: number; mat: THREE.MeshBasicMaterial; cone: THREE.Mesh } | null = null;
+		let bestDSq = maxRange * maxRange;
+		for (const b of this.bundles.values()) {
+			for (const lv of b.lampVisuals) {
+				if (this.litLamps.has(lv.spec.id)) continue;
+				const dSq = (lv.spec.x - x) ** 2 + (lv.spec.z - z) ** 2;
+				if (dSq < bestDSq) {
+					bestDSq = dSq;
+					best = { id: lv.spec.id, x: lv.spec.x, z: lv.spec.z, mat: lv.bulbMat, cone: lv.coneMesh };
+				}
+			}
+		}
+		if (!best) return { lit: false };
+		this.litLamps.add(best.id);
+		best.mat.color.setHex(0x88f7ff);
+		best.cone.visible = true;
+		return { lit: true, x: best.x, z: best.z };
 	}
 
 	private unlockChunkVisuals(chunkKey: string): void {

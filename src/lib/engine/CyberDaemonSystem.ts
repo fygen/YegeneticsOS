@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { DaemonClass } from '$lib/types';
+import { parseBotScript, type BotScriptProgram } from './BotScriptEngine';
 import {
 	createDaemonAgent,
 	getTelemetryColor,
@@ -362,7 +363,17 @@ export class CyberDaemonSystem {
 			bounds?: { minX: number; maxX: number; minZ: number; maxZ: number } | null;
 			sampleGroundY?: (x: number, z: number) => number;
 		}
-	): { hoveredLabel: string | null } {
+	): {
+		hoveredLabel: string | null;
+		scriptEvents: Array<{
+			agentId: string;
+			pid: number;
+			event: 'scan' | 'harvest' | 'light' | 'finished';
+			x: number;
+			y: number;
+			z: number;
+		}>;
+	} {
 		const clampedDt = Math.min(dt, 0.05);
 		const turnRate = Math.abs(user.yaw - this.lastUserYaw) / Math.max(0.008, clampedDt);
 		this.lastUserYaw = user.yaw;
@@ -392,6 +403,14 @@ export class CyberDaemonSystem {
 		let bestHover: DaemonAgentState | null = null;
 		let bestHoverScore = 0.84; // generous cone (~33 deg) + close proximity override
 		let nearestCloseDist = 6.2;
+		const scriptEvents: Array<{
+			agentId: string;
+			pid: number;
+			event: 'scan' | 'harvest' | 'light' | 'finished';
+			x: number;
+			y: number;
+			z: number;
+		}> = [];
 
 		for (let i = 0; i < this.entries.length; i++) {
 			const e = this.entries[i];
@@ -417,6 +436,16 @@ export class CyberDaemonSystem {
 					this.footprints[idx].mat.dispose();
 					this.footprints.splice(idx, 1);
 				}
+			}
+			if (step.scriptEvent) {
+				scriptEvents.push({
+					agentId: e.agent.id,
+					pid: e.agent.pid,
+					event: step.scriptEvent,
+					x: e.agent.x,
+					y: e.agent.y,
+					z: e.agent.z
+				});
 			}
 
 			e.group.position.set(e.agent.x, e.agent.y, e.agent.z);
@@ -497,7 +526,7 @@ export class CyberDaemonSystem {
 		const hoveredLabel = bestHover
 			? `PID:${bestHover.pid} | ${bestHover.daemonClass.toUpperCase()} | ${bestHover.statusLabel}`
 			: null;
-		return { hoveredLabel };
+		return { hoveredLabel, scriptEvents };
 	}
 
 	/**
@@ -583,6 +612,45 @@ export class CyberDaemonSystem {
 		if (!found) return false;
 		found.agent.followUser = !found.agent.followUser;
 		return Boolean(found.agent.followUser);
+	}
+
+	setAgentScript(
+		id: string,
+		rawScript: string,
+		playerPos: { x: number; z: number }
+	): { ok: boolean; program?: BotScriptProgram; error?: string } {
+		const found = this.entries.find((e) => e.agent.id === id);
+		if (!found) return { ok: false, error: 'Daemon not found' };
+		const parsed = parseBotScript(rawScript, { playerX: playerPos.x, playerZ: playerPos.z });
+		if (!parsed.ok || !parsed.program) {
+			return { ok: false, error: parsed.error ?? 'Invalid script' };
+		}
+		found.agent.script = parsed.program;
+		found.agent.followUser = false;
+		found.agent.statusLabel = parsed.program.lastStepLabel;
+		return { ok: true, program: parsed.program };
+	}
+
+	stopAgentScript(id: string): boolean {
+		const found = this.entries.find((e) => e.agent.id === id);
+		if (!found) return false;
+		found.agent.script = null;
+		found.agent.statusLabel = 'STANDBY';
+		return true;
+	}
+
+	findAgentByTarget(target: string): DaemonAgentState | null {
+		const clean = target.trim().toLowerCase();
+		if (!clean) return this.hoveredAgent ?? this.entries[0]?.agent ?? null;
+		const byExact = this.entries.find((e) => e.agent.id.toLowerCase() === clean);
+		if (byExact) return byExact.agent;
+		const asNum = Number(clean);
+		if (Number.isFinite(asNum)) {
+			const byPid = this.entries.find((e) => e.agent.pid === asNum);
+			if (byPid) return byPid.agent;
+		}
+		const byClass = this.entries.find((e) => e.agent.daemonClass.toLowerCase().includes(clean));
+		return byClass ? byClass.agent : null;
 	}
 
 	pingHovered(): { ok: boolean; agent?: DaemonAgentState; message?: string } {

@@ -37,6 +37,7 @@
 		BUILDER_TOOL_ORDER,
 		type BuilderHudState
 	} from '$lib/engine/CustomMapWorld';
+	import { BOT_SCRIPT_PRESETS } from '$lib/engine/BotScriptEngine';
 	import {
 		createStarterMap,
 		mapSlotStore,
@@ -69,6 +70,11 @@
 	let lastLoadedMapVersion = untrack(() => appState.activeCustomMapVersion);
 	let saveSlotChoice = $state<number>(appState.activeCustomSlotIndex ?? 0);
 	let mapNameDraft = $state(appState.activeCustomMap?.name || 'Neon Stunt Park');
+	let codeDraftLine = $state('');
+	let lastCodeTermId = $state<string | null>(null);
+	let botScriptDrawerOpen = $state(false);
+	let botScriptDraft = $state('patrol 10; scan; wait 2; loop');
+	let lastBotCardId = $state<string | null>(null);
 
 	let hud = $state<BuilderHudState>({
 		buildMode: appState.customStartInBuilder,
@@ -136,7 +142,26 @@
 		activeQuest: null,
 		cityPrompt: null,
 		activeElevator: null,
-		activeCircuitPuzzle: null
+		activeCircuitPuzzle: null,
+		activeCodeTerminal: null
+	});
+
+	$effect(() => {
+		const ct = hud.activeCodeTerminal;
+		const nextId = ct?.id ?? null;
+		if (nextId !== lastCodeTermId) {
+			lastCodeTermId = nextId;
+			if (ct) codeDraftLine = ct.currentLine;
+		}
+	});
+
+	$effect(() => {
+		const bc = hud.activeBotCard;
+		const nextBotId = bc?.id ?? null;
+		if (nextBotId !== lastBotCardId) {
+			lastBotCardId = nextBotId;
+			if (bc?.scriptRaw) botScriptDraft = bc.scriptRaw;
+		}
 	});
 
 	const daemonClassChoices: Array<{ id: DaemonClass | 'none'; label: string }> = [
@@ -1013,7 +1038,7 @@
 			</div>
 		{/if}
 
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle}
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal}
 			<div class="hud-rail-left-stack">
 				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
 					<div class="voxel-status-strip" aria-live="polite">
@@ -1116,6 +1141,70 @@
 					</div>
 				{/if}
 
+				{#if hud.activeCodeTerminal}
+					<div class="city-card code-card" role="region" aria-label="Software Code Repair Terminal">
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">{hud.activeCodeTerminal.title}</div>
+								<div class="bot-card-sub">{hud.activeCodeTerminal.description}</div>
+							</div>
+							<button type="button" class="bot-close-btn" onclick={() => world?.closeCodeTerminal()}>×</button>
+						</div>
+						<div class="code-editor-box">
+							{#each hud.activeCodeTerminal.prefixLines as ln}
+								<div class="code-ro-line">{ln}</div>
+							{/each}
+							<input
+								type="text"
+								class="code-line-input"
+								bind:value={codeDraftLine}
+								spellcheck={false}
+								onkeydown={(e) => {
+									e.stopPropagation();
+									if (e.key === 'Enter') world?.runCodeTerminalTests(codeDraftLine);
+								}}
+								onkeyup={(e) => e.stopPropagation()}
+							/>
+							{#each hud.activeCodeTerminal.suffixLines as ln}
+								<div class="code-ro-line">{ln}</div>
+							{/each}
+						</div>
+						<div class="code-patch-label">{t('city.code.quickPatch', appState.lang)}</div>
+						<div class="code-patch-list">
+							{#each hud.activeCodeTerminal.quickPatches as patchLine}
+								<button
+									type="button"
+									class="code-patch-chip"
+									class:selected={codeDraftLine.trim() === patchLine.trim()}
+									onclick={() => {
+										codeDraftLine = patchLine;
+									}}
+								>
+									<code>{patchLine.trim()}</code>
+								</button>
+							{/each}
+						</div>
+						<button
+							type="button"
+							class="code-run-btn"
+							class:passed={hud.activeCodeTerminal.allPassed}
+							onclick={() => world?.runCodeTerminalTests(codeDraftLine)}
+						>
+							{hud.activeCodeTerminal.allPassed
+								? `✓ ${t('city.code.allPassed', appState.lang)} (+${hud.activeCodeTerminal.rewardCredits} CR)`
+								: `▶ ${t('city.code.runTests', appState.lang)}`}
+						</button>
+						<div class="code-test-results">
+							{#each hud.activeCodeTerminal.testResults as tr}
+								<div class="test-row" class:pass={tr.passed} class:fail={!tr.passed}>
+									<span>{tr.passed ? '✓' : '✗'} {tr.name}</span>
+									<span class="test-io">({tr.input}) → {tr.actual} / {tr.expected}</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
 				{#if hud.activeBotCard}
 					<div class="bot-card" role="region" aria-label="Daemon Interaction">
 						<div class="bot-card-head">
@@ -1148,7 +1237,56 @@
 							<button type="button" class="bot-act-btn" onclick={() => world?.tradeBotBuffer()}>
 								{t('bots.trade', appState.lang)}
 							</button>
+							<button
+								type="button"
+								class="bot-act-btn"
+								class:active={botScriptDrawerOpen || hud.activeBotCard.scriptRunning}
+								onclick={() => (botScriptDrawerOpen = !botScriptDrawerOpen)}
+							>
+								{t('bots.script.toggle', appState.lang)}
+							</button>
 						</div>
+						{#if hud.activeBotCard.scriptStatus}
+							<div class="bot-script-status">{hud.activeBotCard.scriptStatus}</div>
+						{/if}
+						{#if botScriptDrawerOpen}
+							<div class="bot-script-drawer">
+								<div class="bot-preset-row">
+									{#each BOT_SCRIPT_PRESETS as preset (preset.id)}
+										<button
+											type="button"
+											class="bot-preset-btn"
+											onclick={() => {
+												botScriptDraft = preset.script;
+												world?.programActiveBot(preset.script);
+											}}
+										>
+											{t(preset.labelKey, appState.lang)}
+										</button>
+									{/each}
+								</div>
+								<input
+									type="text"
+									class="bot-script-input"
+									bind:value={botScriptDraft}
+									placeholder="goto 10 -6; scan; harvest; loop"
+									spellcheck={false}
+									onkeydown={(e) => {
+										e.stopPropagation();
+										if (e.key === 'Enter') world?.programActiveBot(botScriptDraft);
+									}}
+									onkeyup={(e) => e.stopPropagation()}
+								/>
+								<div class="bot-script-btns">
+									<button type="button" class="bot-act-btn active" onclick={() => world?.programActiveBot(botScriptDraft)}>
+										▶ {t('bots.script.run', appState.lang)}
+									</button>
+									<button type="button" class="bot-act-btn" onclick={() => world?.stopActiveBotScript()}>
+										■ {t('bots.script.stop', appState.lang)}
+									</button>
+								</div>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -2043,6 +2181,148 @@
 		gap: 4px;
 		padding: 0 8px;
 		font-size: 0.66rem;
+		cursor: pointer;
+	}
+
+	.code-editor-box {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 7px 8px;
+		border-radius: 7px;
+		background: rgba(1, 6, 14, 0.92);
+		border: 1px solid rgba(0, 240, 255, 0.28);
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+	}
+
+	.code-ro-line {
+		color: #7ea8c2;
+		white-space: pre;
+	}
+
+	.code-line-input,
+	.bot-script-input {
+		width: 100%;
+		box-sizing: border-box;
+		padding: 5px 7px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 240, 255, 0.55);
+		background: rgba(6, 22, 38, 0.95);
+		color: #fff2a6;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		outline: none;
+	}
+
+	.code-patch-label {
+		font-size: 0.62rem;
+		color: #84b6cc;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	.code-patch-list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.code-patch-chip {
+		text-align: left;
+		padding: 5px 8px;
+		border-radius: 6px;
+		border: 1px solid rgba(0, 240, 255, 0.25);
+		background: rgba(5, 18, 34, 0.9);
+		color: #bfe8f7;
+		font-family: var(--font-mono);
+		font-size: 0.64rem;
+		cursor: pointer;
+	}
+
+	.code-patch-chip.selected {
+		border-color: #ffe600;
+		background: rgba(42, 36, 4, 0.85);
+		color: #fff6a8;
+	}
+
+	.code-run-btn {
+		padding: 7px 10px;
+		border-radius: 7px;
+		border: 1px solid #00f0ff;
+		background: rgba(0, 44, 62, 0.9);
+		color: #a9f8ff;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.code-run-btn.passed {
+		border-color: #00ff9d;
+		background: rgba(0, 62, 42, 0.92);
+		color: #a8ffe0;
+	}
+
+	.code-test-results {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		font-family: var(--font-mono);
+		font-size: 0.63rem;
+	}
+
+	.test-row {
+		display: flex;
+		justify-content: space-between;
+		gap: 6px;
+		padding: 3px 6px;
+		border-radius: 4px;
+	}
+
+	.test-row.pass {
+		background: rgba(0, 56, 36, 0.55);
+		color: #8effd0;
+	}
+
+	.test-row.fail {
+		background: rgba(64, 12, 22, 0.55);
+		color: #ff99ac;
+	}
+
+	.test-io {
+		opacity: 0.85;
+	}
+
+	.bot-script-status {
+		font-family: var(--font-mono);
+		font-size: 0.63rem;
+		color: #7ee8ff;
+		opacity: 0.9;
+	}
+
+	.bot-script-drawer {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding-top: 6px;
+		border-top: 1px solid rgba(0, 240, 255, 0.22);
+	}
+
+	.bot-preset-row,
+	.bot-script-btns {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.bot-preset-btn {
+		padding: 4px 7px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 255, 157, 0.35);
+		background: rgba(2, 26, 22, 0.85);
+		color: #a8ffe0;
+		font-size: 0.62rem;
 		cursor: pointer;
 	}
 </style>

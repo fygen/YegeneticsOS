@@ -43,6 +43,7 @@ import {
 	CityInteractiveSystem,
 	type ActiveElevatorShaftInfo
 } from '$lib/engine/CityInteractiveSystem';
+import type { CodeRepairChallengeState } from '$lib/engine/CodeRepairChallenge';
 import type { CircuitPuzzleState } from '$lib/engine/PowerGridPuzzle';
 import {
 	getBiomeAtmosphereProfile,
@@ -222,7 +223,11 @@ export interface BuilderHudState {
 		following: boolean;
 		quickSummary: string;
 		canFollow: boolean;
+		scriptRaw?: string;
+		scriptRunning?: boolean;
+		scriptStatus?: string;
 	} | null;
+	activeCodeTerminal: CodeRepairChallengeState | null;
 	activeQuest: {
 		titleKey: string;
 		progress: number;
@@ -439,6 +444,7 @@ export class CustomMapWorld implements SceneRuntime {
 	private elevatorPanelOpen = false;
 	private elevatorGlideTargetY: number | null = null;
 	private activeCircuitPuzzleState: { puzzle: CircuitPuzzleState; chunkKey: string; unlocksElevator: boolean } | null = null;
+	private activeCodeChallenge: { challenge: CodeRepairChallengeState; chunkKey: string } | null = null;
 
 	// Builder State & Pro Settings
 	private buildMode: boolean;
@@ -2067,6 +2073,13 @@ export class CustomMapWorld implements SceneRuntime {
 					this.emitBuilderHud(true);
 					return true;
 				}
+				if (outcome.type === 'open-code-terminal') {
+					this.activeCodeChallenge = { challenge: outcome.challenge, chunkKey: outcome.chunkKey };
+					this.controls.exitPointerLock();
+					soundEngine.playUiClick();
+					this.emitBuilderHud(true);
+					return true;
+				}
 			}
 		}
 		const ping = this.daemonSystem?.pingHovered();
@@ -2087,7 +2100,10 @@ export class CustomMapWorld implements SceneRuntime {
 				statusLabel: a.statusLabel,
 				following: Boolean(a.followUser),
 				quickSummary: quick.summaryKey,
-				canFollow: a.daemonClass === 'crawler-guide' || a.daemonClass === 'garbage-collector'
+				canFollow: a.daemonClass === 'crawler-guide' || a.daemonClass === 'garbage-collector',
+				scriptRaw: a.script?.raw ?? 'patrol 10; scan; wait 2; loop',
+				scriptRunning: Boolean(a.script?.running),
+				scriptStatus: a.script?.lastStepLabel ?? a.statusLabel
 			};
 			soundEngine.playEnergyPickup();
 			if (ping.message) appState.showToast(ping.message, 3200);
@@ -2160,6 +2176,67 @@ export class CustomMapWorld implements SceneRuntime {
 
 	closeCircuitPuzzle() {
 		this.activeCircuitPuzzleState = null;
+		this.emitBuilderHud(true);
+	}
+
+	runCodeTerminalTests(submittedLine: string) {
+		if (!this.activeCodeChallenge) return;
+		const { challenge, chunkKey } = this.activeCodeChallenge;
+		const res = this.cityInteractive.runCodeTerminalTests(challenge.id, submittedLine);
+		if (!res.challenge) return;
+		this.activeCodeChallenge = { challenge: res.challenge, chunkKey };
+		soundEngine.playUiClick();
+		if (res.newlySolved) {
+			appState.addCredits(res.challenge.rewardCredits);
+			appState.addEnergy(res.challenge.rewardEnergy);
+			this.applyChunkPowerRestoration(chunkKey);
+			soundEngine.playGoal(true);
+			const p = this.getPlayerPosition();
+			this.emitSparks(new THREE.Vector3(p.x, p.y, p.z), '#00ff9d', 22);
+			appState.showToast(
+				`TÜM TESTLER GEÇTİ! SİSTEM AYDINLANDI · +${res.challenge.rewardCredits} CR`,
+				3600
+			);
+		}
+		this.emitBuilderHud(true);
+	}
+
+	closeCodeTerminal() {
+		this.activeCodeChallenge = null;
+		this.emitBuilderHud(true);
+	}
+
+	programActiveBot(rawScript: string): { ok: boolean; error?: string } {
+		if (!this.activeBotCard) return { ok: false, error: 'No active bot selected' };
+		const p = this.getPlayerPosition();
+		const res = this.daemonSystem.setAgentScript(this.activeBotCard.id, rawScript, { x: p.x, z: p.z });
+		if (!res.ok || !res.program) {
+			soundEngine.playUiClick();
+			appState.showToast(`BETİK HATASI: ${res.error ?? 'Sözdizimi'}`, 2600);
+			return { ok: false, error: res.error };
+		}
+		this.activeBotCard = {
+			...this.activeBotCard,
+			following: false,
+			scriptRaw: res.program.raw,
+			scriptRunning: true,
+			scriptStatus: res.program.lastStepLabel
+		};
+		soundEngine.playEnergyPickup();
+		appState.showToast(`BOT PROGRAMLANDI: ${res.program.instructions.length} KOMUT`, 2400);
+		this.emitBuilderHud(true);
+		return { ok: true };
+	}
+
+	stopActiveBotScript() {
+		if (!this.activeBotCard) return;
+		this.daemonSystem.stopAgentScript(this.activeBotCard.id);
+		this.activeBotCard = {
+			...this.activeBotCard,
+			scriptRunning: false,
+			scriptStatus: 'STANDBY'
+		};
+		soundEngine.playUiClick();
 		this.emitBuilderHud(true);
 	}
 
@@ -3981,6 +4058,41 @@ export class CustomMapWorld implements SceneRuntime {
 				if (prevHoveredBot !== this.hoveredDaemonLabel) {
 					this.emitBuilderHud(true);
 				}
+				if (daemonRes.scriptEvents.length > 0) {
+					for (const ev of daemonRes.scriptEvents) {
+						if (ev.event === 'scan') {
+							this.triggerActiveBotScan(ev.x, ev.z);
+							this.emitSparks(new THREE.Vector3(ev.x, ev.y + 1.8, ev.z), '#00f0ff', 8);
+						} else if (ev.event === 'harvest') {
+							appState.addEnergy(15);
+							appState.addCredits(10);
+							soundEngine.playEnergyPickup();
+							this.emitSparks(new THREE.Vector3(ev.x, ev.y + 1.4, ev.z), '#00ff9d', 8);
+						} else if (ev.event === 'light') {
+							this.emitSparks(new THREE.Vector3(ev.x, ev.y + 1.8, ev.z), '#88f7ff', 10);
+							if (this.cityInteractive) {
+								const lit = this.cityInteractive.igniteNearestLampAt(ev.x, ev.z, 24);
+								if (lit.lit && lit.x !== undefined && lit.z !== undefined) {
+									appState.addCredits(20);
+									soundEngine.playEnergyPickup();
+									this.emitSparks(new THREE.Vector3(lit.x, 3.6, lit.z), '#88f7ff', 12);
+									appState.showToast(`BOT [PID:${ev.pid}] SOKAK LAMBASINI YAKTI! +20 CR`, 2200);
+								}
+							}
+						}
+					}
+					if (this.activeBotCard) {
+						const liveAgent = this.daemonSystem.getAgentById(this.activeBotCard.id);
+						if (liveAgent) {
+							this.activeBotCard = {
+								...this.activeBotCard,
+								scriptRunning: Boolean(liveAgent.script?.running),
+								scriptStatus: liveAgent.script?.lastStepLabel ?? liveAgent.statusLabel
+							};
+							this.emitBuilderHud(true);
+						}
+					}
+				}
 				if (this.waypointTarget) {
 					this.waypointTarget.timer -= dt;
 					if (this.waypointTarget.timer <= 0) {
@@ -4441,7 +4553,8 @@ export class CustomMapWorld implements SceneRuntime {
 								isEnd: c.isEnd
 							}))
 						}
-					: null
+					: null,
+			activeCodeTerminal: !this.buildMode && this.activeCodeChallenge ? this.activeCodeChallenge.challenge : null
 		});
 	}
 
@@ -4658,7 +4771,57 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	getSceneCommands(): CommandDefinition[] {
-		return [];
+		return [
+			{
+				name: 'botscript',
+				aliases: ['daemon', 'program'],
+				usage: 'botscript <active|pid|guide|gc|runner> <cmd1; cmd2; ... | stop>',
+				description: 'Program a live Daemon AI-Bot with CommandBus-style instructions (goto, patrol, follow, scan, harvest, light, wait, return, loop).',
+				minRole: 'user',
+				remoteAllowed: true,
+				handler: (ctx) => {
+					const targetArg = ctx.args[0];
+					const body = ctx.args.slice(1).join(' ').trim();
+					if (!targetArg || !body) {
+						return { ok: false, error: 'Usage: botscript <active|pid|guide|gc|runner> <goto x z; scan; loop | stop>' };
+					}
+					const agent =
+						targetArg.toLowerCase() === 'active' && this.activeBotCard
+							? this.daemonSystem.getAgentById(this.activeBotCard.id)
+							: this.daemonSystem.findAgentByTarget(targetArg);
+					if (!agent) {
+						return { ok: false, error: `No Daemon bot matching "${targetArg}".` };
+					}
+					if (body.toLowerCase() === 'stop') {
+						this.daemonSystem.stopAgentScript(agent.id);
+						if (this.activeBotCard?.id === agent.id) {
+							this.activeBotCard = { ...this.activeBotCard, scriptRunning: false, scriptStatus: 'STANDBY' };
+							this.emitBuilderHud(true);
+						}
+						return { ok: true, output: `Daemon [PID:${agent.pid}] script stopped.` };
+					}
+					const p = this.getPlayerPosition();
+					const res = this.daemonSystem.setAgentScript(agent.id, body, { x: p.x, z: p.z });
+					if (!res.ok || !res.program) {
+						return { ok: false, error: res.error ?? 'Invalid bot script' };
+					}
+					if (this.activeBotCard?.id === agent.id) {
+						this.activeBotCard = {
+							...this.activeBotCard,
+							following: false,
+							scriptRaw: res.program.raw,
+							scriptRunning: true,
+							scriptStatus: res.program.lastStepLabel
+						};
+						this.emitBuilderHud(true);
+					}
+					return {
+						ok: true,
+						output: `Daemon [PID:${agent.pid} · ${agent.daemonClass}] running ${res.program.instructions.length} step(s): ${res.program.raw}`
+					};
+				}
+			}
+		];
 	}
 
 	getSceneSummary(): string {

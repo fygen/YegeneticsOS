@@ -469,11 +469,27 @@
       "compileModules": "Compile 3D Arch Modules",
       "exploreBiome": "Reach Target Biome",
       "courierBeacon": "Reach Data Beacon"
+    },
+    "script": {
+      "toggle": "Program Bot",
+      "run": "Run Script",
+      "stop": "Stop",
+      "presets": {
+        "patrolScan": "Patrol & Scan",
+        "comeLight": "Come & Light",
+        "harvest": "Harvest Loop",
+        "returnHome": "Return Home"
+      }
     }
   },
   "city": {
     "elevatorHint": "SPACE ↑ · Pick Floor",
     "circuitHint": "Tap tiles to route IN → OUT",
-    "circuitSolved": "Circuit Complete"
+    "circuitSolved": "Circuit Complete",
+    "code": {
+      "quickPatch": "Quick Patch (Touch / PC)",
+      "runTests": "RUN TESTS",
+      "allPassed": "ALL TESTS PASSED"
+    }
   }
 }

@@ -1,4 +1,5 @@
 import type { DaemonClass, DaemonState } from '../types.ts';
+import { stepBotScriptOnAgent, type BotScriptProgram } from './BotScriptEngine.ts';
 
 export type ProximityZone = 'FAR' | 'MID' | 'NEAR';
 export type UserIntent = 'OBSERVER' | 'ANOMALY';
@@ -31,6 +32,7 @@ export interface DaemonAgentState {
 	statusLabel: string;
 	followUser?: boolean;
 	sectorKey?: string;
+	script?: BotScriptProgram | null;
 }
 
 export interface DaemonStepContext {
@@ -100,7 +102,7 @@ export function stepDaemonAgent(
 	agent: DaemonAgentState,
 	dt: number,
 	ctx: DaemonStepContext
-): { clearedFootprintId?: string } {
+): { clearedFootprintId?: string; scriptEvent?: 'scan' | 'harvest' | 'light' | 'finished' } {
 	const clampedDt = Math.min(dt, 0.05);
 	agent.phase += clampedDt;
 	agent.stateTimer = Math.max(0, agent.stateTimer - clampedDt);
@@ -113,8 +115,18 @@ export function stepDaemonAgent(
 	const intent = classifyUserIntent(ctx.userSpeed, ctx.userTurnRate);
 
 	let clearedFootprintId: string | undefined;
+	let scriptEvent: 'scan' | 'harvest' | 'light' | 'finished' | undefined;
 
-	if (agent.daemonClass === 'data-runner') {
+	if (agent.script && agent.script.running) {
+		const res = stepBotScriptOnAgent(agent, clampedDt, ctx);
+		if (res.handled) {
+			scriptEvent = res.event;
+		}
+	}
+
+	if (scriptEvent !== undefined || (agent.script && agent.script.running)) {
+		// Script controls XY motion this frame; fall through cleanly to bounds + ground snapping
+	} else if (agent.daemonClass === 'data-runner') {
 		// Follows 90-degree PCB axes; shelters during DDoS; 90-deg crisp sidestep around blocking User
 		if (ctx.ddosActive && ctx.shelterPos) {
 			agent.state = 'DISPATCH';
@@ -331,5 +343,5 @@ export function stepDaemonAgent(
 		agent.y += (groundY - agent.y) * Math.min(1, clampedDt * 12);
 	}
 
-	return { clearedFootprintId };
+	return { clearedFootprintId, scriptEvent };
 }

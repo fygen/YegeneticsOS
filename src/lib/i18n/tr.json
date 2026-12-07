@@ -469,11 +469,27 @@
       "compileModules": "3B Mimari Modül Derle",
       "exploreBiome": "Hedef Biyoma Ulaş",
       "courierBeacon": "Veri İşaretine Ulaş"
+    },
+    "script": {
+      "toggle": "Programla",
+      "run": "Çalıştır",
+      "stop": "Durdur",
+      "presets": {
+        "patrolScan": "Devriye & Tara",
+        "comeLight": "Gel & Işık Yak",
+        "harvest": "Enerji Hasadı",
+        "returnHome": "Üsse Dön"
+      }
     }
   },
   "city": {
     "elevatorHint": "SPACE ↑ · Kat Seç",
     "circuitHint": "Bağlamak için bloklara tıkla",
-    "circuitSolved": "Devre Tamamlandı"
+    "circuitSolved": "Devre Tamamlandı",
+    "code": {
+      "quickPatch": "Hızlı Yama Seç (Mobil / PC)",
+      "runTests": "TEST ÇALIŞTIR",
+      "allPassed": "TÜM TESTLER GEÇTİ"
+    }
   }
 }
