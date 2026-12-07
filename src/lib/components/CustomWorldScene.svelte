@@ -24,7 +24,10 @@
 		ChevronDown,
 		Wrench,
 		Users,
-		Wind
+		Wind,
+		Compass,
+		Map as MapIcon,
+		MapPin
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -37,6 +40,12 @@
 		BUILDER_TOOL_ORDER,
 		type BuilderHudState
 	} from '$lib/engine/CustomMapWorld';
+	import {
+		BIOME_MAP_COLORS,
+		buildTacticalGrid,
+		computeCompassCardinals,
+		computeCompassOffset
+	} from '$lib/engine/CityNavMath';
 	import { BOT_SCRIPT_PRESETS } from '$lib/engine/BotScriptEngine';
 	import {
 		createStarterMap,
@@ -75,6 +84,33 @@
 	let botScriptDrawerOpen = $state(false);
 	let botScriptDraft = $state('patrol 10; scan; wait 2; loop');
 	let lastBotCardId = $state<string | null>(null);
+	let navHudMode = $state<'compass' | 'radar' | 'hidden'>(
+		untrack(() => (appState.isTouchDevice ? 'compass' : 'radar'))
+	);
+	let tacticalMapOpen = $state(false);
+
+	function cycleNavHudMode() {
+		soundEngine.playUiClick();
+		navHudMode = navHudMode === 'compass' ? 'radar' : navHudMode === 'radar' ? 'hidden' : 'compass';
+	}
+
+	function toggleTacticalMap() {
+		soundEngine.playUiClick();
+		tacticalMapOpen = !tacticalMapOpen;
+		if (tacticalMapOpen && typeof document !== 'undefined') {
+			document.exitPointerLock?.();
+		}
+	}
+
+	function markerIcon(kind: string): string {
+		if (kind === 'elevator-shaft') return '▲';
+		if (kind === 'reactor-puzzle') return '⚡';
+		if (kind === 'code-terminal') return '>_';
+		if (kind === 'rooftop-antenna') return '📡';
+		if (kind === 'energy-well') return '✦';
+		if (kind === 'broken-circuit') return '⚙';
+		return '●';
+	}
 
 	let hud = $state<BuilderHudState>({
 		buildMode: appState.customStartInBuilder,
@@ -143,8 +179,42 @@
 		cityPrompt: null,
 		activeElevator: null,
 		activeCircuitPuzzle: null,
-		activeCodeTerminal: null
+		activeCodeTerminal: null,
+		navHud: null
 	});
+
+	const compassCardinals = $derived(
+		hud.navHud ? computeCompassCardinals(hud.navHud.playerYaw, appState.lang) : []
+	);
+	const compassMarkers = $derived.by(() => {
+		const nh = hud.navHud;
+		if (!nh) return [];
+		const out: Array<{ id: string; icon: string; offset: number; distM: number; isWaypoint: boolean }> = [];
+		for (const m of nh.markers) {
+			if (m.solved && m.kind !== 'elevator-shaft') continue;
+			const c = computeCompassOffset(nh.playerX, nh.playerZ, nh.playerYaw, m.x, m.z);
+			if (c.visible) {
+				out.push({ id: m.id, icon: markerIcon(m.kind), offset: c.offset, distM: c.distM, isWaypoint: false });
+			}
+		}
+		if (nh.waypoint) {
+			const cw = computeCompassOffset(nh.playerX, nh.playerZ, nh.playerYaw, nh.waypoint.x, nh.waypoint.z);
+			if (cw.visible) {
+				out.push({ id: 'waypoint', icon: '◆', offset: cw.offset, distM: cw.distM, isWaypoint: true });
+			}
+		}
+		return out;
+	});
+	const radarCells = $derived(
+		hud.navHud && navHudMode === 'radar'
+			? buildTacticalGrid(hud.navHud.playerX, hud.navHud.playerZ, hud.navHud.seed, new Set(hud.navHud.poweredChunks), 2)
+			: []
+	);
+	const tacticalCells = $derived(
+		hud.navHud && tacticalMapOpen
+			? buildTacticalGrid(hud.navHud.playerX, hud.navHud.playerZ, hud.navHud.seed, new Set(hud.navHud.poweredChunks), 5)
+			: []
+	);
 
 	$effect(() => {
 		const ct = hud.activeCodeTerminal;
@@ -240,7 +310,18 @@
 		appState.setFpsRestoreHandler(() => instance.getControls().requestPointerLock());
 		instance.setGravityMode(appState.gravityMode);
 
+		const onMapShortcut = (e: KeyboardEvent) => {
+			if (e.code !== 'KeyM') return;
+			const tag = document.activeElement?.tagName;
+			if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+			if (appState.isInputBlocked() || hud.buildMode || !hud.navHud) return;
+			e.preventDefault();
+			toggleTacticalMap();
+		};
+		window.addEventListener('keydown', onMapShortcut);
+
 		return () => {
+			window.removeEventListener('keydown', onMapShortcut);
 			appState.setFpsRestoreHandler(null);
 			instance.dispose();
 			world = null;
@@ -349,6 +430,27 @@
 	{#if !hud.buildMode}
 		<!-- Minimal Clean Play Mode Controls -->
 		<div class="play-minibar">
+			{#if hud.navHud}
+				<button
+					type="button"
+					class="hud-btn"
+					onclick={cycleNavHudMode}
+					title={t('city.nav.cycleMode', appState.lang)}
+				>
+					<Compass size={13} />
+					<span class="hide-sm">{t(`city.nav.modes.${navHudMode}`, appState.lang)}</span>
+				</button>
+				<button
+					type="button"
+					class="hud-btn cyan"
+					class:lit={tacticalMapOpen}
+					onclick={toggleTacticalMap}
+					title={`${t('city.nav.mapTitle', appState.lang)} [M]`}
+				>
+					<MapIcon size={13} />
+					<span>[M]</span>
+				</button>
+			{/if}
 			{#if hud.isHost || hud.allowGuestBuild}
 				<button type="button" class="hud-btn cyan" onclick={() => world?.setBuildMode(true)}>
 					<Hammer size={14} />
@@ -360,6 +462,104 @@
 				<span>{t('builder.exitLobby', appState.lang)}</span>
 			</button>
 		</div>
+
+		{#if hud.navHud && navHudMode === 'compass'}
+			<div class="skyrim-compass" aria-label="Compass">
+				<div class="compass-center-tick"></div>
+				{#each compassCardinals as tk (tk.label)}
+					<span class="compass-cardinal" style:left={`${50 + tk.offset * 46}%`}>{tk.label}</span>
+				{/each}
+				{#each compassMarkers as mk (mk.id)}
+					<span
+						class="compass-blip"
+						class:wp={mk.isWaypoint}
+						style:left={`${50 + mk.offset * 46}%`}
+						title={`${mk.distM}m`}
+					>
+						{mk.icon}
+					</span>
+				{/each}
+			</div>
+		{/if}
+
+		{#if hud.navHud && navHudMode === 'radar'}
+			<button
+				type="button"
+				class="city-radar"
+				onclick={toggleTacticalMap}
+				title={`${t('city.nav.mapTitle', appState.lang)} [M]`}
+			>
+				<div class="radar-grid">
+					{#each radarCells as cell (`${cell.cx},${cell.cz}`)}
+						{@const bCol = BIOME_MAP_COLORS[cell.biome]}
+						<div
+							class="radar-cell"
+							class:powered={cell.powered}
+							style:background={cell.powered && cell.biome === 'blackout-sector' ? '#0f4c46' : bCol.fill}
+							style:border-color={cell.powered ? '#00ff9d' : bCol.stroke}
+						></div>
+					{/each}
+				</div>
+				{#if hud.navHud}
+					{#each hud.navHud.markers as mk (mk.id)}
+						{@const rx = Math.max(6, Math.min(94, 50 + ((mk.x - hud.navHud.playerX) / 160) * 100))}
+						{@const rz = Math.max(6, Math.min(94, 50 + ((mk.z - hud.navHud.playerZ) / 160) * 100))}
+						<span class="radar-dot" class:solved={mk.solved} style:left={`${rx}%`} style:top={`${rz}%`}></span>
+					{/each}
+					{#if hud.navHud.waypoint}
+						{@const wx = Math.max(6, Math.min(94, 50 + ((hud.navHud.waypoint.x - hud.navHud.playerX) / 160) * 100))}
+						{@const wz = Math.max(6, Math.min(94, 50 + ((hud.navHud.waypoint.z - hud.navHud.playerZ) / 160) * 100))}
+						<span class="radar-wp" style:left={`${wx}%`} style:top={`${wz}%`}>◆</span>
+					{/if}
+					<span
+						class="radar-player"
+						style:transform={`translate(-50%, -50%) rotate(${-hud.navHud.playerYaw}rad)`}
+					>▲</span>
+				{/if}
+			</button>
+		{/if}
+
+		{#if tacticalMapOpen && hud.navHud}
+			<div class="tactical-map-overlay" role="dialog" aria-label="City Tactical Map">
+				<div class="tactical-map-card">
+					<div class="bot-card-head">
+						<div>
+							<div class="bot-card-title">
+								<MapPin size={14} />
+								<span>{t('city.nav.mapTitle', appState.lang)}</span>
+							</div>
+							<div class="bot-card-sub">{t('city.nav.mapHint', appState.lang)}</div>
+						</div>
+						<button type="button" class="bot-close-btn" onclick={() => (tacticalMapOpen = false)}>×</button>
+					</div>
+
+					<div class="tactical-stats">
+						<span>⚡ {t('city.nav.powered', appState.lang)}: {hud.navHud.progress.powered}</span>
+						<span>💻 {t('city.nav.terminals', appState.lang)}: {hud.navHud.progress.terminals}</span>
+						<span>📡 {t('city.nav.antennas', appState.lang)}: {hud.navHud.progress.antennas}</span>
+						<span>💡 {t('city.nav.lamps', appState.lang)}: {hud.navHud.progress.lamps}</span>
+					</div>
+
+					<div class="tactical-grid">
+						{#each tacticalCells as cell (`${cell.cx},${cell.cz}`)}
+							{@const bCol = BIOME_MAP_COLORS[cell.biome]}
+							<button
+								type="button"
+								class="tactical-cell"
+								class:player={cell.isPlayerChunk}
+								class:powered={cell.powered}
+								style:background={cell.powered && cell.biome === 'blackout-sector' ? '#0f4c46' : bCol.fill}
+								style:border-color={cell.isPlayerChunk ? '#ffe600' : cell.powered ? '#00ff9d' : bCol.stroke}
+								onclick={() => world?.setManualWaypoint(cell.worldX, cell.worldZ)}
+								title={`${cell.biome.toUpperCase()} (${cell.worldX}, ${cell.worldZ})`}
+							>
+								<span>{cell.isPlayerChunk ? '▲' : appState.lang === 'tr' ? bCol.shortTr : bCol.shortEn}</span>
+							</button>
+						{/each}
+					</div>
+				</div>
+			</div>
+		{/if}
 	{:else}
 		<!-- Top Builder Controls Bar -->
 		<div class="builder-hud top-bar">
@@ -1392,10 +1592,11 @@
 	.custom-root {
 		position: fixed;
 		inset: 0;
-		top: 56px;
+		top: var(--hud-root-top, 56px);
 		background: #010409;
 		overflow: hidden;
 		font-family: var(--font-mono);
+		transition: top 0.2s ease;
 	}
 
 	.viewport {
@@ -1754,7 +1955,7 @@
 	}
 
 	.hud-rail-left-stack {
-		position: absolute;
+		position: fixed;
 		top: var(--hud-rule-bottom, 96px);
 		left: 14px;
 		z-index: 445;
@@ -2324,5 +2525,186 @@
 		color: #a8ffe0;
 		font-size: 0.62rem;
 		cursor: pointer;
+	}
+
+	.skyrim-compass {
+		position: absolute;
+		top: 4px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 430;
+		width: min(360px, calc(100vw - 190px));
+		height: 24px;
+		border-radius: 999px;
+		background: rgba(2, 10, 20, 0.82);
+		border: 1px solid rgba(0, 240, 255, 0.38);
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.compass-center-tick {
+		position: absolute;
+		left: 50%;
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background: rgba(0, 240, 255, 0.45);
+	}
+
+	.compass-cardinal {
+		position: absolute;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		font-size: 0.62rem;
+		font-weight: 700;
+		color: #8cc9e0;
+		letter-spacing: 0.04em;
+	}
+
+	.compass-blip {
+		position: absolute;
+		top: 50%;
+		transform: translate(-50%, -50%);
+		font-size: 0.72rem;
+		color: #00ff9d;
+		text-shadow: 0 0 6px rgba(0, 255, 157, 0.85);
+	}
+
+	.compass-blip.wp {
+		color: #ffe600;
+		text-shadow: 0 0 8px rgba(255, 230, 0, 0.9);
+	}
+
+	.city-radar {
+		position: absolute;
+		top: 48px;
+		right: 12px;
+		z-index: 425;
+		width: 120px;
+		height: 120px;
+		padding: 3px;
+		border-radius: 10px;
+		border: 1px solid rgba(0, 240, 255, 0.55);
+		background: rgba(2, 8, 18, 0.9);
+		box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+		cursor: pointer;
+		overflow: hidden;
+	}
+
+	.radar-grid {
+		width: 100%;
+		height: 100%;
+		display: grid;
+		grid-template-columns: repeat(5, 1fr);
+		gap: 1px;
+	}
+
+	.radar-cell {
+		border: 1px solid;
+		border-radius: 2px;
+		opacity: 0.88;
+	}
+
+	.radar-cell.powered {
+		box-shadow: inset 0 0 4px rgba(0, 255, 157, 0.7);
+	}
+
+	.radar-dot {
+		position: absolute;
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+		transform: translate(-50%, -50%);
+		background: #ffaa00;
+		box-shadow: 0 0 6px #ffaa00;
+	}
+
+	.radar-dot.solved {
+		background: #00ff9d;
+		box-shadow: 0 0 5px #00ff9d;
+	}
+
+	.radar-wp {
+		position: absolute;
+		transform: translate(-50%, -50%);
+		font-size: 0.68rem;
+		color: #ffe600;
+	}
+
+	.radar-player {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		font-size: 0.78rem;
+		color: #ffffff;
+		text-shadow: 0 0 6px #00f0ff;
+		pointer-events: none;
+	}
+
+	.tactical-map-overlay {
+		position: fixed;
+		inset: 0;
+		z-index: 620;
+		background: rgba(1, 5, 12, 0.76);
+		backdrop-filter: blur(6px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 16px;
+	}
+
+	.tactical-map-card {
+		width: min(440px, 100%);
+		padding: 14px;
+		border-radius: 12px;
+		border: 1px solid rgba(0, 240, 255, 0.6);
+		background: rgba(2, 10, 22, 0.96);
+		box-shadow: 0 16px 48px rgba(0, 0, 0, 0.85);
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.tactical-stats {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		font-size: 0.68rem;
+		color: #9ff7ff;
+	}
+
+	.tactical-grid {
+		display: grid;
+		grid-template-columns: repeat(11, minmax(0, 1fr));
+		gap: 3px;
+	}
+
+	.tactical-cell {
+		aspect-ratio: 1;
+		border-radius: 4px;
+		border: 1px solid;
+		color: #d8f6ff;
+		font-family: var(--font-mono);
+		font-size: 0.54rem;
+		font-weight: 700;
+		display: grid;
+		place-items: center;
+		padding: 0;
+		cursor: pointer;
+	}
+
+	.tactical-cell.player {
+		color: #ffe600;
+		box-shadow: 0 0 10px rgba(255, 230, 0, 0.65);
+	}
+
+	@media (max-width: 640px) {
+		.hide-sm {
+			display: none;
+		}
+		.skyrim-compass {
+			top: 32px;
+			width: calc(100vw - 24px);
+		}
 	}
 </style>

@@ -490,6 +490,23 @@
       "quickPatch": "Quick Patch (Touch / PC)",
       "runTests": "RUN TESTS",
       "allPassed": "ALL TESTS PASSED"
+    },
+    "nav": {
+      "hideBar": "Hide Navbar",
+      "showBar": "Show Menu",
+      "menuTab": "MENU",
+      "cycleMode": "Cycle Navigation HUD",
+      "mapTitle": "CITY TACTICAL MAP",
+      "mapHint": "Tap any sector to drop a 3D Waypoint",
+      "powered": "Powered",
+      "terminals": "Terminals",
+      "antennas": "Antennas",
+      "lamps": "Lamps",
+      "modes": {
+        "compass": "Compass",
+        "radar": "Radar",
+        "hidden": "Hidden"
+      }
     }
   }
 }

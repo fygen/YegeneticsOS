@@ -169,6 +169,20 @@ export class ProceduralChunkManager {
 		return this.poweredChunks;
 	}
 
+	hydratePoweredChunks(keys: readonly string[]): void {
+		let added = false;
+		for (const k of keys) {
+			if (!this.poweredChunks.has(k)) {
+				this.poweredChunks.add(k);
+				added = true;
+			}
+		}
+		if (added && this.chunks.size > 0) {
+			this.clear();
+			this.lastCenterKey = '';
+		}
+	}
+
 	getLoadedChunkCoords(): Array<{ cx: number; cz: number }> {
 		const out: Array<{ cx: number; cz: number }> = [];
 		for (const c of this.chunks.values()) {

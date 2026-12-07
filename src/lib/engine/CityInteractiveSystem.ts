@@ -859,6 +859,93 @@ export class CityInteractiveSystem {
 		return { lit: true, x: best.x, z: best.z };
 	}
 
+	hydrateProgress(poweredChunkKeys: readonly string[], solvedIds: readonly string[]): void {
+		for (const ck of poweredChunkKeys) {
+			this.unlockedElevatorChunks.add(ck);
+		}
+		for (const id of solvedIds) {
+			if (id.startsWith('brk_')) this.repairedCircuits.add(id);
+			else if (id.startsWith('ant_')) this.alignedAntennas.add(id);
+			else if (id.startsWith('well_')) this.builtWells.add(id);
+			else if (id.startsWith('lamp_')) this.litLamps.add(id);
+			else if (id.startsWith('conduit_')) this.completedConduits.add(id);
+
+			const chal = this.codeChallenges.get(id);
+			if (chal && !chal.solved) {
+				this.codeChallenges.set(id, { ...chal, allPassed: true, solved: true });
+			}
+			const puz = this.puzzles.get(id);
+			if (puz && !puz.solved) {
+				this.puzzles.set(id, { ...puz, solved: true });
+			}
+		}
+		for (const ck of poweredChunkKeys) {
+			this.unlockChunkVisuals(ck);
+		}
+	}
+
+	applyRemoteChunkPower(chunkKey: string, solvedId?: string): void {
+		if (solvedId) {
+			this.hydrateProgress([chunkKey], [solvedId]);
+		} else {
+			this.unlockChunkVisuals(chunkKey);
+		}
+		const b = this.bundles.get(chunkKey);
+		if (!b || !solvedId) return;
+		for (const tv of b.terminalVisuals) {
+			if (tv.spec.id === solvedId) tv.screenMat.color.setHex(0x00ff9d);
+		}
+		for (const rv of b.reactorVisuals) {
+			if (rv.spec.id === solvedId) rv.coreMat.color.setHex(0x00ff9d);
+		}
+		for (const bcv of b.circuitVisuals) {
+			if (bcv.spec.id === solvedId) {
+				bcv.mat.color.setHex(0x00ff9d);
+				bcv.haloMat.color.setHex(0x00ff9d);
+			}
+		}
+		for (const av of b.antennaVisuals) {
+			if (av.spec.id === solvedId) {
+				av.dishGroup.rotation.z = 0;
+				av.mat.color.setHex(0x00ff9d);
+				av.signalBeam.visible = true;
+			}
+		}
+		for (const wv of b.wellVisuals) {
+			if (wv.spec.id === solvedId) {
+				wv.towerGroup.visible = true;
+				wv.mat.color.setHex(0x00ff9d);
+			}
+		}
+	}
+
+	getNavMarkers(
+		playerX: number,
+		playerZ: number,
+		maxRange = 140
+	): Array<{ id: string; kind: ChunkInteractiveSpec['kind']; x: number; z: number; solved: boolean }> {
+		const r2 = maxRange * maxRange;
+		const out: Array<{ id: string; kind: ChunkInteractiveSpec['kind']; x: number; z: number; solved: boolean }> = [];
+		for (const b of this.bundles.values()) {
+			for (const sp of b.specs) {
+				if (sp.kind === 'street-lamp') continue;
+				const sx = sp.kind === 'conduit-chain' ? sp.nodes[0].x : sp.x;
+				const sz = sp.kind === 'conduit-chain' ? sp.nodes[0].z : sp.z;
+				if ((sx - playerX) ** 2 + (sz - playerZ) ** 2 > r2) continue;
+				let solved = false;
+				if (sp.kind === 'elevator-shaft') solved = sp.lockedAboveY === undefined || this.unlockedElevatorChunks.has(b.chunkKey);
+				else if (sp.kind === 'reactor-puzzle') solved = Boolean(this.puzzles.get(sp.id)?.solved);
+				else if (sp.kind === 'code-terminal') solved = Boolean(this.codeChallenges.get(sp.id)?.solved);
+				else if (sp.kind === 'broken-circuit') solved = this.repairedCircuits.has(sp.id);
+				else if (sp.kind === 'rooftop-antenna') solved = this.alignedAntennas.has(sp.id);
+				else if (sp.kind === 'energy-well') solved = this.builtWells.has(sp.id);
+				else if (sp.kind === 'conduit-chain') solved = this.completedConduits.has(sp.id);
+				out.push({ id: sp.id, kind: sp.kind, x: sx, z: sz, solved });
+			}
+		}
+		return out;
+	}
+
 	private unlockChunkVisuals(chunkKey: string): void {
 		this.unlockedElevatorChunks.add(chunkKey);
 		const bundle = this.bundles.get(chunkKey);

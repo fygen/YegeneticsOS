@@ -17,23 +17,31 @@
 
 	$effect(() => {
 		if (typeof document === 'undefined') return;
+		void appState.navbarCollapsed;
 		const el = ruleStripEl;
 		const visible = showRuleBar && !hud.desynced && el !== null;
 		const syncOffset = () => {
+			const baseTop = appState.navbarCollapsed ? 34 : 64;
 			if (!el || !visible) {
-				document.documentElement.style.setProperty('--hud-rule-bottom', '64px');
+				document.documentElement.style.setProperty('--hud-rule-bottom', `${baseTop}px`);
 				return;
 			}
 			const rect = el.getBoundingClientRect();
-			const bottom = Math.max(64, Math.ceil(rect.bottom + 8));
+			const bottom = Math.max(baseTop, Math.ceil(rect.bottom + 8));
 			document.documentElement.style.setProperty('--hud-rule-bottom', `${bottom}px`);
 		};
 		syncOffset();
-		if (!el || !visible) return;
+		const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(syncOffset) : 0;
+		if (!el || !visible) {
+			return () => {
+				if (raf) cancelAnimationFrame(raf);
+			};
+		}
 		const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncOffset) : null;
 		ro?.observe(el);
 		window.addEventListener('resize', syncOffset);
 		return () => {
+			if (raf) cancelAnimationFrame(raf);
 			ro?.disconnect();
 			window.removeEventListener('resize', syncOffset);
 		};
@@ -172,13 +180,14 @@
 	.global-rule-strip {
 		position: fixed;
 		left: 14px;
-		top: 56px;
+		top: var(--hud-rule-top, 56px);
 		z-index: 410;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 5px;
 		max-width: min(52vw, 520px);
 		pointer-events: none;
+		transition: top 0.2s ease;
 	}
 
 	.rule-badge {
@@ -283,7 +292,7 @@
 
 	@media (max-width: 640px) {
 		.global-rule-strip {
-			top: 52px;
+			top: var(--hud-rule-top, 52px);
 			left: 10px;
 			max-width: calc(100vw - 130px);
 		}

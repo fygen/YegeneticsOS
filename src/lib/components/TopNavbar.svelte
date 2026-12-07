@@ -9,6 +9,7 @@
 		HelpCircle,
 		Home,
 		ChevronDown,
+		ChevronUp,
 		Gauge,
 		Terminal,
 		Volume2,
@@ -37,7 +38,16 @@
 	const showInstallBtn = $derived(
 		!appState.isStandalone && (appState.canInstallPwa || appState.isIosBrowser)
 	);
+	const canCollapse = $derived(appState.mode === '3d' || appState.mode === 'arcade' || appState.mode === 'custom');
+	const isHidden = $derived(canCollapse && appState.navbarCollapsed);
 	let isFullscreen = $state(false);
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		document.documentElement.style.setProperty('--hud-root-top', isHidden ? '0px' : '56px');
+		document.documentElement.style.setProperty('--hud-nav-top', isHidden ? '6px' : '56px');
+		document.documentElement.style.setProperty('--hud-rule-top', isHidden ? '32px' : '58px');
+	});
 
 	onMount(() => {
 		const onFsChange = () => {
@@ -66,7 +76,7 @@
 	}
 </script>
 
-<nav class="yg-nav" aria-label="Primary Navigation">
+<nav class="yg-nav" class:collapsed={isHidden} aria-label="Primary Navigation">
 	<div class="nav-left">
 		<button
 			type="button"
@@ -345,8 +355,32 @@
 		>
 			<Home size={15} />
 		</button>
+
+		{#if canCollapse}
+			<button
+				type="button"
+				class="nav-btn icon-only"
+				onclick={() => appState.setNavbarCollapsed(true)}
+				aria-label={t('city.nav.hideBar', appState.lang)}
+				title={t('city.nav.hideBar', appState.lang)}
+			>
+				<ChevronUp size={15} />
+			</button>
+		{/if}
 	</div>
 </nav>
+
+{#if isHidden}
+	<button
+		type="button"
+		class="nav-reveal-tab"
+		onclick={() => appState.setNavbarCollapsed(false)}
+		aria-label={t('city.nav.showBar', appState.lang)}
+	>
+		<ChevronDown size={12} />
+		<span>{t('city.nav.menuTab', appState.lang)}</span>
+	</button>
+{/if}
 
 <style>
 	.yg-nav {
@@ -364,6 +398,33 @@
 		background: rgba(0, 6, 12, 0.9);
 		border-bottom: 1px solid rgba(0, 240, 255, 0.32);
 		backdrop-filter: blur(10px);
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+
+	.yg-nav.collapsed {
+		transform: translateY(-110%);
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.nav-reveal-tab {
+		position: fixed;
+		top: 4px;
+		left: 10px;
+		z-index: 605;
+		height: 22px;
+		padding: 0 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		background: rgba(2, 12, 24, 0.86);
+		color: #9ff7ff;
+		font-family: var(--font-mono);
+		font-size: 0.62rem;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		cursor: pointer;
+		backdrop-filter: blur(8px);
 	}
 
 	@media (orientation: landscape) and (max-height: 540px) {

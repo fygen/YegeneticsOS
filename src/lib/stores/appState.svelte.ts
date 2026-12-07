@@ -2,6 +2,11 @@ import contentRaw from '$lib/generated/content.json';
 import pdfsRaw from '$lib/generated/pdfs.json';
 import { soundEngine } from '$lib/audio/SoundEngine';
 import { SKILL_KITS } from '$lib/engine/ActorSkillKit';
+import {
+	createDefaultCityProgress,
+	sanitizeCityProgress,
+	type CityProgressSnapshot
+} from '$lib/engine/CityNavMath';
 import { createDefaultSaveProfile, decodeSignedSave, encodeSignedSave, type PlayerSaveProfile } from '$lib/engine/SaveProfileCodec';
 import { createWorldRules } from '$lib/engine/WorldRules';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
@@ -181,6 +186,8 @@ class AppState {
 	combatHud = $state<GlobalCombatHudState>(defaultCombatHud());
 	saveModalOpen = $state<boolean>(false);
 	saveTamperDetected = $state<boolean>(false);
+	navbarCollapsed = $state<boolean>(false);
+	cityProgress = $state<CityProgressSnapshot>(createDefaultCityProgress());
 	saveStats = $state<{
 		eliminations: number;
 		desyncs: number;
@@ -506,7 +513,56 @@ class AppState {
 		this.portalModalOpen = false;
 		this.gameMenuOpen = false;
 		this.terminalOpen = false;
+		if (this.isTouchDevice) {
+			this.navbarCollapsed = true;
+		}
 		this.mode = 'custom';
+	}
+
+	setNavbarCollapsed(collapsed: boolean) {
+		this.navbarCollapsed = collapsed;
+	}
+
+	toggleNavbarCollapsed() {
+		this.navbarCollapsed = !this.navbarCollapsed;
+	}
+
+	recordCityProgress(patch: {
+		poweredChunkKey?: string;
+		solvedId?: string;
+		kind?: 'antenna' | 'terminal' | 'reactor' | 'lamp';
+	}) {
+		const nextChunks = this.cityProgress.poweredChunks.slice();
+		const nextSolved = this.cityProgress.solvedIds.slice();
+		let antennasAligned = this.cityProgress.antennasAligned;
+		let terminalsSolved = this.cityProgress.terminalsSolved;
+		let reactorsSolved = this.cityProgress.reactorsSolved;
+		let lampsLit = this.cityProgress.lampsLit;
+		let changed = false;
+
+		if (patch.poweredChunkKey && !nextChunks.includes(patch.poweredChunkKey)) {
+			nextChunks.push(patch.poweredChunkKey);
+			changed = true;
+		}
+		if (patch.solvedId && !nextSolved.includes(patch.solvedId)) {
+			nextSolved.push(patch.solvedId);
+			changed = true;
+			if (patch.kind === 'antenna') antennasAligned += 1;
+			else if (patch.kind === 'terminal') terminalsSolved += 1;
+			else if (patch.kind === 'reactor') reactorsSolved += 1;
+			else if (patch.kind === 'lamp') lampsLit += 1;
+		}
+
+		if (!changed) return;
+		this.cityProgress = sanitizeCityProgress({
+			poweredChunks: nextChunks,
+			solvedIds: nextSolved,
+			antennasAligned,
+			terminalsSolved,
+			reactorsSolved,
+			lampsLit
+		});
+		this.scheduleSave();
 	}
 
 	private sceneRulePatchHandler: ((patch: Record<string, unknown>) => void) | null = null;
@@ -595,6 +651,7 @@ class AppState {
 			stats: { ...this.saveStats },
 			theme: this.themePreset,
 			lang: this.lang,
+			cityProgress: sanitizeCityProgress(this.cityProgress),
 			updatedAt: Date.now()
 		};
 	}
@@ -622,6 +679,7 @@ class AppState {
 			document.documentElement.style.setProperty('--neon-cyan', THEME_HEX[profile.theme]);
 		}
 		this.lang = profile.lang;
+		this.cityProgress = profile.cityProgress ? sanitizeCityProgress(profile.cityProgress) : createDefaultCityProgress();
 		if (typeof window !== 'undefined') {
 			window.localStorage.setItem('cvauto_lang', profile.lang);
 		}

@@ -267,6 +267,16 @@ export interface BuilderHudState {
 			isEnd: boolean;
 		}>;
 	} | null;
+	navHud: {
+		playerX: number;
+		playerZ: number;
+		playerYaw: number;
+		seed: number;
+		poweredChunks: string[];
+		waypoint: { x: number; z: number } | null;
+		markers: Array<{ id: string; kind: string; x: number; z: number; solved: boolean }>;
+		progress: { powered: number; antennas: number; terminals: number; reactors: number; lamps: number };
+	} | null;
 }
 
 export interface CustomWorldCallbacks {
@@ -890,6 +900,15 @@ export class CustomMapWorld implements SceneRuntime {
 				return;
 			}
 			const res = applyMapLiveOp(this.map, pkt.payload);
+			if (res.poweredChunkOp) {
+				const { cx, cz, solvedId } = res.poweredChunkOp;
+				const key = `${cx},${cz}`;
+				this.cityInteractive?.applyRemoteChunkPower(key, solvedId);
+				this.applyChunkPowerRestoration(key, false, solvedId);
+				appState.showToast(`⚡ ${pkt.fromName} BİR BÖLGEYİ AYDINLATTI!`, 2600);
+				this.emitBuilderHud(true);
+				return;
+			}
 			if (res.coopBuildChanged !== undefined) {
 				this.allowGuestBuild = res.coopBuildChanged;
 				appState.customCoopBuild = this.allowGuestBuild;
@@ -1213,6 +1232,7 @@ export class CustomMapWorld implements SceneRuntime {
 		});
 		if (infEnabled && !isVoxel && !isArch) {
 			const curP = this.getPlayerPosition();
+			this.chunkManager.hydratePoweredChunks(appState.cityProgress.poweredChunks);
 			this.chunkManager.updateCenter(curP.x, curP.z, true);
 		}
 		this.cityInteractive?.syncChunks(
@@ -1221,6 +1241,12 @@ export class CustomMapWorld implements SceneRuntime {
 			this.map.biome ?? 'grid',
 			isLegacyCity
 		);
+		if (isLegacyCity) {
+			this.cityInteractive?.hydrateProgress(
+				appState.cityProgress.poweredChunks,
+				appState.cityProgress.solvedIds
+			);
+		}
 		const combinedObjects =
 			infEnabled && !isVoxel && !isArch ? [...this.map.objects, ...this.chunkManager.getLoadedObjects()] : this.map.objects;
 		this.ecosystemSystem.syncObjects(combinedObjects);
@@ -2028,7 +2054,7 @@ export class CustomMapWorld implements SceneRuntime {
 					if (outcome.rewardCredits > 0) appState.addCredits(outcome.rewardCredits);
 					if (outcome.rewardEnergy > 0) appState.addEnergy(outcome.rewardEnergy);
 					if (outcome.completed) {
-						this.applyChunkPowerRestoration(outcome.chunkKey);
+						this.applyChunkPowerRestoration(outcome.chunkKey, true, outcome.chainId);
 						appState.showToast(`ENERJİ HATTI TAMAMLANDI! +${outcome.rewardCredits} CR`, 3200);
 					} else {
 						appState.showToast(`İLETKEN DÖNDÜRÜLDÜ (${outcome.poweredCount}/${outcome.totalCount})`, 1800);
@@ -2039,7 +2065,7 @@ export class CustomMapWorld implements SceneRuntime {
 				if (outcome.type === 'repaired-circuit') {
 					appState.consumeEnergy(outcome.energyCost);
 					appState.addCredits(outcome.rewardCredits);
-					this.applyChunkPowerRestoration(outcome.chunkKey);
+					this.applyChunkPowerRestoration(outcome.chunkKey, true, outcome.id);
 					soundEngine.playGoal(true);
 					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 0.8, outcome.z), '#00ff9d', 14);
 					appState.showToast(`BOZUK DEVRE ONARILDI! MAHALLE IŞIKLANDI +${outcome.rewardCredits} CR`, 3000);
@@ -2049,6 +2075,7 @@ export class CustomMapWorld implements SceneRuntime {
 				if (outcome.type === 'aligned-antenna') {
 					appState.addCredits(outcome.rewardCredits);
 					appState.addEnergy(outcome.rewardEnergy);
+					appState.recordCityProgress({ solvedId: outcome.id, kind: 'antenna' });
 					soundEngine.playGoal(true);
 					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 2.0, outcome.z), '#00f0ff', 18);
 					appState.showToast(`20F ÇATI ANTENİ HİZALANDI! +${outcome.rewardCredits} CR`, 3200);
@@ -2058,6 +2085,7 @@ export class CustomMapWorld implements SceneRuntime {
 				if (outcome.type === 'built-well-antenna') {
 					appState.addCredits(outcome.rewardCredits);
 					appState.addEnergy(outcome.rewardEnergy);
+					appState.recordCityProgress({ solvedId: outcome.id, kind: 'antenna' });
 					soundEngine.playGoal(true);
 					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 1.5, outcome.z), '#00ff9d', 16);
 					appState.showToast(`ENERJİ ANTENİ KURULDU! +${outcome.rewardEnergy} EN · +${outcome.rewardCredits} CR`, 3200);
@@ -2067,6 +2095,7 @@ export class CustomMapWorld implements SceneRuntime {
 				if (outcome.type === 'lit-lamp') {
 					appState.consumeEnergy(outcome.energyCost);
 					appState.addCredits(outcome.rewardCredits);
+					appState.recordCityProgress({ solvedId: outcome.id, kind: 'lamp' });
 					soundEngine.playEnergyPickup();
 					this.emitSparks(new THREE.Vector3(outcome.x, outcome.y + 3.2, outcome.z), '#88f7ff', 10);
 					appState.showToast(`SOKAK LAMBASI AYDINLANDI! +${outcome.rewardCredits} CR`, 2400);
@@ -2117,18 +2146,45 @@ export class CustomMapWorld implements SceneRuntime {
 		return false;
 	}
 
-	private applyChunkPowerRestoration(cKey: string) {
+	private applyChunkPowerRestoration(
+		cKey: string,
+		broadcast = true,
+		solvedId?: string,
+		kind?: 'antenna' | 'terminal' | 'reactor' | 'lamp'
+	) {
 		const parts = cKey.split(',');
 		const cx = Number(parts[0]);
 		const cz = Number(parts[1]);
-		if (Number.isFinite(cx) && Number.isFinite(cz) && !(cx === 0 && cz === 0)) {
-			if (this.chunkManager.setChunkPowered(cx, cz, true)) {
-				const p = this.getPlayerPosition();
-				this.chunkManager.updateCenter(p.x, p.z, true);
-				this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
-				this.syncObstacles();
+		if (Number.isFinite(cx) && Number.isFinite(cz)) {
+			appState.recordCityProgress({
+				poweredChunkKey: cKey,
+				solvedId,
+				kind
+			});
+			if (!(cx === 0 && cz === 0)) {
+				if (this.chunkManager.setChunkPowered(cx, cz, true)) {
+					const p = this.getPlayerPosition();
+					this.chunkManager.updateCenter(p.x, p.z, true);
+					this.ecosystemSystem.syncObjects([...this.map.objects, ...this.chunkManager.getLoadedObjects()]);
+					this.syncObstacles();
+				}
+			}
+			if (broadcast && appState.netPeerCount > 0) {
+				this.mapRev += 1;
+				networkManager.broadcastMapOp({
+					mapId: this.map.id,
+					rev: this.mapRev,
+					payload: { op: 'chunk-power', cx, cz, powered: true, solvedId }
+				});
 			}
 		}
+	}
+
+	setManualWaypoint(x: number, z: number) {
+		this.waypointTarget = { x, y: 0, z, timer: 60 };
+		soundEngine.playUiClick();
+		appState.showToast(`WAYPOINT (${Math.round(x)}, ${Math.round(z)})`, 2200);
+		this.emitBuilderHud(true);
 	}
 
 	selectElevatorFloor(floorY: number) {
@@ -2160,7 +2216,7 @@ export class CustomMapWorld implements SceneRuntime {
 		if (res.newlySolved) {
 			appState.addCredits(res.puzzle.rewardCredits);
 			appState.addEnergy(res.puzzle.rewardEnergy);
-			this.applyChunkPowerRestoration(chunkKey);
+			this.applyChunkPowerRestoration(chunkKey, true, res.puzzle.id, 'reactor');
 			soundEngine.playGoal(true);
 			const p = this.getPlayerPosition();
 			this.emitSparks(new THREE.Vector3(p.x, p.y, p.z), '#00ff9d', 22);
@@ -2189,7 +2245,7 @@ export class CustomMapWorld implements SceneRuntime {
 		if (res.newlySolved) {
 			appState.addCredits(res.challenge.rewardCredits);
 			appState.addEnergy(res.challenge.rewardEnergy);
-			this.applyChunkPowerRestoration(chunkKey);
+			this.applyChunkPowerRestoration(chunkKey, true, res.challenge.id, 'terminal');
 			soundEngine.playGoal(true);
 			const p = this.getPlayerPosition();
 			this.emitSparks(new THREE.Vector3(p.x, p.y, p.z), '#00ff9d', 22);
@@ -4554,7 +4610,26 @@ export class CustomMapWorld implements SceneRuntime {
 							}))
 						}
 					: null,
-			activeCodeTerminal: !this.buildMode && this.activeCodeChallenge ? this.activeCodeChallenge.challenge : null
+			activeCodeTerminal: !this.buildMode && this.activeCodeChallenge ? this.activeCodeChallenge.challenge : null,
+			navHud:
+				!this.buildMode && this.isLegacyCityMap()
+					? {
+							playerX: Number(curP.x.toFixed(1)),
+							playerZ: Number(curP.z.toFixed(1)),
+							playerYaw: this.controls.getYaw(),
+							seed: this.map.seed ?? 2027,
+							poweredChunks: Array.from(this.chunkManager.getPoweredChunks()),
+							waypoint: this.waypointTarget ? { x: this.waypointTarget.x, z: this.waypointTarget.z } : null,
+							markers: this.cityInteractive.getNavMarkers(curP.x, curP.z, 130),
+							progress: {
+								powered: appState.cityProgress.poweredChunks.length,
+								antennas: appState.cityProgress.antennasAligned,
+								terminals: appState.cityProgress.terminalsSolved,
+								reactors: appState.cityProgress.reactorsSolved,
+								lamps: appState.cityProgress.lampsLit
+							}
+						}
+					: null
 		});
 	}
 

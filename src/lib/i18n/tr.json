@@ -490,6 +490,23 @@
       "quickPatch": "Hızlı Yama Seç (Mobil / PC)",
       "runTests": "TEST ÇALIŞTIR",
       "allPassed": "TÜM TESTLER GEÇTİ"
+    },
+    "nav": {
+      "hideBar": "Üst Çubuğu Gizle",
+      "showBar": "Menüyü Göster",
+      "menuTab": "MENÜ",
+      "cycleMode": "Navigasyon Modunu Değiştir",
+      "mapTitle": "ŞEHİR TAKTİK HARİTASI",
+      "mapHint": "Waypoint bırakmak için bir bölgeye dokun",
+      "powered": "Aydınlanan",
+      "terminals": "Terminal",
+      "antennas": "Anten",
+      "lamps": "Lamba",
+      "modes": {
+        "compass": "Pusula",
+        "radar": "Radar",
+        "hidden": "Gizli"
+      }
     }
   }
 }

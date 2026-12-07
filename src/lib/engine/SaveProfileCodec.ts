@@ -1,4 +1,5 @@
 import type { LangCode, SkillKitId, ThemePreset } from '../types.ts';
+import { sanitizeCityProgress, type CityProgressSnapshot } from './CityNavMath.ts';
 
 export const SAVE_PREFIX = 'YGS1.';
 export const SAVE_VERSION = 1;
@@ -31,6 +32,7 @@ export interface PlayerSaveProfile {
 	stats: PlayerSaveStats;
 	theme: ThemePreset;
 	lang: LangCode;
+	cityProgress?: CityProgressSnapshot;
 	updatedAt: number;
 }
 
@@ -281,6 +283,7 @@ export function sanitizeSaveProfile(raw: Partial<PlayerSaveProfile>): PlayerSave
 		},
 		theme: VALID_THEMES.includes(rawTheme) ? rawTheme : 'cyan',
 		lang: rawLang,
+		...(raw.cityProgress ? { cityProgress: sanitizeCityProgress(raw.cityProgress) } : {}),
 		updatedAt: clampInt(raw.updatedAt, 0, 9999999999999, Date.now())
 	};
 }

@@ -8,7 +8,8 @@ export type MapLiveOp =
 	| { op: 'coop-perm'; allowGuestBuild: boolean }
 	| { op: 'voxel-set'; x: number; y: number; z: number; val: number }
 	| { op: 'arch-add'; module: ArchModuleDef }
-	| { op: 'arch-del'; id: string; isProcedural?: boolean };
+	| { op: 'arch-del'; id: string; isProcedural?: boolean }
+	| { op: 'chunk-power'; cx: number; cz: number; powered: boolean; solvedId?: string };
 
 export interface MapLiveOpPacket {
 	mapId: string;
@@ -29,6 +30,7 @@ export function canPeerApplyLiveOp(opts: {
 	op: MapLiveOp['op'];
 }): boolean {
 	if (opts.op === 'coop-perm') return opts.isSenderHost;
+	if (opts.op === 'chunk-power') return true;
 	if (opts.isSenderHost) return true;
 	return opts.allowGuestBuild;
 }
@@ -39,9 +41,29 @@ export function canPeerApplyLiveOp(opts: {
 export function applyMapLiveOp(
 	map: WorldMapSchema,
 	op: MapLiveOp
-): { changed: boolean; map: WorldMapSchema; coopBuildChanged?: boolean } {
+): {
+	changed: boolean;
+	map: WorldMapSchema;
+	coopBuildChanged?: boolean;
+	poweredChunkOp?: { cx: number; cz: number; powered: boolean; solvedId?: string };
+} {
 	if (op.op === 'coop-perm') {
 		return { changed: false, map, coopBuildChanged: op.allowGuestBuild };
+	}
+	if (op.op === 'chunk-power') {
+		if (!Number.isInteger(op.cx) || !Number.isInteger(op.cz)) {
+			return { changed: false, map };
+		}
+		return {
+			changed: false,
+			map,
+			poweredChunkOp: {
+				cx: op.cx,
+				cz: op.cz,
+				powered: Boolean(op.powered),
+				solvedId: op.solvedId
+			}
+		};
 	}
 
 	if (op.op === 'set-snapshot') {
