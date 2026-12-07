@@ -4,7 +4,50 @@ import { clampLat, decodeTerrariumPixel, wrapLon } from './OsmGeoMath.ts';
 const TILEJSON_URL = 'https://tiles.openfreemap.org/planet';
 const FALLBACK_PBF_TEMPLATE = 'https://tiles.openfreemap.org/planet/latest/{z}/{x}/{y}.pbf';
 const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-const OSM_LAYERS = new Set(['building', 'transportation', 'water', 'park', 'landcover']);
+const OVERPASS_ENDPOINTS = [
+	'https://overpass-api.de/api/interpreter',
+	'https://overpass.kumi.systems/api/interpreter'
+];
+const OSM_LAYERS = new Set([
+	'building',
+	'transportation',
+	'transportation_name',
+	'water',
+	'park',
+	'landcover',
+	'poi',
+	'place'
+]);
+const BLDG_OVERRIDE_KEY = 'yg_osm_bldg_overrides_v1';
+const OVP_CACHE_PREFIX = 'yg_osm_ovp_';
+
+export interface OverpassBuildingTag {
+	lat: number;
+	lon: number;
+	levels?: number;
+	height?: number;
+	name?: string;
+	amenity?: string;
+	shop?: string;
+	buildingType?: string;
+	street?: string;
+	houseNumber?: string;
+}
+
+export interface OverpassPoiNode {
+	id: number;
+	lat: number;
+	lon: number;
+	name: string;
+	tags: Record<string, string>;
+}
+
+export interface OverpassNeighborhoodData {
+	key: string;
+	buildings: OverpassBuildingTag[];
+	pois: OverpassPoiNode[];
+	fetchedAt: number;
+}
 
 export interface OsmSearchResult {
 	label: string;
@@ -142,6 +185,11 @@ class OsmDataClient {
 	private vectorInflight = new Map<string, Promise<VectorTileEntry>>();
 	private demCache = new Map<string, TerrariumTileEntry>();
 	private demInflight = new Map<string, Promise<TerrariumTileEntry>>();
+	private overpassCache = new Map<string, OverpassNeighborhoodData>();
+	private overpassInflight = new Map<string, Promise<OverpassNeighborhoodData | null>>();
+	private lastOverpassAt = 0;
+	private overpassEndpointIdx = 0;
+	private userOverrides: Record<string, number> | null = null;
 
 	private async getVectorTemplate(): Promise<string> {
 		if (!this.vectorTemplatePromise) {
@@ -219,16 +267,36 @@ class OsmDataClient {
 			try {
 				const url = TERRARIUM_URL.replace('{z}', String(z)).replace('{x}', String(wx)).replace('{y}', String(wy));
 				const res = await fetchWithTimeout(url, 9000);
-				if (!res.ok) {
-					const fb = { grid: makeSyntheticElevationGrid(wx, wy, 32), size: 32, synthetic: true };
-					setLru(this.demCache, key, fb);
-					return fb;
+				if (res.ok) {
+					const blob = await res.blob();
+					const grid = await this.decodePngBlobToGrid(blob);
+					const entry = { grid, size: 256, synthetic: false };
+					setLru(this.demCache, key, entry);
+					return entry;
 				}
-				const blob = await res.blob();
-				const grid = await this.decodePngBlobToGrid(blob);
-				const entry = { grid, size: 256, synthetic: false };
-				setLru(this.demCache, key, entry);
-				return entry;
+				// If z=15 misses, crop quadrant cleanly from z=14 instead of inventing waves
+				if (z > 14) {
+					const pz = z - 1;
+					const px = Math.floor(wx / 2);
+					const py = Math.floor(wy / 2);
+					const parent = await this.fetchTerrariumTile(pz, px, py);
+					const cropped = new Float32Array(256 * 256);
+					const ox = (wx % 2) * 128;
+					const oy = (wy % 2) * 128;
+					for (let r = 0; r < 256; r++) {
+						const sy = Math.min(parent.size - 1, Math.floor(((oy + r * 0.5) / 256) * parent.size));
+						for (let c = 0; c < 256; c++) {
+							const sx = Math.min(parent.size - 1, Math.floor(((ox + c * 0.5) / 256) * parent.size));
+							cropped[r * 256 + c] = parent.grid[sy * parent.size + sx] ?? 0;
+						}
+					}
+					const entry = { grid: cropped, size: 256, synthetic: parent.synthetic };
+					setLru(this.demCache, key, entry);
+					return entry;
+				}
+				const fb = { grid: makeSyntheticElevationGrid(wx, wy, 32), size: 32, synthetic: true };
+				setLru(this.demCache, key, fb);
+				return fb;
 			} catch {
 				const fb = { grid: makeSyntheticElevationGrid(wx, wy, 32), size: 32, synthetic: true };
 				setLru(this.demCache, key, fb);
@@ -240,6 +308,159 @@ class OsmDataClient {
 
 		this.demInflight.set(key, task);
 		return task;
+	}
+
+	async fetchOverpassNeighborhood(lat: number, lon: number, radiusM = 230): Promise<OverpassNeighborhoodData | null> {
+		const snapLat = (Math.round(lat * 400) / 400).toFixed(4);
+		const snapLon = (Math.round(lon * 400) / 400).toFixed(4);
+		const key = `${snapLat},${snapLon}`;
+
+		const mem = this.overpassCache.get(key);
+		if (mem && Date.now() - mem.fetchedAt < 86_400_000) return mem;
+
+		if (typeof window !== 'undefined') {
+			try {
+				const raw = window.localStorage.getItem(`${OVP_CACHE_PREFIX}${key}`);
+				if (raw) {
+					const parsed = JSON.parse(raw) as OverpassNeighborhoodData;
+					if (parsed && Array.isArray(parsed.buildings) && Date.now() - parsed.fetchedAt < 86_400_000) {
+						setLru(this.overpassCache, key, parsed, 24);
+						return parsed;
+					}
+				}
+			} catch {
+				// Ignore corrupt cache
+			}
+		}
+
+		const inflight = this.overpassInflight.get(key);
+		if (inflight) return inflight;
+
+		const now = Date.now();
+		if (now - this.lastOverpassAt < 5500) {
+			return null;
+		}
+		this.lastOverpassAt = now;
+
+		const query = `[out:json][timeout:8];(way["building"](around:${radiusM},${snapLat},${snapLon});node["name"]["amenity"](around:${radiusM},${snapLat},${snapLon});node["name"]["shop"](around:${radiusM},${snapLat},${snapLon});node["name"]["railway"](around:${radiusM},${snapLat},${snapLon});node["name"]["public_transport"](around:${radiusM},${snapLat},${snapLon}););out center tags;`;
+
+		const task = (async (): Promise<OverpassNeighborhoodData | null> => {
+			for (let attempt = 0; attempt < OVERPASS_ENDPOINTS.length; attempt++) {
+				const ep = OVERPASS_ENDPOINTS[(this.overpassEndpointIdx + attempt) % OVERPASS_ENDPOINTS.length];
+				try {
+					const ac = new AbortController();
+					const timer = setTimeout(() => ac.abort(), 9000);
+					const res = await fetch(ep, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+						body: `data=${encodeURIComponent(query)}`,
+						signal: ac.signal
+					});
+					clearTimeout(timer);
+					if (!res.ok) continue;
+					const json = (await res.json()) as {
+						elements?: Array<{
+							type?: string;
+							id?: number;
+							lat?: number;
+							lon?: number;
+							center?: { lat?: number; lon?: number };
+							tags?: Record<string, string>;
+						}>;
+					};
+					const buildings: OverpassBuildingTag[] = [];
+					const pois: OverpassPoiNode[] = [];
+					for (const el of json.elements ?? []) {
+						const tags = el.tags ?? {};
+						const elLat = el.lat ?? el.center?.lat;
+						const elLon = el.lon ?? el.center?.lon;
+						if (!Number.isFinite(elLat) || !Number.isFinite(elLon)) continue;
+						if (tags.building) {
+							const lvRaw = parseFloat(tags['building:levels'] ?? '');
+							const htRaw = parseFloat(tags.height ?? '');
+							buildings.push({
+								lat: Number(elLat),
+								lon: Number(elLon),
+								...(Number.isFinite(lvRaw) && lvRaw > 0 ? { levels: lvRaw } : {}),
+								...(Number.isFinite(htRaw) && htRaw > 0 ? { height: htRaw } : {}),
+								...(tags.name ? { name: tags.name } : {}),
+								...(tags.amenity ? { amenity: tags.amenity } : {}),
+								...(tags.shop ? { shop: tags.shop } : {}),
+								...(tags.building !== 'yes' ? { buildingType: tags.building } : {}),
+								...(tags['addr:street'] ? { street: tags['addr:street'] } : {}),
+								...(tags['addr:housenumber'] ? { houseNumber: tags['addr:housenumber'] } : {})
+							});
+						} else if (tags.name && el.id) {
+							pois.push({
+								id: el.id,
+								lat: Number(elLat),
+								lon: Number(elLon),
+								name: tags.name,
+								tags
+							});
+						}
+					}
+					this.overpassEndpointIdx = (this.overpassEndpointIdx + attempt) % OVERPASS_ENDPOINTS.length;
+					const payload: OverpassNeighborhoodData = {
+						key,
+						buildings,
+						pois,
+						fetchedAt: Date.now()
+					};
+					setLru(this.overpassCache, key, payload, 24);
+					if (typeof window !== 'undefined') {
+						try {
+							window.localStorage.setItem(`${OVP_CACHE_PREFIX}${key}`, JSON.stringify(payload));
+						} catch {
+							// Quota full — ignore
+						}
+					}
+					return payload;
+				} catch {
+					// Try next mirror
+				}
+			}
+			return null;
+		})().finally(() => {
+			this.overpassInflight.delete(key);
+		});
+
+		this.overpassInflight.set(key, task);
+		return task;
+	}
+
+	private loadOverrides(): Record<string, number> {
+		if (this.userOverrides) return this.userOverrides;
+		this.userOverrides = {};
+		if (typeof window !== 'undefined') {
+			try {
+				const raw = window.localStorage.getItem(BLDG_OVERRIDE_KEY);
+				if (raw) {
+					const parsed = JSON.parse(raw) as Record<string, number>;
+					if (parsed && typeof parsed === 'object') this.userOverrides = parsed;
+				}
+			} catch {
+				// Ignore
+			}
+		}
+		return this.userOverrides;
+	}
+
+	getBuildingFloorOverride(buildingKey: string): number | undefined {
+		const v = this.loadOverrides()[buildingKey];
+		return typeof v === 'number' && Number.isFinite(v) && v >= 1 ? v : undefined;
+	}
+
+	setBuildingFloorOverride(buildingKey: string, floors: number): void {
+		const map = this.loadOverrides();
+		map[buildingKey] = Math.max(1, Math.min(80, Math.round(floors)));
+		if (typeof window !== 'undefined') {
+			try {
+				window.localStorage.setItem(BLDG_OVERRIDE_KEY, JSON.stringify(map));
+			} catch {
+				// Ignore
+			}
+		}
 	}
 
 	private async decodePngBlobToGrid(blob: Blob): Promise<Float32Array> {

@@ -67,6 +67,7 @@
 		WorldPresetId
 	} from '$lib/types';
 	import MobileControls from './MobileControls.svelte';
+	import OsmMinimap from './OsmMinimap.svelte';
 
 	interface Props {
 		onExitTo3d: () => void;
@@ -92,6 +93,7 @@
 		untrack(() => (appState.isTouchDevice ? 'compass' : 'radar'))
 	);
 	let tacticalMapOpen = $state(false);
+	let osmMapExpanded = $state(false);
 
 	function cycleNavHudMode() {
 		soundEngine.playUiClick();
@@ -102,6 +104,14 @@
 		soundEngine.playUiClick();
 		tacticalMapOpen = !tacticalMapOpen;
 		if (tacticalMapOpen && typeof document !== 'undefined') {
+			document.exitPointerLock?.();
+		}
+	}
+
+	function toggleOsmMap() {
+		soundEngine.playUiClick();
+		osmMapExpanded = !osmMapExpanded;
+		if (osmMapExpanded && typeof document !== 'undefined') {
 			document.exitPointerLock?.();
 		}
 	}
@@ -184,7 +194,9 @@
 		activeElevator: null,
 		activeCircuitPuzzle: null,
 		activeCodeTerminal: null,
-		navHud: null
+		navHud: null,
+		osmHud: null,
+		activeOsmInspect: null
 	});
 
 	const compassCardinals = $derived(
@@ -322,7 +334,13 @@
 			if (e.code !== 'KeyM') return;
 			const tag = document.activeElement?.tagName;
 			if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-			if (appState.isInputBlocked() || hud.buildMode || !hud.navHud) return;
+			if (appState.isInputBlocked() || hud.buildMode) return;
+			if (hud.osmHud) {
+				e.preventDefault();
+				toggleOsmMap();
+				return;
+			}
+			if (!hud.navHud) return;
 			e.preventDefault();
 			toggleTacticalMap();
 		};
@@ -495,6 +513,16 @@
 					<Globe size={13} />
 					<span class="hide-sm">{t('osm.shortLoc', appState.lang)}</span>
 				</button>
+				<button
+					type="button"
+					class="hud-btn cyan"
+					class:lit={osmMapExpanded}
+					onclick={toggleOsmMap}
+					title={`${t('osm.mapModalTitle', appState.lang)} [M]`}
+				>
+					<MapIcon size={13} />
+					<span>[M]</span>
+				</button>
 			{/if}
 			{#if hud.navHud}
 				<button
@@ -562,7 +590,20 @@
 			</div>
 		{/if}
 
-		{#if hud.navHud && navHudMode === 'radar'}
+		{#if hud.osmHud && !hud.buildMode}
+			<OsmMinimap
+				lat={hud.osmHud.lat}
+				lon={hud.osmHud.lon}
+				playerYaw={hud.osmHud.playerYaw}
+				style={hud.osmHud.style}
+				expanded={osmMapExpanded}
+				onToggleExpand={toggleOsmMap}
+				onDropWaypoint={(lat, lon) => world?.dropOsmWaypointAtLatLon(lat, lon)}
+				onTeleport={(lat, lon) => world?.teleportToOsmLatLon(lat, lon)}
+			/>
+		{/if}
+
+		{#if hud.navHud && navHudMode === 'radar' && !hud.osmHud}
 			<button
 				type="button"
 				class="city-radar"
@@ -1365,19 +1406,87 @@
 			</div>
 		{/if}
 
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.osmHud || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal}
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.osmHud || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal || hud.activeOsmInspect}
 			<div class="hud-rail-left-stack">
 				{#if hud.osmHud}
 					<div class="voxel-status-strip" aria-live="polite">
-						<span class="voxel-biome-chip">🌍 {hud.osmHud.label}</span>
+						<span class="voxel-biome-chip">
+							🌍 {hud.osmHud.currentDistrict ? `${hud.osmHud.currentDistrict} · ${hud.osmHud.label}` : hud.osmHud.label}
+						</span>
+						{#if hud.osmHud.currentStreet}
+							<span class="osm-street-chip">🛣️ {hud.osmHud.currentStreet}</span>
+						{/if}
 						<span class="voxel-buffer-chip">
 							{hud.osmHud.lat.toFixed(4)}, {hud.osmHud.lon.toFixed(4)} · {hud.osmHud.elevM}m
 						</span>
+						{#if hud.osmHud.underwater}
+							<span class="osm-underwater-chip">
+								🌊 {t('osm.underwater', appState.lang)}: -{hud.osmHud.waterDepthM.toFixed(1)}m
+							</span>
+						{/if}
 						{#if hud.osmHud.loading}
 							<span class="quest-pill">{t('osm.streaming', appState.lang)}</span>
 						{:else if hud.osmHud.offlineFallback}
 							<span class="quest-pill">{t('osm.offlineFallback', appState.lang)}</span>
 						{/if}
+					</div>
+				{/if}
+
+				{#if hud.activeOsmInspect}
+					{@const oi = hud.activeOsmInspect}
+					<div class="city-card osm-inspect-card" role="region" aria-label={t('osm.inspectTitle', appState.lang)}>
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">{oi.icon} {oi.name}</div>
+								<div class="bot-card-sub">
+									{appState.lang === 'tr' ? oi.categoryLabelTr : oi.categoryLabelEn}
+									{#if oi.street}
+										· {oi.street}{oi.houseNumber ? ` No:${oi.houseNumber}` : ''}
+									{/if}
+								</div>
+							</div>
+							<button type="button" class="bot-close-btn" onclick={() => world?.closeOsmInspect()}>×</button>
+						</div>
+						{#if oi.floors !== undefined && oi.heightM !== undefined}
+							<div class="osm-floor-row">
+								<div class="osm-floor-meta">
+									<strong>{oi.floors} {t('osm.floorsUnit', appState.lang)}</strong>
+									<span>({oi.heightM.toFixed(1)}m)</span>
+									{#if oi.source}
+										<span class="osm-source-badge">{t(`osm.source.${oi.source}`, appState.lang)}</span>
+									{/if}
+								</div>
+								{#if oi.canCalibrateFloors && oi.buildingKey}
+									<div class="osm-floor-btns">
+										<button
+											type="button"
+											class="osm-floor-btn"
+											onclick={() => {
+												soundEngine.playUiClick();
+												world?.calibrateOsmBuildingFloors(oi.buildingKey!, -1);
+											}}
+											aria-label={t('osm.floorDown', appState.lang)}
+										>
+											-1
+										</button>
+										<button
+											type="button"
+											class="osm-floor-btn"
+											onclick={() => {
+												soundEngine.playUiClick();
+												world?.calibrateOsmBuildingFloors(oi.buildingKey!, 1);
+											}}
+											aria-label={t('osm.floorUp', appState.lang)}
+										>
+											+1
+										</button>
+									</div>
+								{/if}
+							</div>
+						{/if}
+						<div class="osm-inspect-coords">
+							{oi.lat.toFixed(5)}, {oi.lon.toFixed(5)}
+						</div>
 					</div>
 				{/if}
 				{#if hud.voxelWorld || hud.archWorld || (hud.infiniteWorld && !hud.osmHud) || hud.activeQuest}
@@ -1692,7 +1801,7 @@
 		</div>
 	{/if}
 
-	{#if appState.isTouchDevice && !appState.mobileHudEditorOpen && !tacticalMapOpen}
+	{#if appState.isTouchDevice && !appState.mobileHudEditorOpen && !tacticalMapOpen && !osmMapExpanded}
 		<MobileControls
 			onJoystick={(x, y) => world?.getControls().setJoystickVector(x, y)}
 			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
@@ -2904,6 +3013,89 @@
 	.tactical-cell.player {
 		color: #ffe600;
 		box-shadow: 0 0 10px rgba(255, 230, 0, 0.65);
+	}
+
+	.osm-street-chip {
+		padding: 3px 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(255, 224, 130, 0.55);
+		background: rgba(34, 24, 6, 0.86);
+		color: #ffe082;
+		font-size: 0.67rem;
+		font-weight: 700;
+	}
+
+	.osm-underwater-chip {
+		padding: 3px 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(56, 189, 248, 0.72);
+		background: rgba(5, 36, 58, 0.9);
+		color: #7dd3fc;
+		font-size: 0.67rem;
+		font-weight: 700;
+	}
+
+	.osm-inspect-card {
+		border-color: rgba(56, 189, 248, 0.55);
+		gap: 8px;
+	}
+
+	.osm-floor-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 6px 8px;
+		border-radius: 6px;
+		background: rgba(0, 20, 38, 0.72);
+		border: 1px solid rgba(0, 240, 255, 0.22);
+	}
+
+	.osm-floor-meta {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		font-size: 0.72rem;
+		color: #e0f2fe;
+	}
+
+	.osm-source-badge {
+		padding: 2px 6px;
+		border-radius: 999px;
+		background: rgba(0, 240, 255, 0.14);
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		color: #67e8f9;
+		font-size: 0.62rem;
+		font-weight: 700;
+	}
+
+	.osm-floor-btns {
+		display: flex;
+		gap: 4px;
+	}
+
+	.osm-floor-btn {
+		padding: 3px 8px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		background: rgba(4, 28, 48, 0.92);
+		color: #67e8f9;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.osm-floor-btn:hover {
+		background: rgba(0, 240, 255, 0.2);
+	}
+
+	.osm-inspect-coords {
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		color: #93c5fd;
+		opacity: 0.85;
 	}
 
 	@media (max-width: 640px) {

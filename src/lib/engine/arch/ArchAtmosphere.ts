@@ -22,6 +22,7 @@ export class ArchAtmosphere {
 	readonly group = new THREE.Group();
 	private scene: THREE.Scene;
 	private horizonAnchor = new THREE.Group();
+	private gameSkylineGroup = new THREE.Group();
 	private envRT: THREE.WebGLRenderTarget | null = null;
 	private skyMat: THREE.ShaderMaterial;
 	private spireRing: THREE.Mesh;
@@ -49,6 +50,7 @@ export class ArchAtmosphere {
 		this.group.visible = false;
 		this.scene.add(this.group);
 		this.group.add(this.horizonAnchor);
+		this.horizonAnchor.add(this.gameSkylineGroup);
 
 		// 1. Cinematic Three-Point Architectural Lighting
 		this.hemiLight = new THREE.HemisphereLight(0x4a9bc7, 0x040912, 0.68);
@@ -204,7 +206,7 @@ export class ArchAtmosphere {
 		this.spireRing.rotation.x = -Math.PI / 2;
 		this.spireRing.position.set(0, 1.5, -275);
 
-		this.horizonAnchor.add(innerBeam, outerSheath, this.spireRing);
+		this.gameSkylineGroup.add(innerBeam, outerSheath, this.spireRing);
 		this.disposables.push(innerBeamGeo, innerBeamMat, outerSheathGeo, outerSheathMat, ringGeo, ringMat);
 
 		// 5. Distant Monumental Skyline Ring (20 towering obsidian monoliths in deep mist)
@@ -230,7 +232,7 @@ export class ArchAtmosphere {
 			tower.scale.set(w, h, w);
 			tower.position.set(px, h * 0.44 - 8, pz);
 			tower.rotation.y = ang;
-			this.horizonAnchor.add(tower);
+			this.gameSkylineGroup.add(tower);
 
 			const edgeStrip = new THREE.Mesh(boxGeo, i % 4 === 0 ? silAmberMat : silCyanMat);
 			edgeStrip.scale.set(0.55, h * 0.88, 0.55);
@@ -239,7 +241,7 @@ export class ArchAtmosphere {
 				h * 0.42 - 8,
 				pz - Math.sin(ang) * (w * 0.48)
 			);
-			this.horizonAnchor.add(edgeStrip);
+			this.gameSkylineGroup.add(edgeStrip);
 		}
 
 		// 6. High-Altitude Aerial Light-Traffic Gliders
@@ -270,7 +272,7 @@ export class ArchAtmosphere {
 			trail.scale.set(0.24, 0.22, 26.0);
 			trail.position.set(0, 0, 15.2);
 			cg.add(hull, wing, trail);
-			this.horizonAnchor.add(cg);
+			this.gameSkylineGroup.add(cg);
 
 			this.gliders.push({
 				group: cg,
@@ -289,6 +291,10 @@ export class ArchAtmosphere {
 
 	setActive(active: boolean): void {
 		this.group.visible = active;
+	}
+
+	setGameSkylineVisible(visible: boolean): void {
+		this.gameSkylineGroup.visible = visible;
 	}
 
 	/**

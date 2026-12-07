@@ -36,8 +36,8 @@ import { BotQuestManager, type BotQuestKind } from '$lib/engine/BotQuestSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
-import { OsmWorldManager, type OsmHudState } from '$lib/engine/osm/OsmWorldManager';
-import type { OsmVisualStyle } from '$lib/engine/osm/OsmGeoMath';
+import { OsmWorldManager, type OsmHudState, type OsmInspectTarget } from '$lib/engine/osm/OsmWorldManager';
+import { latLonToLocalMeters, type OsmVisualStyle } from '$lib/engine/osm/OsmGeoMath';
 import { computeSpawnBesidePeer, isSameWorldPeer, shouldRespondToMapSync } from '$lib/engine/PortalHubMath';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
@@ -232,6 +232,7 @@ export interface BuilderHudState {
 	} | null;
 	activeCodeTerminal: CodeRepairChallengeState | null;
 	osmHud?: OsmHudState | null;
+	activeOsmInspect?: OsmInspectTarget | null;
 	activeQuest: {
 		titleKey: string;
 		progress: number;
@@ -367,6 +368,8 @@ export class CustomMapWorld implements SceneRuntime {
 	private archAtmosphere: ArchAtmosphere | null = null;
 	private osmManager: OsmWorldManager | null = null;
 	private osmDayLights: THREE.Group | null = null;
+	private activeOsmInspect: OsmInspectTarget | null = null;
+	private wasOsmUnderwater = false;
 	private bloomComposer: EffectComposer | null = null;
 	private bloomPass: UnrealBloomPass | null = null;
 	private archAimedModule: ArchModuleDef | null = null;
@@ -1195,6 +1198,7 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	private applyOsmAtmosphere(style: OsmVisualStyle) {
+		this.wasOsmUnderwater = false;
 		if (style === 'daylight') {
 			this.archAtmosphere?.setActive(false);
 			if (this.osmDayLights) this.osmDayLights.visible = true;
@@ -1206,13 +1210,14 @@ export class CustomMapWorld implements SceneRuntime {
 			if (this.bloomPass) this.bloomPass.strength = 0.04;
 		} else {
 			if (this.osmDayLights) this.osmDayLights.visible = false;
+			this.archAtmosphere?.setGameSkylineVisible(false);
 			this.archAtmosphere?.setActive(true);
 			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
 			this.scene.background = new THREE.Color(0x020712);
 			this.scene.fog = new THREE.FogExp2(0x040d1b, 0.0028);
 			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 			this.renderer.toneMappingExposure = 1.02;
-			if (this.bloomPass) this.bloomPass.strength = 0.36;
+			if (this.bloomPass) this.bloomPass.strength = 0.32;
 		}
 		if (this.camera.far < 820) {
 			this.camera.far = 900;
@@ -1232,6 +1237,44 @@ export class CustomMapWorld implements SceneRuntime {
 		const next: OsmVisualStyle = this.osmManager?.getVisualStyle() === 'daylight' ? 'cyber' : 'daylight';
 		this.setOsmVisualStyle(next);
 		return next;
+	}
+
+	closeOsmInspect() {
+		this.activeOsmInspect = null;
+		this.emitBuilderHud(true);
+	}
+
+	calibrateOsmBuildingFloors(buildingKey: string, delta: number) {
+		if (!this.isOsmWorldMap() || !this.osmManager) return;
+		const curFloors = this.activeOsmInspect?.floors ?? 5;
+		const nextFloors = Math.max(1, Math.min(80, curFloors + delta));
+		const updated = this.osmManager.setBuildingFloorsOverride(buildingKey, nextFloors);
+		if (updated) {
+			this.activeOsmInspect = updated;
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+		}
+	}
+
+	dropOsmWaypointAtLatLon(lat: number, lon: number) {
+		if (!this.isOsmWorldMap() || !this.map.osmWorld || !this.osmManager) return;
+		const m = latLonToLocalMeters(lat, lon, this.map.osmWorld.lat, this.map.osmWorld.lon);
+		const gy = this.osmManager.sampleWorldHeight(m.x, m.z);
+		this.waypointTarget = { x: m.x, y: gy, z: m.z, timer: 90 };
+		soundEngine.playUiClick();
+		appState.showToast(`◆ WAYPOINT (${lat.toFixed(4)}, ${lon.toFixed(4)})`, 2200);
+		this.emitBuilderHud(true);
+	}
+
+	teleportToOsmLatLon(lat: number, lon: number) {
+		if (!this.isOsmWorldMap() || !this.map.osmWorld || !this.osmManager) return;
+		const m = latLonToLocalMeters(lat, lon, this.map.osmWorld.lat, this.map.osmWorld.lon);
+		this.osmManager.update(m.x, m.z, 0.016);
+		const gy = this.osmManager.sampleWorldHeight(m.x, m.z);
+		this.controls.setPose(m.x, Math.max(gy + 1.9, this.osmManager.getSeaLevelWorldY() + 1.8), m.z, this.controls.getYaw(), -0.04);
+		soundEngine.playGoal(true);
+		appState.showToast(`⚡ (${lat.toFixed(4)}, ${lon.toFixed(4)})`, 2200);
+		this.emitBuilderHud(true);
 	}
 
 	private rebuildFromSchema() {
@@ -1271,6 +1314,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.applyOsmAtmosphere(this.map.osmWorld.style === 'daylight' ? 'daylight' : 'cyber');
 		} else if (cinematicMode) {
 			if (this.osmDayLights) this.osmDayLights.visible = false;
+			this.archAtmosphere?.setGameSkylineVisible(true);
 			this.archAtmosphere?.setActive(true);
 			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
 			this.scene.background = new THREE.Color(0x02060e);
@@ -1298,16 +1342,18 @@ export class CustomMapWorld implements SceneRuntime {
 			if (isOsm && this.map.osmWorld) {
 				this.osmManager.configure(this.map.osmWorld, (groundY) => {
 					const cur = this.getPlayerPosition();
-					if (Math.hypot(cur.x, cur.z) < 12) {
-						this.controls.setPose(cur.x, Math.max(groundY + 1.85, cur.y), cur.z, this.controls.getYaw(), -0.05);
+					if (Math.hypot(cur.x, cur.z) < 16) {
+						this.controls.setPose(cur.x, groundY + 1.85, cur.z, this.controls.getYaw(), -0.05);
 					}
+					this.vehicles.regroundAll((vx, vz) => this.osmManager!.sampleWorldHeight(vx, vz));
 					this.emitBuilderHud(true);
 				});
 				const osmCol = this.osmManager.createCollider();
-				this.controls.setVoxelCollider(osmCol, -60);
+				this.controls.setVoxelCollider(osmCol, -120);
 				this.vehicles.setVoxelCollider(osmCol);
 			} else {
 				this.osmManager.clear();
+				this.activeOsmInspect = null;
 			}
 		}
 		if (this.archManager) {
@@ -2145,6 +2191,23 @@ export class CustomMapWorld implements SceneRuntime {
 	 */
 	triggerInteract(): boolean {
 		if (this.buildMode) return false;
+		if (this.isOsmWorldMap() && this.osmManager) {
+			this.camera.getWorldDirection(this._fwd);
+			const inspected = this.osmManager.inspectAimedBuildingOrPoi(this.camera.position, this._fwd, 48);
+			if (inspected) {
+				this.activeOsmInspect = inspected;
+				this.controls.exitPointerLock();
+				soundEngine.playUiClick();
+				this.emitBuilderHud(true);
+				return true;
+			}
+			if (this.activeOsmInspect) {
+				this.activeOsmInspect = null;
+				soundEngine.playUiClick();
+				this.emitBuilderHud(true);
+				return true;
+			}
+		}
 		if (this.isLegacyCityMap() && this.cityInteractive) {
 			const p = this.getPlayerPosition();
 			const feet = { x: p.x, y: Math.max(0, p.y - 1.75), z: p.z };
@@ -3889,7 +3952,7 @@ export class CustomMapWorld implements SceneRuntime {
 					if (!this.buildMode && this.vehicles.isMounted() && !inputBlocked && !this.callbacks.isModalOpen()) {
 						const mountedEntity = this.vehicles.getActiveCycle();
 						const localId = networkManager.getLocalId();
-						this.controls.setExternalFloorY(0);
+						this.controls.setExternalFloorY(null);
 						const preInter =
 							mountedEntity && mountedEntity.kind === 'cycle'
 								? this.trailSystem.evaluateActor({
@@ -3989,7 +4052,7 @@ export class CustomMapWorld implements SceneRuntime {
 									isOnFoot: true
 								})
 							: ({ kind: 'none' } as const);
-						this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : 0);
+						this.controls.setExternalFloorY(footInter.kind === 'ride' ? footInter.surfaceY : null);
 						this.controls.update(dt);
 						if (!this.buildMode && this.isLegacyCityMap()) {
 							if (this.elevatorGlideTargetY !== null) {
@@ -4127,7 +4190,21 @@ export class CustomMapWorld implements SceneRuntime {
 					if (this.osmManager.getVisualStyle() === 'cyber') {
 						this.archAtmosphere?.update(dt, curPos.x, curPos.z);
 					}
-					this.osmManager.update(curPos.x, curPos.z);
+					this.osmManager.update(curPos.x, curPos.z, dt);
+					const underwaterNow = curPos.y < this.osmManager.getSeaLevelWorldY();
+					if (underwaterNow) {
+						this.wasOsmUnderwater = true;
+						if (this.scene.fog instanceof THREE.FogExp2) {
+							this.scene.fog.color.setHex(0x06354d);
+							this.scene.fog.density = 0.022;
+						}
+						if (this.scene.background instanceof THREE.Color) {
+							this.scene.background.setHex(0x042436);
+						}
+					} else if (this.wasOsmUnderwater) {
+						this.wasOsmUnderwater = false;
+						this.applyOsmAtmosphere(this.osmManager.getVisualStyle());
+					}
 				}
 				const isLegacyCity = this.isLegacyCityMap();
 				if (isLegacyCity) {
@@ -4775,7 +4852,10 @@ export class CustomMapWorld implements SceneRuntime {
 						}
 					: null,
 			activeCodeTerminal: !this.buildMode && this.activeCodeChallenge ? this.activeCodeChallenge.challenge : null,
-			osmHud: this.isOsmWorldMap() ? this.osmManager?.getHudSnapshot(curP.x, curP.z) ?? null : null,
+			osmHud: this.isOsmWorldMap()
+				? this.osmManager?.getHudSnapshot(curP.x, curP.z, curP.y, this.controls.getYaw()) ?? null
+				: null,
+			activeOsmInspect: !this.buildMode && this.isOsmWorldMap() ? this.activeOsmInspect : null,
 			navHud:
 				!this.buildMode && this.isLegacyCityMap()
 					? {

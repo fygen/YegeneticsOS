@@ -542,6 +542,22 @@
     "changeLocation": "Change Real-World Location",
     "shortLoc": "Location",
     "streaming": "STREAMING TILES...",
-    "offlineFallback": "OFFLINE FALLBACK TILE"
+    "offlineFallback": "OFFLINE FALLBACK TILE",
+    "underwater": "UNDERWATER DEPTH",
+    "mapModalTitle": "LIVE MAP (OPENSTREETMAP)",
+    "minimapHint": "Click the map to place a compass waypoint or teleport there.",
+    "dropWaypoint": "SET WAYPOINT",
+    "teleportHere": "TELEPORT HERE",
+    "inspectTitle": "BUILDING / POI INSPECTOR",
+    "floorsUnit": "Floors",
+    "floorDown": "Decrease floor count",
+    "floorUp": "Increase floor count",
+    "inspectBuilding": "[E] Inspect Building / POI",
+    "source": {
+      "override": "Custom",
+      "overpass": "OSM Tag",
+      "mvt": "Vector Tile",
+      "estimated": "Estimated"
+    }
   }
 }

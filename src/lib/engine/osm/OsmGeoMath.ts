@@ -1,4 +1,7 @@
 export const OSM_DEFAULT_ZOOM = 14;
+export const OSM_DEM_ZOOM = 15;
+export const FLOOR_HEIGHT_M = 3.1;
+export const ROOF_PARAPET_M = 1.4;
 
 export type OsmVisualStyle = 'cyber' | 'daylight';
 
@@ -70,8 +73,16 @@ export const OSM_PRESET_LOCATIONS: OsmPresetLocation[] = [
 ];
 
 const MAX_MERCATOR_LAT = 85.05112878;
-const METERS_PER_LAT = 110540;
-const METERS_PER_LON_EQ = 111320;
+
+export function metersPerDegLat(latDeg: number): number {
+	const rad = (latDeg * Math.PI) / 180;
+	return 111132.92 - 559.82 * Math.cos(2 * rad) + 1.175 * Math.cos(4 * rad);
+}
+
+export function metersPerDegLon(latDeg: number): number {
+	const rad = (latDeg * Math.PI) / 180;
+	return Math.max(15000, 111412.84 * Math.cos(rad) - 93.5 * Math.cos(3 * rad));
+}
 
 export function clampLat(lat: number): number {
 	return Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
@@ -123,9 +134,9 @@ export function latLonToLocalMeters(
 	originLat: number,
 	originLon: number
 ): { x: number; z: number } {
-	const cosLat = Math.max(0.15, Math.cos((originLat * Math.PI) / 180));
-	const x = (lon - originLon) * METERS_PER_LON_EQ * cosLat;
-	const z = -(lat - originLat) * METERS_PER_LAT;
+	const midLat = (lat + originLat) * 0.5;
+	const x = (lon - originLon) * metersPerDegLon(midLat);
+	const z = -(lat - originLat) * metersPerDegLat(midLat);
 	return { x, z };
 }
 
@@ -135,10 +146,15 @@ export function localMetersToLatLon(
 	originLat: number,
 	originLon: number
 ): { lat: number; lon: number } {
-	const cosLat = Math.max(0.15, Math.cos((originLat * Math.PI) / 180));
-	const lat = originLat - z / METERS_PER_LAT;
-	const lon = originLon + x / (METERS_PER_LON_EQ * cosLat);
+	const lat = originLat - z / metersPerDegLat(originLat);
+	const midLat = (lat + originLat) * 0.5;
+	const lon = originLon + x / metersPerDegLon(midLat);
 	return { lat, lon };
+}
+
+export function computeSeaDatumElevation(originElevM: number): number {
+	if (originElevM <= 120) return 0;
+	return Math.floor((originElevM - 20) / 10) * 10;
 }
 
 export function buildOsmMapId(lat: number, lon: number): string {
@@ -172,10 +188,19 @@ export function sampleHeightGridBilinear(grid: Float32Array, size: number, u: nu
 	return top + (bot - top) * ty;
 }
 
+export interface BuildingHeightEstimateOptions {
+	footprintAreaM2?: number;
+	overpassedLevels?: number;
+	overpassedHeight?: number;
+	userOverrideLevels?: number;
+	urbanDensityHint?: number;
+}
+
 export function estimateBuildingHeight(
 	props: Record<string, string | number | boolean>,
-	seedHash = 0
-): { height: number; minHeight: number } {
+	seedHash = 0,
+	opts?: BuildingHeightEstimateOptions
+): { height: number; minHeight: number; floors: number; source: 'override' | 'osm' | 'estimated' } {
 	const rawRender = Number(props.render_height);
 	const rawHeight = typeof props.height === 'number' ? props.height : parseFloat(String(props.height ?? ''));
 	const rawLevels =
@@ -183,23 +208,57 @@ export function estimateBuildingHeight(
 			? props['building:levels']
 			: parseFloat(String(props['building:levels'] ?? props.levels ?? ''));
 
+	const area = opts?.footprintAreaM2 ?? 120;
+	const density = opts?.urbanDensityHint ?? 0;
+
 	let height = 0;
-	if (Number.isFinite(rawRender) && rawRender > 0.5) {
-		height = rawRender;
+	let floors = 1;
+	let source: 'override' | 'osm' | 'estimated' = 'estimated';
+
+	if (opts?.userOverrideLevels && opts.userOverrideLevels >= 1) {
+		floors = Math.max(1, Math.min(80, Math.round(opts.userOverrideLevels)));
+		height = floors * FLOOR_HEIGHT_M + ROOF_PARAPET_M;
+		source = 'override';
+	} else if (opts?.overpassedHeight && Number.isFinite(opts.overpassedHeight) && opts.overpassedHeight > 2.5) {
+		height = opts.overpassedHeight;
+		floors = Math.max(1, Math.round((height - ROOF_PARAPET_M) / FLOOR_HEIGHT_M));
+		source = 'osm';
+	} else if (opts?.overpassedLevels && Number.isFinite(opts.overpassedLevels) && opts.overpassedLevels >= 1) {
+		floors = Math.max(1, Math.min(80, Math.round(opts.overpassedLevels)));
+		height = floors * FLOOR_HEIGHT_M + ROOF_PARAPET_M;
+		source = 'osm';
 	} else if (Number.isFinite(rawHeight) && rawHeight > 0.5) {
 		height = rawHeight;
+		floors = Math.max(1, Math.round(height / FLOOR_HEIGHT_M));
+		source = 'osm';
 	} else if (Number.isFinite(rawLevels) && rawLevels > 0) {
-		height = rawLevels * 3.4;
+		floors = Math.max(1, Math.round(rawLevels));
+		height = floors * FLOOR_HEIGHT_M + ROOF_PARAPET_M;
+		source = 'osm';
+	} else if (Number.isFinite(rawRender) && rawRender > 0.5 && (Math.abs(rawRender - 5) > 0.05 || area < 45)) {
+		// Accept OpenFreeMap render_height ONLY when it isn't the generic 5m missing-tag placeholder
+		height = rawRender;
+		floors = Math.max(1, Math.round(height / FLOOR_HEIGHT_M));
+		source = 'osm';
 	} else {
-		const cls = String(props.class ?? props.subclass ?? '').toLowerCase();
-		const jitter = (Math.abs(seedHash) % 5) * 2.5;
-		if (cls.includes('commercial') || cls.includes('office')) {
-			height = 18 + jitter;
-		} else if (cls.includes('industrial') || cls.includes('warehouse')) {
-			height = 10 + jitter * 0.6;
+		const cls = String(props.class ?? props.subclass ?? props.building ?? '').toLowerCase();
+		const jitter = Math.abs(seedHash) % 4;
+		if (area < 55) {
+			floors = 1 + (jitter % 2);
+		} else if (area > 650) {
+			floors = cls.includes('commercial') || cls.includes('office') ? 5 + (jitter % 4) : 4 + (jitter % 3);
+		} else if (cls.includes('commercial') || cls.includes('office')) {
+			floors = 5 + jitter;
+		} else if (density >= 0.4 && area >= 85) {
+			// Dense multi-story urban districts (e.g. Uskudar): 4-7 story residential blocks
+			floors = 4 + (jitter % 4);
+		} else if (area >= 95) {
+			floors = 3 + (jitter % 3);
 		} else {
-			height = 9.5 + jitter;
+			floors = 2 + (jitter % 2);
 		}
+		height = floors * FLOOR_HEIGHT_M + ROOF_PARAPET_M;
+		source = 'estimated';
 	}
 
 	height = Math.max(3.2, Math.min(260, height));
@@ -208,7 +267,9 @@ export function estimateBuildingHeight(
 
 	return {
 		height: Number(height.toFixed(2)),
-		minHeight: Number(Math.max(0, minHeight).toFixed(2))
+		minHeight: Number(Math.max(0, minHeight).toFixed(2)),
+		floors,
+		source
 	};
 }
 

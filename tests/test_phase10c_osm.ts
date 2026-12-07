@@ -3,20 +3,25 @@ import assert from 'node:assert/strict';
 import { decodeMvtTile } from '../src/lib/engine/osm/MvtTileDecoder.ts';
 import {
 	OSM_DEFAULT_ZOOM,
+	OSM_DEM_ZOOM,
 	OSM_PRESET_LOCATIONS,
 	buildOsmMapId,
 	computePolygonBounds2D,
+	computeSeaDatumElevation,
 	decodeTerrariumPixel,
 	ensureRingWinding,
 	estimateBuildingHeight,
 	latLonToLocalMeters,
 	latLonToTile,
 	localMetersToLatLon,
+	metersPerDegLat,
+	metersPerDegLon,
 	pointInPolygon2D,
 	sampleHeightGridBilinear,
 	signedPolygonArea2D,
 	tilePixelToLatLon
 } from '../src/lib/engine/osm/OsmGeoMath.ts';
+import { classifyOsmPoi } from '../src/lib/engine/osm/OsmPoiCatalog.ts';
 import { validateWorldMap } from '../src/lib/engine/WorldMapSchema.ts';
 
 function encodeVarint(n: number): number[] {
@@ -204,8 +209,46 @@ test('OsmGeoMath polygon collision handles trapezoids, L-shapes, courtyard holes
 	const bounds = computePolygonBounds2D(lShape);
 	assert.deepEqual(bounds, { minX: 0, maxX: 12, minZ: 0, maxZ: 10 });
 
+	assert.equal(OSM_DEM_ZOOM, 15);
+	assert.ok(metersPerDegLat(41.0256) > 110900 && metersPerDegLat(41.0256) < 111200);
+	assert.ok(metersPerDegLon(41.0256) > 83000 && metersPerDegLon(41.0256) < 85000);
+	assert.equal(computeSeaDatumElevation(35), 0);
+	assert.ok(computeSeaDatumElevation(850) > 800);
+
 	assert.equal(estimateBuildingHeight({ render_height: 24.5 }).height, 24.5);
-	assert.equal(estimateBuildingHeight({ 'building:levels': 6 }).height, 20.4);
+	const sixFloor = estimateBuildingHeight({ 'building:levels': 6 });
+	assert.equal(sixFloor.floors, 6);
+	assert.equal(sixFloor.height, 20);
+
+	// OpenFreeMap 5m default placeholder on an urban apartment footprint should upscale to 4-7 floors
+	const urbanApt = estimateBuildingHeight(
+		{ render_height: 5 },
+		2,
+		{ footprintAreaM2: 185, urbanDensityHint: 0.7 }
+	);
+	assert.ok(urbanApt.floors >= 4 && urbanApt.floors <= 7);
+	assert.equal(urbanApt.source, 'estimated');
+
+	// Overpass 7-story real building tag & user calibration override
+	const ovp7 = estimateBuildingHeight({ render_height: 5 }, 0, {
+		footprintAreaM2: 180,
+		overpassedLevels: 7,
+		urbanDensityHint: 0.8
+	});
+	assert.equal(ovp7.floors, 7);
+	assert.equal(ovp7.height, 23.1);
+	assert.equal(ovp7.source, 'osm');
+
+	const userCal = estimateBuildingHeight({ 'building:levels': 4 }, 0, { userOverrideLevels: 9 });
+	assert.equal(userCal.floors, 9);
+	assert.equal(userCal.source, 'override');
+
+	assert.equal(classifyOsmPoi({ amenity: 'cafe' }).category, 'cafe');
+	assert.equal(classifyOsmPoi({ amenity: 'place_of_worship' }).category, 'mosque');
+	assert.equal(classifyOsmPoi({ amenity: 'pharmacy' }).category, 'medical');
+	assert.equal(classifyOsmPoi({ railway: 'subway' }).category, 'transit');
+	assert.equal(classifyOsmPoi({ shop: 'supermarket' }).category, 'shop');
+	assert.equal(classifyOsmPoi({ leisure: 'park' }).category, 'park');
 });
 
 test('WorldMapSchema validates osmWorld metadata safely', () => {

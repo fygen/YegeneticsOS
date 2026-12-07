@@ -23,7 +23,16 @@ export interface MvtTile {
 	layers: Record<string, MvtLayer>;
 }
 
-const DEFAULT_OSM_LAYERS = new Set(['building', 'transportation', 'water', 'park', 'landcover']);
+const DEFAULT_OSM_LAYERS = new Set([
+	'building',
+	'transportation',
+	'transportation_name',
+	'water',
+	'park',
+	'landcover',
+	'poi',
+	'place'
+]);
 
 class PbfReader {
 	readonly buf: Uint8Array;

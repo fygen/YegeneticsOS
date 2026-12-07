@@ -259,6 +259,17 @@ export class PulseCycleManager {
 		this.voxelCollider = collider;
 	}
 
+	regroundAll(getSupportY: (x: number, z: number, curY: number) => number): void {
+		for (const c of this.cycles) {
+			const sy = getSupportY(c.pos.x, c.pos.z, c.pos.y);
+			if (Number.isFinite(sy)) {
+				c.pos.y = sy;
+				c.velY = 0;
+				c.group.position.copy(c.pos);
+			}
+		}
+	}
+
 	toggleCameraMode(): 'third' | 'first' {
 		this.cameraMode = this.cameraMode === 'third' ? 'first' : 'third';
 		return this.cameraMode;

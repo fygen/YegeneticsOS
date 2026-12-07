@@ -542,6 +542,22 @@
     "changeLocation": "Yeni Gerçek Dünya Konumu Seç",
     "shortLoc": "Konum",
     "streaming": "KAROLAR YÜKLENİYOR...",
-    "offlineFallback": "ÇEVRİMDIŞI YEDEK KARO"
+    "offlineFallback": "ÇEVRİMDIŞI YEDEK KARO",
+    "underwater": "SU ALTI DERİNLİK",
+    "mapModalTitle": "CANLI HARİTA (OPENSTREETMAP)",
+    "minimapHint": "Haritaya tıklayarak hedef işaretleyin veya o konuma ışınlanın.",
+    "dropWaypoint": "HEDEF KOY",
+    "teleportHere": "BURAYA GİT",
+    "inspectTitle": "YAPI / MEKAN BİLGİSİ",
+    "floorsUnit": "Kat",
+    "floorDown": "Kat sayısını azalt",
+    "floorUp": "Kat sayısını artır",
+    "inspectBuilding": "[E] Yapıyı / Mekanı İncele",
+    "source": {
+      "override": "Özel Ayar",
+      "overpass": "OSM Kat Verisi",
+      "mvt": "Harita Verisi",
+      "estimated": "Tahmini"
+    }
   }
 }

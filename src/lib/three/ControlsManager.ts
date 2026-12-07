@@ -109,7 +109,7 @@ export class ControlsManager {
 	private externalDrive = false;
 	private externalJumpQueued = false;
 	private flyMode = false;
-	private externalFloorY = 0;
+	private externalFloorY = -Infinity;
 	private infiniteBounds = false;
 	private voxelCollider: VoxelCollider | null = null;
 	private minFloorY = 0;
@@ -135,8 +135,8 @@ export class ControlsManager {
 		this.maxZBound = maxZ;
 	}
 
-	setExternalFloorY(y: number) {
-		this.externalFloorY = Math.max(0, y);
+	setExternalFloorY(y: number | null) {
+		this.externalFloorY = y === null ? -Infinity : y;
 	}
 
 	setInfiniteBounds(infinite: boolean) {
