@@ -180,6 +180,11 @@ export interface RemotePeerState {
 	score: number;
 	pingMs: number;
 	lastSeen: number;
+	activeMapId?: string;
+	activeMapName?: string;
+	activeMapMode?: string;
+	activeMapObjects?: number;
+	allowGuestBuild?: boolean;
 }
 
 export interface DiscThrowEvent {

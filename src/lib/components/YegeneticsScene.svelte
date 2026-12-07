@@ -36,6 +36,13 @@
 			: nearestItem?.title || ''
 	);
 	const items = $derived(appState.allItems);
+	const peerWorldsSig = $derived(
+		appState.netPeers
+			.filter((p) => p.scene === 'custom' && p.activeMapId)
+			.map((p) => `${p.id}:${p.activeMapId}`)
+			.sort()
+			.join('|')
+	);
 
 	onMount(() => {
 		if (!viewportEl) return;
@@ -203,6 +210,7 @@
 
 	$effect(() => {
 		void appState.portalSlotsVersion;
+		void peerWorldsSig;
 		if (world) world.refreshCustomPortals();
 	});
 

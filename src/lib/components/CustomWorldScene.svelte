@@ -38,7 +38,8 @@
 		CustomMapWorld,
 		BUILDER_NEON_PALETTE,
 		BUILDER_TOOL_ORDER,
-		type BuilderHudState
+		type BuilderHudState,
+		type BuilderToolKind
 	} from '$lib/engine/CustomMapWorld';
 	import {
 		BIOME_MAP_COLORS,
@@ -299,7 +300,10 @@
 					startInBuilder: untrack(() => appState.customStartInBuilder),
 					quality: untrack(() => appState.quality),
 					isTouch: untrack(() => appState.isTouchDevice),
-					isHost: untrack(() => appState.activeCustomIsHost)
+					isHost: untrack(() => appState.activeCustomIsHost),
+					allowGuestBuild: untrack(() => appState.customCoopBuild),
+					hostPeerId: untrack(() => appState.activeCustomHostPeerId),
+					spawnBesidePeer: untrack(() => appState.pendingJoinTargetPose)
 				}
 			);
 		} catch {
@@ -360,7 +364,10 @@
 			mapNameDraft = nextMap.name;
 			world.loadMap(nextMap, {
 				builder: appState.customStartInBuilder,
-				isHost: appState.activeCustomIsHost
+				isHost: appState.activeCustomIsHost,
+				allowGuestBuild: appState.customCoopBuild,
+				hostPeerId: appState.activeCustomHostPeerId,
+				spawnBesidePeer: appState.pendingJoinTargetPose
 			});
 		}
 	});
@@ -419,9 +426,33 @@
 	}
 
 	const structuralTools = new Set(['cube', 'pillar', 'wall', 'platform', 'ramp', 'slope', 'jump-pad']);
+	const mobileQuickTools: BuilderToolKind[] = ['cube', 'platform', 'ramp', 'slope', 'pillar', 'jump-pad', 'cycle', 'bot'];
 	const factionChoices: BotFaction[] = ['enemy', 'friendly', 'companion', 'neutral'];
 	const kitChoices: SkillKitId[] = ['disc', 'blade', 'pulse', 'hacker'];
 	const behaviorChoices: MapBlockBehavior[] = ['static', 'crumble', 'moving', 'falling'];
+
+	async function handleLandscapeToggle() {
+		try {
+			const docEl = document.documentElement as unknown as {
+				requestFullscreen?: () => Promise<void>;
+				webkitRequestFullscreen?: () => Promise<void>;
+			};
+			if (!document.fullscreenElement) {
+				const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen;
+				if (req) {
+					await req.call(docEl);
+				}
+			}
+			const orient = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+			if (orient && typeof orient.lock === 'function') {
+				await orient.lock('landscape');
+				return;
+			}
+		} catch {
+			// iOS Safari disallows programmatic orientation.lock
+		}
+		appState.showToast(t('hud.rotateHint', appState.lang), 3000);
+	}
 </script>
 
 <div class="custom-root">
@@ -449,6 +480,20 @@
 				>
 					<MapIcon size={13} />
 					<span>[M]</span>
+				</button>
+			{/if}
+			{#if hud.isHost && appState.netPeerCount > 0}
+				<button
+					type="button"
+					class="hud-btn green"
+					class:lit={hud.allowGuestBuild}
+					onclick={() => {
+						soundEngine.playUiClick();
+						world?.setAllowGuestBuild(!hud.allowGuestBuild);
+					}}
+				>
+					<Users size={14} />
+					<span class="hide-sm">{t('builder.coopBuild', appState.lang)}</span>
 				</button>
 			{/if}
 			{#if hud.isHost || hud.allowGuestBuild}
@@ -718,6 +763,41 @@
 				</button>
 			</div>
 		</div>
+		<!-- Always-available compact mobile quick-build bar (never traps movement/look) -->
+		{#if appState.isTouchDevice && !mobileDrawerOpen}
+			<div class="mobile-quick-build-bar">
+				{#each mobileQuickTools as qTool}
+					<button
+						type="button"
+						class="mq-btn"
+						class:selected={hud.tool === qTool}
+						onclick={() => {
+							soundEngine.playUiClick();
+							world?.setTool(qTool);
+						}}
+					>
+						{t(`builder.tools.${qTool}`, appState.lang)}
+					</button>
+				{/each}
+				<button
+					type="button"
+					class="mq-btn"
+					class:lit={hud.layerLockEnabled}
+					onclick={() => world?.toggleLayerLock()}
+				>
+					Y:{hud.layerLockY}
+				</button>
+				<button
+					type="button"
+					class="mq-btn"
+					disabled={!hud.canUndo}
+					onclick={() => world?.undoLast()}
+					aria-label="Undo"
+				>
+					<Undo2 size={12} />
+				</button>
+			</div>
+		{/if}
 	{/if}
 
 	{#if hud.buildMode && settingsOpen}
@@ -1195,6 +1275,18 @@
 					<Redo2 size={14} />
 					<span>[Y]</span>
 				</button>
+				{#if appState.isTouchDevice}
+					<button
+						type="button"
+						class="hud-btn green"
+						onclick={() => {
+							soundEngine.playUiClick();
+							mobileDrawerOpen = false;
+						}}
+					>
+						<span>OK</span>
+					</button>
+				{/if}
 			</div>
 
 			<div class="hint-line">
@@ -1552,11 +1644,15 @@
 		</div>
 	{/if}
 
-	{#if appState.isTouchDevice && !appState.mobileHudEditorOpen && (!hud.buildMode || !mobileDrawerOpen)}
+	{#if appState.isTouchDevice && !appState.mobileHudEditorOpen && !tacticalMapOpen}
 		<MobileControls
 			onJoystick={(x, y) => world?.getControls().setJoystickVector(x, y)}
 			onLookDelta={(dx, dy) => world?.getControls().addLookDelta(dx, dy)}
-			onTap={() => {}}
+			onTap={() => {
+				if (!hud.buildMode && (hud.nearBotLabel || hud.cityPrompt)) {
+					world?.triggerInteract();
+				}
+			}}
 			onJump={() => world?.getControls().triggerJump()}
 			onJumpHold={(held) => world?.setTouchJumpHeld(held)}
 			onSprintToggle={(active) => world?.getControls().setSprintToggle(active)}
@@ -1566,7 +1662,7 @@
 				if (hud.buildMode) world?.handlePrimaryBuildAction();
 				else world?.triggerInteract();
 			}}
-			onLandscape={() => {}}
+			onLandscape={handleLandscapeToggle}
 			onPracticeStart={() => world?.startTouchCharge()}
 			onPracticeSwipe={(dx, dy) => world?.updateTouchSwipe(dx, dy)}
 			onPracticeRelease={() => world?.releaseTouchCharge()}
@@ -1608,8 +1704,62 @@
 		position: absolute;
 		left: 12px;
 		right: 12px;
-		z-index: 40;
+		z-index: 465;
 		pointer-events: auto;
+	}
+
+	.mobile-quick-build-bar {
+		position: absolute;
+		top: 52px;
+		left: 10px;
+		right: 10px;
+		z-index: 465;
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		overflow-x: auto;
+		scrollbar-width: none;
+		padding: 5px 7px;
+		border-radius: 9px;
+		background: rgba(2, 11, 22, 0.88);
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		backdrop-filter: blur(8px);
+		pointer-events: auto;
+	}
+
+	.mobile-quick-build-bar::-webkit-scrollbar {
+		display: none;
+	}
+
+	.mq-btn {
+		flex-shrink: 0;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 5px 9px;
+		border-radius: 6px;
+		border: 1px solid rgba(0, 240, 255, 0.32);
+		background: rgba(0, 20, 36, 0.88);
+		color: #cdefff;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.mq-btn.selected {
+		border-color: #ffe600;
+		background: rgba(255, 230, 0, 0.18);
+		color: #fff6a8;
+	}
+
+	.mq-btn.lit {
+		border-color: #00ff9d;
+		color: #b5ffe1;
+	}
+
+	.mq-btn:disabled {
+		opacity: 0.4;
 	}
 
 	.top-bar {
@@ -1713,7 +1863,7 @@
 		position: absolute;
 		top: 90px;
 		left: 12px;
-		z-index: 60;
+		z-index: 480;
 		width: min(420px, 92vw);
 		padding: 12px 14px;
 		border-radius: 10px;
@@ -2007,7 +2157,7 @@
 		position: absolute;
 		top: 10px;
 		right: 12px;
-		z-index: 42;
+		z-index: 465;
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
@@ -2023,7 +2173,7 @@
 		position: absolute;
 		top: 36px;
 		left: 0;
-		z-index: 60;
+		z-index: 480;
 		display: flex;
 		gap: 4px;
 		padding: 6px;
@@ -2048,7 +2198,17 @@
 
 	.palette-dock.mobile-drawer {
 		bottom: 14px;
-		z-index: 50;
+		z-index: 472;
+		max-height: 44vh;
+	}
+
+	@media (pointer: coarse), (max-width: 768px) {
+		.inspector-strip {
+			top: 90px;
+			max-height: 30vh;
+			overflow-y: auto;
+			z-index: 470;
+		}
 	}
 
 	.voxel-status-strip {

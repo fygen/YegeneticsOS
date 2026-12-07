@@ -505,7 +505,26 @@
 							<li class="peer-row">
 								<span class="peer-dot" style:background={peer.color}></span>
 								<strong class="peer-name">{peer.name}</strong>
-								<span class="peer-scene">{sceneBadge(peer.scene)}</span>
+								{#if peer.scene === 'custom' && peer.activeMapId}
+									<span class="peer-map-tag">{peer.activeMapName || peer.activeMapId}</span>
+									<button
+										type="button"
+										class="peer-join-btn"
+										onclick={() =>
+											appState.requestJoinPeerWorld({
+												peerId: peer.id,
+												nickname: peer.name,
+												x: peer.x,
+												y: peer.y,
+												z: peer.z,
+												yaw: peer.yaw
+											})}
+									>
+										{t('portals.joinBeside', appState.lang)}
+									</button>
+								{:else}
+									<span class="peer-scene">{sceneBadge(peer.scene)}</span>
+								{/if}
 								{#if peer.pingMs > 0}
 									<span class="peer-ping">{peer.pingMs}ms</span>
 								{/if}
@@ -907,5 +926,29 @@
 	.peer-ping {
 		color: var(--neon-green);
 		font-size: 0.72rem;
+	}
+
+	.peer-map-tag {
+		font-size: 0.66rem;
+		padding: 2px 6px;
+		border-radius: 4px;
+		background: rgba(0, 255, 157, 0.12);
+		border: 1px solid rgba(0, 255, 157, 0.4);
+		color: #b5ffe1;
+		max-width: 110px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.peer-join-btn {
+		padding: 3px 8px;
+		border-radius: 5px;
+		border: 1px solid rgba(0, 255, 157, 0.75);
+		background: rgba(0, 255, 157, 0.18);
+		color: #b5ffe1;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		cursor: pointer;
 	}
 </style>

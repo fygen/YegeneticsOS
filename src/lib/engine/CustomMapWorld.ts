@@ -36,6 +36,7 @@ import { BotQuestManager, type BotQuestKind } from '$lib/engine/BotQuestSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
+import { computeSpawnBesidePeer, isSameWorldPeer, shouldRespondToMapSync } from '$lib/engine/PortalHubMath';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
 import { ProceduralChunkManager } from '$lib/engine/ProceduralChunkManager';
@@ -579,6 +580,7 @@ export class CustomMapWorld implements SceneRuntime {
 	private unsubClash: () => void;
 	private gliderRig = new GliderRig(appState.netColor || '#00f0ff');
 	private isHost: boolean;
+	private hostPeerId: string | null = null;
 	private allowGuestBuild = false;
 	private mapRev = 0;
 
@@ -595,7 +597,15 @@ export class CustomMapWorld implements SceneRuntime {
 		container: HTMLElement,
 		initialMap: WorldMapSchema,
 		callbacks: CustomWorldCallbacks,
-		options?: { startInBuilder?: boolean; quality?: QualityLevel; isTouch?: boolean; isHost?: boolean }
+		options?: {
+			startInBuilder?: boolean;
+			quality?: QualityLevel;
+			isTouch?: boolean;
+			isHost?: boolean;
+			allowGuestBuild?: boolean;
+			hostPeerId?: string | null;
+			spawnBesidePeer?: { x: number; y: number; z: number; yaw: number } | null;
+		}
 	) {
 		this.container = container;
 		this.callbacks = callbacks;
@@ -603,6 +613,11 @@ export class CustomMapWorld implements SceneRuntime {
 		this.isTouch = options?.isTouch ?? false;
 		this.buildMode = options?.startInBuilder ?? true;
 		this.isHost = options?.isHost ?? true;
+		this.hostPeerId = options?.hostPeerId ?? null;
+		this.allowGuestBuild =
+			typeof options?.allowGuestBuild === 'boolean'
+				? options.allowGuestBuild
+				: this.isHost && (initialMap.mode === 'sandbox' || this.buildMode);
 		appState.customCoopBuild = this.allowGuestBuild;
 
 		this.toolSizes = Object.fromEntries(
@@ -747,7 +762,12 @@ export class CustomMapWorld implements SceneRuntime {
 			this.map.bounds.minZ + 0.8,
 			this.map.bounds.maxZ - 0.8
 		);
-		const startSpawn = this.pickPlaySpawn(false);
+		const startSpawn = options?.spawnBesidePeer
+			? computeSpawnBesidePeer(options.spawnBesidePeer, this.map.bounds, Boolean(this.map.infinite))
+			: this.pickPlaySpawn(false);
+		if (options?.spawnBesidePeer) {
+			appState.pendingJoinTargetPose = null;
+		}
 		this.controls.setPose(
 			startSpawn.x,
 			this.buildMode ? Math.max(3.5, startSpawn.y + 3.5) : Math.max(1.75, startSpawn.y + 1.75),
@@ -864,7 +884,7 @@ export class CustomMapWorld implements SceneRuntime {
 			if (ev.scene === 'custom') this.spawnCustomDisc(ev);
 		});
 		this.unsubMapOp = networkManager.onMapOp((pkt) => {
-			const senderIsHost = !this.isHost;
+			const senderIsHost = this.hostPeerId ? pkt.fromId === this.hostPeerId : !this.isHost;
 			if (
 				!canPeerApplyLiveOp({
 					isHost: this.isHost,
@@ -924,14 +944,26 @@ export class CustomMapWorld implements SceneRuntime {
 				this.emitBuilderHud(true);
 			}
 		});
-		this.unsubMapReq = networkManager.onMapSyncRequest(() => {
-			if (!this.isHost) return;
-			networkManager.broadcastCustomMap(this.getMapSnapshot(), false);
-			if (this.allowGuestBuild) {
-				this.emitLiveOp({ op: 'coop-perm', allowGuestBuild: true });
+		this.unsubMapReq = networkManager.onMapSyncRequest((fromId, targetPeerId) => {
+			if (
+				!shouldRespondToMapSync({
+					isHost: this.isHost,
+					localPeerId: networkManager.getLocalId(),
+					targetPeerId
+				})
+			) {
+				return;
+			}
+			networkManager.broadcastCustomMap(this.getMapSnapshot(), false, fromId);
+			if (this.allowGuestBuild || targetPeerId) {
+				networkManager.broadcastMapOp({
+					mapId: this.map.id,
+					rev: this.mapRev,
+					payload: { op: 'coop-perm', allowGuestBuild: this.allowGuestBuild }
+				});
 			}
 		});
-		if (!this.isHost) {
+		if (!this.isHost && !options?.spawnBesidePeer) {
 			networkManager.requestActiveMapSync();
 		} else if (this.rules.purge) {
 			networkManager.broadcastPurgeSync({
@@ -1005,10 +1037,21 @@ export class CustomMapWorld implements SceneRuntime {
 		commandBus.registerActiveScene(this);
 		appState.registerSceneRuleHandler((patch) => this.applyRules(patch));
 		this.controls.setInfiniteBounds(Boolean(this.map.infinite));
+		this.publishWorldPresence();
 		this.startLoop();
 		this.emitBuilderHud(true);
 		this.emitCombatHud(true);
 		this.emitVehicleHud(0, false, true);
+	}
+
+	private publishWorldPresence() {
+		networkManager.setActiveWorldMeta({
+			mapId: this.map.id,
+			mapName: this.map.name,
+			mapMode: this.map.mode,
+			objectCount: this.map.objects.length,
+			allowGuestBuild: this.allowGuestBuild
+		});
 	}
 
 	private cloneMap(m: WorldMapSchema): WorldMapSchema {
@@ -1483,6 +1526,7 @@ export class CustomMapWorld implements SceneRuntime {
 		}
 
 		this.syncObstacles();
+		this.publishWorldPresence();
 	}
 
 	private createTagSprite(text: string, colorHex: string): THREE.Sprite {
@@ -2546,6 +2590,7 @@ export class CustomMapWorld implements SceneRuntime {
 
 	setMapName(name: string) {
 		this.map.name = name.trim().slice(0, 48) || 'Custom Neon World';
+		this.publishWorldPresence();
 		this.emitBuilderHud(true);
 	}
 
@@ -2563,6 +2608,7 @@ export class CustomMapWorld implements SceneRuntime {
 		if (!this.isHost) return;
 		this.allowGuestBuild = on;
 		appState.customCoopBuild = on;
+		this.publishWorldPresence();
 		this.emitLiveOp({ op: 'coop-perm', allowGuestBuild: on });
 		this.emitBuilderHud(true);
 	}
@@ -2622,9 +2668,25 @@ export class CustomMapWorld implements SceneRuntime {
 		this.emitCombatHud(true);
 	}
 
-	loadMap(nextMap: WorldMapSchema, opts?: { builder?: boolean; isHost?: boolean }) {
+	loadMap(
+		nextMap: WorldMapSchema,
+		opts?: {
+			builder?: boolean;
+			isHost?: boolean;
+			allowGuestBuild?: boolean;
+			hostPeerId?: string | null;
+			spawnBesidePeer?: { x: number; y: number; z: number; yaw: number } | null;
+		}
+	) {
 		if (typeof opts?.isHost === 'boolean') {
 			this.isHost = opts.isHost;
+		}
+		if (opts?.hostPeerId !== undefined) {
+			this.hostPeerId = opts.hostPeerId;
+		}
+		if (typeof opts?.allowGuestBuild === 'boolean') {
+			this.allowGuestBuild = opts.allowGuestBuild;
+			appState.customCoopBuild = opts.allowGuestBuild;
 		}
 		this.map = this.cloneMap(nextMap);
 		const presetId: WorldPresetId =
@@ -2670,7 +2732,12 @@ export class CustomMapWorld implements SceneRuntime {
 			this.purgeEngine.syncToMap(this.map, this.rules, this.purgeSeed);
 			this.rebuildFromSchema();
 		}
-		const sp = this.pickPlaySpawn(false);
+		const sp = opts?.spawnBesidePeer
+			? computeSpawnBesidePeer(opts.spawnBesidePeer, this.map.bounds, Boolean(this.map.infinite))
+			: this.pickPlaySpawn(false);
+		if (opts?.spawnBesidePeer) {
+			appState.pendingJoinTargetPose = null;
+		}
 		this.controls.setPose(
 			sp.x,
 			this.buildMode ? Math.max(3.5, sp.y + 3.5) : Math.max(1.75, sp.y + 1.75),
@@ -2678,6 +2745,7 @@ export class CustomMapWorld implements SceneRuntime {
 			sp.ry ?? 0,
 			-0.04
 		);
+		this.publishWorldPresence();
 		this.emitBuilderHud(true);
 		this.emitCombatHud(true);
 		this.emitVehicleHud(0, false, true);
@@ -2701,6 +2769,7 @@ export class CustomMapWorld implements SceneRuntime {
 		const presetId: WorldPresetId =
 			mode === 'disc' ? 'arena' : mode === 'moto' ? 'moto' : mode === 'purge' ? 'purge' : 'sandbox';
 		this.applyPreset(presetId);
+		this.publishWorldPresence();
 		this.emitLiveOp({ op: 'set-snapshot', map: this.getMapSnapshot() });
 		this.emitBuilderHud(true);
 	}
@@ -4318,7 +4387,9 @@ export class CustomMapWorld implements SceneRuntime {
 					}
 				: this.controls.getPoseSnapshot();
 
-			const humanPeers = networkManager.getPeersForScene('custom');
+			const humanPeers = networkManager
+				.getPeersForScene('custom')
+				.filter((p) => isSameWorldPeer(this.map.id, p));
 			if (!simPaused && !this.buildMode) {
 				this.cachedInteractables = this.mapEnergyNodes.map((n, idx) => ({
 					id: `node-${idx}`,
@@ -4962,6 +5033,7 @@ export class CustomMapWorld implements SceneRuntime {
 		document.removeEventListener('visibilitychange', this.onVisibilityChange);
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
+		networkManager.setActiveWorldMeta(null);
 		this.gliderRig.dispose();
 		this.vehicles.dispose();
 		this.spawner.dispose();

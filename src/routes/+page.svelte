@@ -37,16 +37,49 @@
 		}
 		const unsubBridge = initCommandNetworkBridge();
 		const unsubMap = networkManager.onCustomMapReceived((ev) => {
+			if (appState.pendingJoinPeerId && ev.fromId === appState.pendingJoinPeerId) {
+				appState.clearPendingJoin();
+				const livePeer = appState.netPeers.find((p) => p.id === ev.fromId);
+				const targetPose = livePeer
+					? {
+							peerId: livePeer.id,
+							name: livePeer.name,
+							x: livePeer.x,
+							y: livePeer.y,
+							z: livePeer.z,
+							yaw: livePeer.yaw
+						}
+					: appState.pendingJoinTargetPose;
+				appState.netDrawerOpen = false;
+				appState.portalModalOpen = false;
+				appState.openCustomMap(ev.map, {
+					slotIndex: null,
+					builder: false,
+					isHost: false,
+					hostPeerId: ev.fromId,
+					allowGuestBuild: livePeer?.allowGuestBuild ?? true,
+					spawnBesidePeer: targetPose
+				});
+				appState.showToast(`⚡ ${ev.fromName} — ${ev.map.name}`, 2400);
+				return;
+			}
 			if (appState.mode === 'custom' && !ev.autoPull && !appState.activeCustomIsHost) {
 				appState.openCustomMap(ev.map, {
 					slotIndex: appState.activeCustomSlotIndex,
 					builder: false,
-					isHost: false
+					isHost: false,
+					hostPeerId: ev.fromId,
+					allowGuestBuild: appState.customCoopBuild
 				});
 				appState.showToast(`[${ev.fromName}] ${ev.map.name} (SYNC)`, 2200);
 				return;
 			}
-			appState.pendingP2pMap = { fromName: ev.fromName, map: ev.map, receivedAt: Date.now() };
+			appState.pendingP2pMap = {
+				fromId: ev.fromId,
+				fromName: ev.fromName,
+				map: ev.map,
+				receivedAt: Date.now()
+			};
 			appState.showToast(`[${ev.fromName}] ${ev.map.name} (.json)`, 3400);
 		});
 
@@ -209,8 +242,25 @@
 				type="button"
 				class="inv-btn join"
 				onclick={() => {
+					const livePeer = invite.fromId ? appState.netPeers.find((p) => p.id === invite.fromId) : undefined;
 					appState.pendingP2pMap = null;
-					appState.openCustomMap(invite.map, { slotIndex: null, builder: false, isHost: false });
+					appState.openCustomMap(invite.map, {
+						slotIndex: null,
+						builder: false,
+						isHost: false,
+						hostPeerId: invite.fromId ?? null,
+						allowGuestBuild: livePeer?.allowGuestBuild ?? false,
+						spawnBesidePeer: livePeer
+							? {
+									peerId: livePeer.id,
+									name: livePeer.name,
+									x: livePeer.x,
+									y: livePeer.y,
+									z: livePeer.z,
+									yaw: livePeer.yaw
+								}
+							: null
+					});
 				}}
 			>
 				{t('builder.joinNow', appState.lang)}
@@ -219,12 +269,29 @@
 				type="button"
 				class="inv-btn save"
 				onclick={() => {
+					const livePeer = invite.fromId ? appState.netPeers.find((p) => p.id === invite.fromId) : undefined;
 					const rawEmpty = mapSlotStore.findFirstEmptySlot();
 					const emptyIdx = rawEmpty >= 0 ? rawEmpty : 0;
 					mapSlotStore.setSlot(emptyIdx, invite.map);
 					appState.notifyPortalSlotsChanged();
 					appState.pendingP2pMap = null;
-					appState.openCustomMap(invite.map, { slotIndex: emptyIdx, builder: false, isHost: false });
+					appState.openCustomMap(invite.map, {
+						slotIndex: emptyIdx,
+						builder: false,
+						isHost: false,
+						hostPeerId: invite.fromId ?? null,
+						allowGuestBuild: livePeer?.allowGuestBuild ?? false,
+						spawnBesidePeer: livePeer
+							? {
+									peerId: livePeer.id,
+									name: livePeer.name,
+									x: livePeer.x,
+									y: livePeer.y,
+									z: livePeer.z,
+									yaw: livePeer.yaw
+								}
+							: null
+					});
 				}}
 			>
 				{t('builder.saveAndJoin', appState.lang)}

@@ -414,7 +414,7 @@
 {/if}
 
 <!-- Top-right compact utility pills (separated from thumb action slots) -->
-<div class="utility-strip">
+<div class="utility-strip" class:builder-offset={builderMode}>
 	{#if gyroSupported && onToggleGyro}
 		<button
 			type="button"
@@ -568,7 +568,7 @@
 	.look-pad {
 		position: fixed;
 		inset: 0;
-		top: 56px;
+		top: var(--hud-root-top, 56px);
 		z-index: 410;
 		touch-action: none;
 	}
@@ -631,12 +631,17 @@
 
 	.utility-strip {
 		position: fixed;
-		top: 66px;
+		top: calc(var(--hud-root-top, 56px) + 10px);
 		right: max(12px, env(safe-area-inset-right));
 		display: flex;
 		align-items: center;
 		gap: 6px;
 		z-index: 455;
+		transition: top 0.2s ease;
+	}
+
+	.utility-strip.builder-offset {
+		top: calc(var(--hud-root-top, 56px) + 96px);
 	}
 
 	.util-pill {

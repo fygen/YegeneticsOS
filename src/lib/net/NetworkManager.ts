@@ -21,6 +21,7 @@ import type {
 	WorldRulePacket
 } from '$lib/types';
 import type { MapLiveOp, MapLiveOpPacket } from '$lib/engine/MapLiveSync';
+import type { PeerWorldPresence } from '$lib/engine/PortalHubMath';
 import { MapTransferAssembler, splitMapIntoChunks } from '$lib/engine/MapTransferCodec';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
@@ -109,12 +110,15 @@ class NetworkManager {
 	private entitySpawnListeners = new Set<(pkt: EntitySpawnPacket) => void>();
 	private ruleListeners = new Set<(pkt: WorldRulePacket) => void>();
 	private botListeners = new Set<(pkt: BotSyncPacket) => void>();
-	private customMapListeners = new Set<(ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void>();
+	private customMapListeners = new Set<
+		(ev: { fromId: string; fromName: string; map: WorldMapSchema; autoPull: boolean }) => void
+	>();
 	private mapOpListeners = new Set<(pkt: MapLiveOpPacket) => void>();
-	private mapReqListeners = new Set<(fromId: string) => void>();
+	private mapReqListeners = new Set<(fromId: string, targetPeerId?: string) => void>();
 	private trailListeners = new Set<(pkt: TrailSegmentPacket) => void>();
 	private purgeListeners = new Set<(pkt: PurgeSyncPacket) => void>();
 	private mapAssembler = new MapTransferAssembler();
+	private activeWorldMeta: PeerWorldPresence | null = null;
 
 	constructor() {
 		if (typeof window !== 'undefined') {
@@ -196,8 +200,27 @@ class NetworkManager {
 	}
 
 	setCurrentScene(scene: ViewMode) {
+		if (scene !== 'custom') {
+			this.activeWorldMeta = null;
+		}
 		if (this.currentScene === scene) return;
 		this.currentScene = scene;
+		this.broadcastHello();
+	}
+
+	setActiveWorldMeta(meta: PeerWorldPresence | null) {
+		const prev = this.activeWorldMeta;
+		const unchanged =
+			prev === meta ||
+			(prev !== null &&
+				meta !== null &&
+				prev.mapId === meta.mapId &&
+				prev.mapName === meta.mapName &&
+				prev.mapMode === meta.mapMode &&
+				prev.objectCount === meta.objectCount &&
+				prev.allowGuestBuild === meta.allowGuestBuild);
+		if (unchanged) return;
+		this.activeWorldMeta = meta ? { ...meta } : null;
 		this.broadcastHello();
 	}
 
@@ -258,7 +281,9 @@ class NetworkManager {
 		return () => this.botListeners.delete(cb);
 	}
 
-	onCustomMapReceived(cb: (ev: { fromName: string; map: WorldMapSchema; autoPull: boolean }) => void): () => void {
+	onCustomMapReceived(
+		cb: (ev: { fromId: string; fromName: string; map: WorldMapSchema; autoPull: boolean }) => void
+	): () => void {
 		this.customMapListeners.add(cb);
 		return () => this.customMapListeners.delete(cb);
 	}
@@ -268,7 +293,7 @@ class NetworkManager {
 		return () => this.mapOpListeners.delete(cb);
 	}
 
-	onMapSyncRequest(cb: (fromId: string) => void): () => void {
+	onMapSyncRequest(cb: (fromId: string, targetPeerId?: string) => void): () => void {
 		this.mapReqListeners.add(cb);
 		return () => this.mapReqListeners.delete(cb);
 	}
@@ -344,12 +369,19 @@ class NetworkManager {
 		return true;
 	}
 
-	requestActiveMapSync(): void {
+	requestActiveMapSync(targetPeerId?: string): void {
 		if (this.mode === 'offline' || this.peers.size === 0) return;
-		this.sendPacket({ k: 'mreq', id: this.localId }, false);
+		this.sendPacket(
+			{
+				k: 'mreq',
+				id: this.localId,
+				...(targetPeerId ? { to: targetPeerId } : {})
+			},
+			false
+		);
 	}
 
-	broadcastCustomMap(map: WorldMapSchema, autoPull = false): boolean {
+	broadcastCustomMap(map: WorldMapSchema, autoPull = false, targetPeerId?: string): boolean {
 		if (this.mode === 'offline' || this.peers.size === 0) return false;
 		const chunks = splitMapIntoChunks(map, this.nickname, autoPull);
 		chunks.forEach((c, idx) => {
@@ -359,6 +391,7 @@ class NetworkManager {
 					{
 						k: 'mchunk',
 						id: this.localId,
+						...(targetPeerId ? { to: targetPeerId } : {}),
 						fn: c.fromName,
 						tx: c.txId,
 						ci: c.chunkIndex,
@@ -654,7 +687,16 @@ class NetworkManager {
 			dz: pose.desynced ? 1 : 0,
 			gl: pose.gliding ? 1 : 0,
 			vh: pose.vehicle || 'none',
-			sr: this.localScore
+			sr: this.localScore,
+			...(scene === 'custom' && this.activeWorldMeta
+				? {
+						mid: this.activeWorldMeta.mapId,
+						mnm: this.activeWorldMeta.mapName.slice(0, 28),
+						mmd: this.activeWorldMeta.mapMode,
+						mob: this.activeWorldMeta.objectCount,
+						mgb: this.activeWorldMeta.allowGuestBuild ? 1 : 0
+					}
+				: {})
 		};
 
 		this.sendPacket(packet, true);
@@ -735,7 +777,16 @@ class NetworkManager {
 				n: this.nickname,
 				cl: this.color,
 				sc: this.currentScene,
-				sr: this.localScore
+				sr: this.localScore,
+				...(this.currentScene === 'custom' && this.activeWorldMeta
+					? {
+							mid: this.activeWorldMeta.mapId,
+							mnm: this.activeWorldMeta.mapName.slice(0, 28),
+							mmd: this.activeWorldMeta.mapMode,
+							mob: this.activeWorldMeta.objectCount,
+							mgb: this.activeWorldMeta.allowGuestBuild ? 1 : 0
+						}
+					: {})
 			},
 			false
 		);
@@ -808,11 +859,29 @@ class NetworkManager {
 
 		if (kind === 'hello' || kind === 'pose') {
 			const existing = this.peers.get(senderId) || this.makeDefaultPeer(senderId);
+			const prevMapId = existing.activeMapId;
+			const prevMapName = existing.activeMapName;
+			const prevMapMode = existing.activeMapMode;
+			const prevGuestBuild = existing.allowGuestBuild;
 			existing.id = senderId;
 			if (typeof packet.n === 'string' && packet.n) existing.name = packet.n.slice(0, 14);
 			if (typeof packet.cl === 'string' && packet.cl) existing.color = packet.cl;
 			if (typeof packet.sc === 'string') existing.scene = packet.sc as ViewMode;
 			if (typeof packet.sr === 'number') existing.score = packet.sr;
+			if (existing.scene !== 'custom') {
+				delete existing.activeMapId;
+				delete existing.activeMapName;
+				delete existing.activeMapMode;
+				delete existing.activeMapObjects;
+				delete existing.allowGuestBuild;
+			} else if (typeof packet.mid === 'string' && packet.mid) {
+				existing.activeMapId = packet.mid.slice(0, 64);
+				existing.activeMapName =
+					typeof packet.mnm === 'string' && packet.mnm ? packet.mnm.slice(0, 28) : existing.activeMapId;
+				existing.activeMapMode = typeof packet.mmd === 'string' ? packet.mmd.slice(0, 16) : 'sandbox';
+				existing.activeMapObjects = typeof packet.mob === 'number' ? packet.mob : 0;
+				existing.allowGuestBuild = Boolean(packet.mgb);
+			}
 			if (kind === 'pose') {
 				existing.x = Number(packet.x ?? existing.x);
 				existing.y = Number(packet.y ?? existing.y);
@@ -829,8 +898,13 @@ class NetworkManager {
 			}
 			existing.lastSeen = now;
 			const isNew = !this.peers.has(senderId);
+			const presenceChanged =
+				prevMapId !== existing.activeMapId ||
+				prevMapName !== existing.activeMapName ||
+				prevMapMode !== existing.activeMapMode ||
+				prevGuestBuild !== existing.allowGuestBuild;
 			this.peers.set(senderId, existing);
-			if (isNew || kind === 'hello') this.emitState();
+			if (isNew || kind === 'hello' || presenceChanged) this.emitState();
 			return;
 		}
 
@@ -975,6 +1049,9 @@ class NetworkManager {
 		}
 
 		if (kind === 'mchunk') {
+			if (typeof packet.to === 'string' && packet.to && packet.to !== this.localId) {
+				return;
+			}
 			const res = this.mapAssembler.pushChunk({
 				txId: String(packet.tx || ''),
 				fromName: String(packet.fn || 'Peer'),
@@ -988,7 +1065,7 @@ class NetworkManager {
 			});
 			if (res.status === 'ready') {
 				for (const cb of this.customMapListeners) {
-					cb({ fromName: res.fromName, map: res.map, autoPull: res.autoPull });
+					cb({ fromId: senderId, fromName: res.fromName, map: res.map, autoPull: res.autoPull });
 				}
 			}
 			return;
@@ -1014,7 +1091,8 @@ class NetworkManager {
 		}
 
 		if (kind === 'mreq') {
-			for (const cb of this.mapReqListeners) cb(senderId);
+			const targetPeerId = typeof packet.to === 'string' && packet.to ? packet.to : undefined;
+			for (const cb of this.mapReqListeners) cb(senderId, targetPeerId);
 			return;
 		}
 

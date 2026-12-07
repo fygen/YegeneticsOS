@@ -15,6 +15,7 @@ import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner
 import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { mapSlotStore } from '$lib/engine/MapSlotStore';
+import { buildPeerPortalSlots } from '$lib/engine/PortalHubMath';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { createWorldRules, formatWorldRules, getRuleTags, type WorldRuleConfig } from '$lib/engine/WorldRules';
 import { commandBus } from '$lib/engine/commandRegistry';
@@ -121,17 +122,11 @@ export class YegeneticsWorld implements SceneRuntime {
 	private elapsedZeroG = 0;
 	private readonly arcadeGatePos = new THREE.Vector3(-5.6, 0, 2.2);
 	private arcadeGateTriggered = false;
-	private readonly customPortalPositions = [
-		new THREE.Vector3(10.5, 0, 9.0),
-		new THREE.Vector3(10.5, 0, 4.8),
-		new THREE.Vector3(10.5, 0, 0.6),
-		new THREE.Vector3(10.5, 0, -3.6),
-		new THREE.Vector3(10.5, 0, -7.8)
-	];
+	private readonly centralPortalPos = new THREE.Vector3(7.6, 0, 2.2);
 	private customPortalsGroup: THREE.Group | null = null;
 	private portalDisposables: Array<{ dispose: () => void }> = [];
 	private portalInteractableMeshes: THREE.Mesh[] = [];
-	private lastPortalWalkIdx = -1;
+	private centralPortalTriggered = false;
 
 	private columns: ColumnNode[] = [];
 	private interactableMeshes: THREE.Mesh[] = [];
@@ -310,9 +305,8 @@ export class YegeneticsWorld implements SceneRuntime {
 						this.controls.exitPointerLock();
 						if (hit.itemId === '__arcade__') {
 							this.callbacks.onEnterArcade?.();
-						} else if (hit.itemId.startsWith('__portal_slot_')) {
-							const slotIdx = Number(hit.itemId.replace('__portal_slot_', ''));
-							if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
+						} else if (hit.itemId === '__portal_hub__' || hit.itemId.startsWith('__portal_slot_')) {
+							this.callbacks.onOpenPortalSlot?.(0);
 						} else {
 							this.callbacks.onOpenFullscreen(hit.itemId, { autoVideo: hit.isVideo, fromFps: true });
 						}
@@ -933,121 +927,99 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.buildCustomPortals(this.storedLang);
 	}
 
-	private handlePortalSlotAction(slotIdx: number) {
-		const map = mapSlotStore.getSlot(slotIdx);
-		if (map) {
-			this.callbacks.onEnterCustomSlot?.(slotIdx);
-		} else {
-			this.callbacks.onOpenPortalSlot?.(slotIdx);
-		}
-	}
-
 	private buildCustomPortals(lang: LangCode) {
 		this.clearCustomPortals();
 		const group = new THREE.Group();
 		const slots = mapSlotStore.getSlots();
-		const pillarGeo = new THREE.BoxGeometry(0.22, 3.4, 0.22);
-		const topGeo = new THREE.BoxGeometry(2.7, 0.24, 0.26);
-		const portalGeo = new THREE.PlaneGeometry(2.14, 3.2);
-		const signGeo = new THREE.PlaneGeometry(2.9, 0.85);
-		this.portalDisposables.push(pillarGeo, topGeo, portalGeo, signGeo);
+		const filledCount = slots.filter(Boolean).length;
+		const peerWorldCount = buildPeerPortalSlots(appState.netPeers).filter(Boolean).length;
 
-		for (let i = 0; i < this.customPortalPositions.length; i++) {
-			const slotMap = slots[i];
-			const filled = Boolean(slotMap);
-			const accentHex = !slotMap
-				? 0x00a8cc
-				: slotMap.mode === 'moto'
-					? 0xff9e00
-					: slotMap.mode === 'purge'
-						? 0xff3366
-						: slotMap.mode === 'disc'
-							? 0xb44cff
-							: 0x00ff9d;
-			const accentCss = !slotMap
-				? '#00a8cc'
-				: slotMap.mode === 'moto'
-					? '#ff9e00'
-					: slotMap.mode === 'purge'
-						? '#ff3366'
-						: slotMap.mode === 'disc'
-							? '#b44cff'
-							: '#00ff9d';
-			const pos = this.customPortalPositions[i];
+		const outerGeo = new THREE.BoxGeometry(0.36, 4.35, 0.36);
+		const innerGeo = new THREE.BoxGeometry(0.18, 3.85, 0.22);
+		const topGeo = new THREE.BoxGeometry(3.96, 0.32, 0.38);
+		const baseGeo = new THREE.BoxGeometry(4.1, 0.14, 1.1);
+		const portalGeo = new THREE.PlaneGeometry(3.2, 3.8);
+		const signGeo = new THREE.PlaneGeometry(3.8, 1.08);
+		this.portalDisposables.push(outerGeo, innerGeo, topGeo, baseGeo, portalGeo, signGeo);
 
-			const gate = new THREE.Group();
-			gate.position.copy(pos);
-			gate.rotation.y = -Math.PI / 2;
+		const accentHex = peerWorldCount > 0 ? 0x00ff9d : 0x00f0ff;
+		const accentCss = peerWorldCount > 0 ? '#00ff9d' : '#00f0ff';
 
-			const pillarMat = new THREE.MeshBasicMaterial({ color: accentHex });
-			const portalMat = new THREE.MeshBasicMaterial({
-				color: accentHex,
-				transparent: true,
-				opacity: filled ? 0.32 : 0.12,
-				side: THREE.DoubleSide
-			});
+		const gate = new THREE.Group();
+		gate.position.copy(this.centralPortalPos);
+		gate.rotation.y = -0.42;
 
-			const leftP = new THREE.Mesh(pillarGeo, pillarMat);
-			leftP.position.set(-1.18, 1.7, 0);
-			const rightP = new THREE.Mesh(pillarGeo, pillarMat);
-			rightP.position.set(1.18, 1.7, 0);
-			const topBar = new THREE.Mesh(topGeo, pillarMat);
-			topBar.position.set(0, 3.46, 0);
+		const obsidianMat = new THREE.MeshStandardMaterial({
+			color: 0x050b14,
+			roughness: 0.32,
+			metalness: 0.72
+		});
+		const neonMat = new THREE.MeshBasicMaterial({ color: accentHex });
+		const portalMat = new THREE.MeshBasicMaterial({
+			color: accentHex,
+			transparent: true,
+			opacity: 0.26,
+			side: THREE.DoubleSide
+		});
 
-			const portalPlane = new THREE.Mesh(portalGeo, portalMat);
-			portalPlane.position.set(0, 1.65, 0);
-			const gateTitle = slotMap
-				? `SLOT ${i + 1}: ${slotMap.name} [${slotMap.mode.toUpperCase()}]`
-				: lang === 'tr'
-					? `PORTAL SLOT ${i + 1} (BOŞ - ATAMA YAP)`
-					: `PORTAL SLOT ${i + 1} (EMPTY - ASSIGN)`;
-			portalPlane.userData = {
-				itemId: `__portal_slot_${i}`,
-				title: gateTitle,
-				face: 'front',
-				hasVideo: false
-			};
-			this.interactableMeshes.push(portalPlane);
-			this.portalInteractableMeshes.push(portalPlane);
+		const leftOuter = new THREE.Mesh(outerGeo, obsidianMat);
+		leftOuter.position.set(-1.8, 2.18, 0);
+		const rightOuter = new THREE.Mesh(outerGeo, obsidianMat);
+		rightOuter.position.set(1.8, 2.18, 0);
+		const leftInner = new THREE.Mesh(innerGeo, neonMat);
+		leftInner.position.set(-1.58, 1.98, 0);
+		const rightInner = new THREE.Mesh(innerGeo, neonMat);
+		rightInner.position.set(1.58, 1.98, 0);
+		const topBar = new THREE.Mesh(topGeo, neonMat);
+		topBar.position.set(0, 4.35, 0);
+		const basePlinth = new THREE.Mesh(baseGeo, obsidianMat);
+		basePlinth.position.set(0, 0.07, 0);
 
-			const canvas = document.createElement('canvas');
-			canvas.width = 512;
-			canvas.height = 148;
-			const c2d = canvas.getContext('2d')!;
-			c2d.fillStyle = filled ? '#04171d' : '#050c14';
-			c2d.fillRect(4, 6, 504, 136);
-			c2d.strokeStyle = accentCss;
-			c2d.lineWidth = 4;
-			c2d.strokeRect(4, 6, 504, 136);
-			c2d.fillStyle = filled ? '#b5ffe1' : '#85c6dd';
-			c2d.font = 'bold 28px ui-monospace, Menlo, monospace';
-			c2d.textAlign = 'center';
-			c2d.textBaseline = 'middle';
-			const topLine = slotMap
-				? `SLOT ${i + 1} // ${slotMap.name.slice(0, 20)}`
-				: `SLOT ${i + 1} // ${lang === 'tr' ? 'BOŞ PORTAL' : 'EMPTY PORTAL'}`;
-			const subLine = slotMap
-				? `${slotMap.mode.toUpperCase()} · ${slotMap.objects.length} OBJ`
-				: lang === 'tr'
-					? '[E] / TIKLA -> JSON ATA'
-					: '[E] / CLICK -> ASSIGN JSON';
-			c2d.fillText(topLine, 256, 52);
-			c2d.fillStyle = filled ? '#00f0ff' : '#5e96ad';
-			c2d.font = '22px ui-monospace, Menlo, monospace';
-			c2d.fillText(subLine, 256, 102);
+		const portalPlane = new THREE.Mesh(portalGeo, portalMat);
+		portalPlane.position.set(0, 1.95, 0);
+		const gateTitle =
+			lang === 'tr'
+				? `PORTAL HUB 5+5 (${filledCount}/5 HARİTA · ${peerWorldCount}/5 CANLI P2P)`
+				: `PORTAL HUB 5+5 (${filledCount}/5 MAPS · ${peerWorldCount}/5 LIVE P2P)`;
+		portalPlane.userData = {
+			itemId: '__portal_hub__',
+			title: gateTitle,
+			face: 'front',
+			hasVideo: false
+		};
+		this.interactableMeshes.push(portalPlane);
+		this.portalInteractableMeshes.push(portalPlane);
 
-			const signTex = new THREE.CanvasTexture(canvas);
-			signTex.generateMipmaps = false;
-			signTex.minFilter = THREE.LinearFilter;
-			signTex.colorSpace = THREE.SRGBColorSpace;
-			const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
-			const signMesh = new THREE.Mesh(signGeo, signMat);
-			signMesh.position.set(0, 4.12, 0);
+		const canvas = document.createElement('canvas');
+		canvas.width = 512;
+		canvas.height = 148;
+		const c2d = canvas.getContext('2d')!;
+		c2d.fillStyle = '#04121d';
+		c2d.fillRect(4, 6, 504, 136);
+		c2d.strokeStyle = accentCss;
+		c2d.lineWidth = 5;
+		c2d.strokeRect(4, 6, 504, 136);
+		c2d.fillStyle = '#e8fcff';
+		c2d.font = 'bold 30px ui-monospace, Menlo, monospace';
+		c2d.textAlign = 'center';
+		c2d.textBaseline = 'middle';
+		c2d.fillText('PORTAL HUB // 5+5', 256, 50);
+		c2d.fillStyle = accentCss;
+		c2d.font = 'bold 22px ui-monospace, Menlo, monospace';
+		const subLine = `${filledCount}/5 ${lang === 'tr' ? 'HARİTA' : 'MAPS'} · ${peerWorldCount}/5 ${lang === 'tr' ? 'CANLI P2P' : 'LIVE P2P'}`;
+		c2d.fillText(subLine, 256, 102);
 
-			gate.add(leftP, rightP, topBar, portalPlane, signMesh);
-			group.add(gate);
-			this.portalDisposables.push(pillarMat, portalMat, signTex, signMat);
-		}
+		const signTex = new THREE.CanvasTexture(canvas);
+		signTex.generateMipmaps = false;
+		signTex.minFilter = THREE.LinearFilter;
+		signTex.colorSpace = THREE.SRGBColorSpace;
+		const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
+		const signMesh = new THREE.Mesh(signGeo, signMat);
+		signMesh.position.set(0, 5.15, 0);
+
+		gate.add(leftOuter, rightOuter, leftInner, rightInner, topBar, basePlinth, portalPlane, signMesh);
+		group.add(gate);
+		this.portalDisposables.push(obsidianMat, neonMat, portalMat, signTex, signMat);
 
 		this.customPortalsGroup = group;
 		this.worldGroup.add(group);
@@ -1118,9 +1090,8 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.callbacks.onEnterArcade?.();
 			return;
 		}
-		if (itemId.startsWith('__portal_slot_')) {
-			const slotIdx = Number(itemId.replace('__portal_slot_', ''));
-			if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
+		if (itemId === '__portal_hub__' || itemId.startsWith('__portal_slot_')) {
+			this.callbacks.onOpenPortalSlot?.(0);
 			return;
 		}
 		const isVideoHotspot = face === 'left' && hasVideo && uvY > 0.3 && uvY < 0.85;
@@ -1151,9 +1122,8 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.callbacks.onEnterArcade?.();
 			return;
 		}
-		if (target.itemId.startsWith('__portal_slot_')) {
-			const slotIdx = Number(target.itemId.replace('__portal_slot_', ''));
-			if (Number.isInteger(slotIdx)) this.handlePortalSlotAction(slotIdx);
+		if (target.itemId === '__portal_hub__' || target.itemId.startsWith('__portal_slot_')) {
+			this.callbacks.onOpenPortalSlot?.(0);
 			return;
 		}
 		this.callbacks.onOpenFullscreen(target.itemId, { autoVideo: target.isVideo, fromFps: true });
@@ -1606,25 +1576,15 @@ export class YegeneticsWorld implements SceneRuntime {
 			}
 		}
 
-		// Walk-through 5 Custom Portal Gates (East Plaza)
+		// Walk-through Central 5+5 Portal Hub Gate (East Plaza)
 		if (!appState.isInputBlocked() && !this.callbacks.isModalOpen() && this.camera.position.y < 4.5) {
-			let nearIdx = -1;
-			for (let i = 0; i < this.customPortalPositions.length; i++) {
-				const pp = this.customPortalPositions[i];
-				if (Math.hypot(px - pp.x, pz - pp.z) < 1.75) {
-					nearIdx = i;
-					break;
-				}
-			}
-			if (nearIdx >= 0 && nearIdx !== this.lastPortalWalkIdx) {
-				this.lastPortalWalkIdx = nearIdx;
+			const hubDist = Math.hypot(px - this.centralPortalPos.x, pz - this.centralPortalPos.z);
+			if (hubDist < 2.05 && !this.centralPortalTriggered) {
+				this.centralPortalTriggered = true;
 				this.controls.exitPointerLock();
-				this.handlePortalSlotAction(nearIdx);
-			} else if (nearIdx < 0 && this.lastPortalWalkIdx >= 0) {
-				const lastPos = this.customPortalPositions[this.lastPortalWalkIdx];
-				if (Math.hypot(px - lastPos.x, pz - lastPos.z) > 2.6) {
-					this.lastPortalWalkIdx = -1;
-				}
+				this.callbacks.onOpenPortalSlot?.(0);
+			} else if (hubDist > 3.2 && this.centralPortalTriggered) {
+				this.centralPortalTriggered = false;
 			}
 		}
 	}

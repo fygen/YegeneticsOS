@@ -127,7 +127,17 @@ class AppState {
 	activeCustomMap = $state<WorldMapSchema | null>(null);
 	activeCustomSlotIndex = $state<number | null>(null);
 	customStartInBuilder = $state<boolean>(false);
-	pendingP2pMap = $state<{ fromName: string; map: WorldMapSchema; receivedAt: number } | null>(null);
+	pendingP2pMap = $state<{ fromId?: string; fromName: string; map: WorldMapSchema; receivedAt: number } | null>(null);
+	pendingJoinPeerId = $state<string | null>(null);
+	pendingJoinTargetPose = $state<{
+		peerId: string;
+		name: string;
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+	} | null>(null);
+	activeCustomHostPeerId = $state<string | null>(null);
 	portalSlotsVersion = $state<number>(0);
 	fpsLock = $state<boolean>(false);
 	sprinting = $state<boolean>(false);
@@ -474,6 +484,8 @@ class AppState {
 		);
 	}
 
+	private joinTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
 	openCustomMap(
 		map: WorldMapSchema,
 		options?: {
@@ -482,6 +494,16 @@ class AppState {
 			rulePreset?: WorldPresetId;
 			trailLifeSec?: number;
 			isHost?: boolean;
+			allowGuestBuild?: boolean;
+			hostPeerId?: string | null;
+			spawnBesidePeer?: {
+				peerId: string;
+				name: string;
+				x: number;
+				y: number;
+				z: number;
+				yaw: number;
+			} | null;
 		}
 	) {
 		const copy = JSON.parse(JSON.stringify(map)) as WorldMapSchema;
@@ -509,6 +531,16 @@ class AppState {
 		this.activeCustomSlotIndex = options?.slotIndex ?? null;
 		this.customStartInBuilder = Boolean(options?.builder);
 		this.activeCustomIsHost = options?.isHost ?? true;
+		this.activeCustomHostPeerId = options?.hostPeerId ?? null;
+		this.pendingJoinTargetPose = options?.spawnBesidePeer ?? null;
+		this.customCoopBuild =
+			typeof options?.allowGuestBuild === 'boolean'
+				? options.allowGuestBuild
+				: this.activeCustomIsHost &&
+					(copy.mode === 'sandbox' ||
+						options?.rulePreset === 'coop' ||
+						options?.rulePreset === 'sandbox' ||
+						Boolean(options?.builder));
 		this.activeCustomMapVersion += 1;
 		this.portalModalOpen = false;
 		this.gameMenuOpen = false;
@@ -517,6 +549,51 @@ class AppState {
 			this.navbarCollapsed = true;
 		}
 		this.mode = 'custom';
+	}
+
+	clearPendingJoin() {
+		if (this.joinTimeoutTimer) {
+			clearTimeout(this.joinTimeoutTimer);
+			this.joinTimeoutTimer = null;
+		}
+		this.pendingJoinPeerId = null;
+	}
+
+	requestJoinPeerWorld(peer: {
+		peerId: string;
+		nickname: string;
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+	}) {
+		if (this.joinTimeoutTimer) {
+			clearTimeout(this.joinTimeoutTimer);
+			this.joinTimeoutTimer = null;
+		}
+		this.pendingJoinPeerId = peer.peerId;
+		this.pendingJoinTargetPose = {
+			peerId: peer.peerId,
+			name: peer.nickname,
+			x: peer.x,
+			y: peer.y,
+			z: peer.z,
+			yaw: peer.yaw
+		};
+		networkManager.requestActiveMapSync(peer.peerId);
+		this.showToast(`🔗 ${peer.nickname} ...`, 2400);
+		this.joinTimeoutTimer = setTimeout(() => {
+			if (this.pendingJoinPeerId === peer.peerId) {
+				this.pendingJoinPeerId = null;
+				this.joinTimeoutTimer = null;
+				this.showToast(
+					this.lang === 'tr'
+						? `${peer.nickname} haritası yanıt vermedi.`
+						: `${peer.nickname} world did not respond.`,
+					2600
+				);
+			}
+		}, 6000);
 	}
 
 	setNavbarCollapsed(collapsed: boolean) {

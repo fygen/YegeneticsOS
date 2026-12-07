@@ -8,7 +8,10 @@
 		Trash2,
 		Layers,
 		Plus,
-		Sparkles
+		Sparkles,
+		Users,
+		Wifi,
+		LogIn
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -19,6 +22,11 @@
 		PORTAL_SLOT_COUNT,
 		type StarterTemplateKind
 	} from '$lib/engine/MapSlotStore';
+	import {
+		PEER_PORTAL_SLOTS,
+		buildPeerPortalSlots,
+		type PeerPortalSlot
+	} from '$lib/engine/PortalHubMath';
 	import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 	import type { WorldPresetId } from '$lib/types';
 
@@ -28,6 +36,8 @@
 	let fileInputEl = $state<HTMLInputElement | null>(null);
 	let slotPlayMode = $state<Record<number, WorldPresetId>>({});
 	let slotTrailLife = $state<Record<number, number>>({});
+	const peerSlots = $derived(buildPeerPortalSlots(appState.netPeers, PEER_PORTAL_SLOTS));
+	const livePeerWorldCount = $derived(peerSlots.filter(Boolean).length);
 
 	function getTrailLife(idx: number, map: WorldMapSchema): number {
 		if (slotTrailLife[idx] !== undefined) return slotTrailLife[idx];
@@ -76,7 +86,25 @@
 		const trailLifeSec = rulePreset === 'moto' || map.rules?.trails ? getTrailLife(idx, map) : undefined;
 		soundEngine.playUiClick();
 		appState.portalModalOpen = false;
-		appState.openCustomMap(map, { slotIndex: idx, builder: false, rulePreset, trailLifeSec, isHost: true });
+		appState.openCustomMap(map, {
+			slotIndex: idx,
+			builder: false,
+			rulePreset,
+			trailLifeSec,
+			isHost: true,
+			allowGuestBuild: rulePreset === 'sandbox' || rulePreset === 'coop'
+		});
+	}
+
+	function joinPeerSlot(slot: PeerPortalSlot) {
+		soundEngine.playUiClick();
+		appState.requestJoinPeerWorld(slot);
+	}
+
+	function openNetworkHub() {
+		soundEngine.playUiClick();
+		appState.portalModalOpen = false;
+		appState.netDrawerOpen = true;
 	}
 
 	function editSlot(idx: number) {
@@ -197,121 +225,194 @@
 				<div class="status-banner">{statusMsg}</div>
 			{/if}
 
-			<div class="slots-list">
-				{#each Array.from({ length: PORTAL_SLOT_COUNT }, (_, i) => i) as idx}
-					{@const slotMap = slots[idx]}
-					{@const focused = appState.portalModalFocusSlot === idx}
-					<div class="slot-card" class:focused class:filled={Boolean(slotMap)}>
-						<div class="slot-head">
-							<div class="slot-id">
-								<span class="slot-badge">SLOT {idx + 1}</span>
-								{#if slotMap}
-									<strong class="slot-name">{slotMap.name}</strong>
-									<span class="mode-tag">{slotMap.mode.toUpperCase()}</span>
-									<span class="obj-tag">{slotMap.objects.length} {t('portals.objects', appState.lang)}</span>
-								{:else}
-									<span class="empty-label">{t('portals.emptySlot', appState.lang)}</span>
-								{/if}
-							</div>
-						</div>
+			<div class="hub-grid">
+				<section class="hub-column">
+					<div class="col-header">
+						<Layers size={14} />
+						<span>{t('portals.yourSlotsTitle', appState.lang)}</span>
+					</div>
+					<div class="slots-list">
+						{#each Array.from({ length: PORTAL_SLOT_COUNT }, (_, i) => i) as idx}
+							{@const slotMap = slots[idx]}
+							{@const focused = appState.portalModalFocusSlot === idx}
+							<div class="slot-card" class:focused class:filled={Boolean(slotMap)}>
+								<div class="slot-head">
+									<div class="slot-id">
+										<span class="slot-badge">SLOT {idx + 1}</span>
+										{#if slotMap}
+											<strong class="slot-name">{slotMap.name}</strong>
+											<span class="mode-tag">{slotMap.mode.toUpperCase()}</span>
+											<span class="obj-tag">{slotMap.objects.length} {t('portals.objects', appState.lang)}</span>
+										{:else}
+											<span class="empty-label">{t('portals.emptySlot', appState.lang)}</span>
+										{/if}
+									</div>
+								</div>
 
-						<div class="slot-actions">
-							{#if slotMap}
-								{@const selectedPreset = getPlayPreset(idx, slotMap)}
-								<div class="slot-mode-bar" role="group" aria-label={t('builder.launchMode', appState.lang)}>
-									{#each PLAY_PRESETS as mp}
+								<div class="slot-actions">
+									{#if slotMap}
+										{@const selectedPreset = getPlayPreset(idx, slotMap)}
+										<div class="slot-mode-bar" role="group" aria-label={t('builder.launchMode', appState.lang)}>
+											{#each PLAY_PRESETS as mp}
+												<button
+													type="button"
+													class="mode-chip"
+													class:active={selectedPreset === mp.id}
+													onclick={() => {
+														soundEngine.playUiClick();
+														slotPlayMode = { ...slotPlayMode, [idx]: mp.id };
+													}}
+												>
+													{mp.label}
+												</button>
+											{/each}
+										</div>
+										{#if selectedPreset === 'moto' || slotMap.rules?.trails}
+											{@const tLife = getTrailLife(idx, slotMap)}
+											<div class="slot-mode-bar" role="group" aria-label={t('builder.trailLife', appState.lang)}>
+												{#each [8, 15, 0] as sec}
+													<button
+														type="button"
+														class="mode-chip"
+														class:active={tLife === sec}
+														onclick={() => {
+															soundEngine.playUiClick();
+															slotTrailLife = { ...slotTrailLife, [idx]: sec };
+														}}
+													>
+														{sec === 0 ? '∞' : `${sec}s`}
+													</button>
+												{/each}
+											</div>
+										{/if}
+										<button type="button" class="act-btn play" onclick={() => playSlot(idx)}>
+											<Play size={13} />
+											<span>{t('portals.play', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
+											<Pencil size={13} />
+											<span>{t('portals.edit', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn" onclick={() => downloadSlot(idx)}>
+											<Download size={13} />
+											<span>{t('portals.downloadJson', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
+											<Upload size={13} />
+											<span>{t('portals.loadJson', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn danger" onclick={() => clearSlot(idx)}>
+											<Trash2 size={13} />
+											<span>{t('portals.clear', appState.lang)}</span>
+										</button>
+									{:else}
+										<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
+											<Pencil size={13} />
+											<span>{t('portals.createInBuilder', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
+											<Upload size={13} />
+											<span>{t('portals.loadJson', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'stunt')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplStunt', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'arena')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplArena', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'moto')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplMoto', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-glitch')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplPurgeGlitch', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-run')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplPurgeRun', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-dino')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplPurgeDino', appState.lang)}</span>
+										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'cyber-city')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplCyberCity', appState.lang)}</span>
+										</button>
+									{/if}
+								</div>
+							</div>
+						{/each}
+					</div>
+				</section>
+
+				<section class="hub-column peer-column">
+					<div class="col-header peer">
+						<div class="col-title-left">
+							<Users size={14} />
+							<span>{t('portals.peerSlotsTitle', appState.lang)}</span>
+							<span class="live-count-pill">{livePeerWorldCount}/5</span>
+						</div>
+						<button type="button" class="net-pill-btn" onclick={openNetworkHub}>
+							<Wifi size={12} />
+							<span>{appState.netRoomLabel || 'OFFLINE'}</span>
+						</button>
+					</div>
+
+					<div class="slots-list">
+						{#if appState.netPeerCount === 0}
+							<div class="peer-empty-banner">{t('portals.noPeersHint', appState.lang)}</div>
+						{/if}
+						{#each peerSlots as pSlot, pIdx}
+							{#if pSlot}
+								{@const isJoining = appState.pendingJoinPeerId === pSlot.peerId}
+								<div class="slot-card filled peer-card">
+									<div class="slot-head">
+										<div class="slot-id">
+											<span class="peer-dot" style:background={pSlot.color}></span>
+											<strong class="slot-name">{pSlot.nickname}</strong>
+											{#if pSlot.pingMs > 0}
+												<span class="ping-pill">{pSlot.pingMs}ms</span>
+											{/if}
+											<span class="mode-tag">{pSlot.mapMode.toUpperCase()}</span>
+										</div>
+										<div class="peer-meta-row">
+											<span class="peer-map-name">{pSlot.mapName}</span>
+											<span class="obj-tag">{pSlot.objectCount} {t('portals.objects', appState.lang)}</span>
+											<span class="coop-tag" class:open={pSlot.allowGuestBuild}>
+												{pSlot.allowGuestBuild ? t('portals.coopOpen', appState.lang) : t('portals.coopLocked', appState.lang)}
+											</span>
+										</div>
+									</div>
+
+									<div class="slot-actions">
 										<button
 											type="button"
-											class="mode-chip"
-											class:active={selectedPreset === mp.id}
-											onclick={() => {
-												soundEngine.playUiClick();
-												slotPlayMode = { ...slotPlayMode, [idx]: mp.id };
-											}}
+											class="act-btn play"
+											disabled={isJoining}
+											onclick={() => joinPeerSlot(pSlot)}
 										>
-											{mp.label}
+											<LogIn size={13} />
+											<span>
+												{isJoining ? t('portals.joiningPeer', appState.lang) : t('portals.joinBeside', appState.lang)}
+											</span>
 										</button>
-									{/each}
-								</div>
-								{#if selectedPreset === 'moto' || slotMap.rules?.trails}
-									{@const tLife = getTrailLife(idx, slotMap)}
-									<div class="slot-mode-bar" role="group" aria-label={t('builder.trailLife', appState.lang)}>
-										{#each [8, 15, 0] as sec}
-											<button
-												type="button"
-												class="mode-chip"
-												class:active={tLife === sec}
-												onclick={() => {
-													soundEngine.playUiClick();
-													slotTrailLife = { ...slotTrailLife, [idx]: sec };
-												}}
-											>
-												{sec === 0 ? '∞' : `${sec}s`}
-											</button>
-										{/each}
 									</div>
-								{/if}
-								<button type="button" class="act-btn play" onclick={() => playSlot(idx)}>
-									<Play size={13} />
-									<span>{t('portals.play', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
-									<Pencil size={13} />
-									<span>{t('portals.edit', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn" onclick={() => downloadSlot(idx)}>
-									<Download size={13} />
-									<span>{t('portals.downloadJson', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
-									<Upload size={13} />
-									<span>{t('portals.loadJson', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn danger" onclick={() => clearSlot(idx)}>
-									<Trash2 size={13} />
-									<span>{t('portals.clear', appState.lang)}</span>
-								</button>
+								</div>
 							{:else}
-								<button type="button" class="act-btn edit" onclick={() => editSlot(idx)}>
-									<Pencil size={13} />
-									<span>{t('portals.createInBuilder', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn" onclick={() => triggerUpload(idx)}>
-									<Upload size={13} />
-									<span>{t('portals.loadJson', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'stunt')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplStunt', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'arena')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplArena', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'moto')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplMoto', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-glitch')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplPurgeGlitch', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-run')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplPurgeRun', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'purge-dino')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplPurgeDino', appState.lang)}</span>
-								</button>
-								<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'cyber-city')}>
-									<Sparkles size={13} />
-									<span>{t('portals.tplCyberCity', appState.lang)}</span>
-								</button>
+								<div class="slot-card peer-standby">
+									<div class="slot-id">
+										<span class="slot-badge muted">P2P #{pIdx + 1}</span>
+										<span class="empty-label">{t('portals.peerStandby', appState.lang)}</span>
+									</div>
+								</div>
 							{/if}
-						</div>
+						{/each}
 					</div>
-				{/each}
+				</section>
 			</div>
 		</div>
 	</div>
@@ -331,8 +432,8 @@
 	}
 
 	.portal-panel {
-		width: min(760px, 100%);
-		max-height: 90vh;
+		width: min(1040px, 100%);
+		max-height: 92vh;
 		display: flex;
 		flex-direction: column;
 		background: rgba(3, 13, 24, 0.97);
@@ -342,6 +443,144 @@
 		font-family: var(--font-mono);
 		color: #e4f6ff;
 		overflow: hidden;
+	}
+
+	.hub-grid {
+		display: grid;
+		grid-template-columns: 1fr;
+		overflow-y: auto;
+		flex: 1;
+	}
+
+	@media (min-width: 780px) {
+		.hub-grid {
+			grid-template-columns: 1.12fr 0.88fr;
+		}
+	}
+
+	.hub-column {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.peer-column {
+		border-top: 1px solid rgba(0, 240, 255, 0.2);
+		background: rgba(0, 12, 22, 0.45);
+	}
+
+	@media (min-width: 780px) {
+		.peer-column {
+			border-top: none;
+			border-left: 1px solid rgba(0, 240, 255, 0.2);
+		}
+	}
+
+	.col-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 10px 18px;
+		font-size: 0.74rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		color: var(--neon-cyan);
+		background: rgba(0, 20, 34, 0.72);
+		border-bottom: 1px solid rgba(0, 240, 255, 0.16);
+	}
+
+	.col-header.peer {
+		color: #00ff9d;
+	}
+
+	.col-title-left {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+	}
+
+	.live-count-pill {
+		padding: 1px 6px;
+		border-radius: 999px;
+		background: rgba(0, 255, 157, 0.18);
+		border: 1px solid rgba(0, 255, 157, 0.5);
+		font-size: 0.66rem;
+	}
+
+	.net-pill-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 4px 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		background: rgba(0, 24, 40, 0.85);
+		color: #9ff7ff;
+		font-family: var(--font-mono);
+		font-size: 0.66rem;
+		cursor: pointer;
+	}
+
+	.peer-empty-banner {
+		padding: 8px 10px;
+		border-radius: 8px;
+		border: 1px dashed rgba(0, 240, 255, 0.35);
+		background: rgba(0, 24, 40, 0.45);
+		color: #8cc2d8;
+		font-size: 0.72rem;
+	}
+
+	.peer-card {
+		border-color: rgba(0, 255, 157, 0.42);
+	}
+
+	.peer-standby {
+		opacity: 0.65;
+	}
+
+	.peer-dot {
+		width: 10px;
+		height: 10px;
+		border-radius: 999px;
+		flex-shrink: 0;
+	}
+
+	.ping-pill {
+		font-size: 0.66rem;
+		color: #00ff9d;
+	}
+
+	.peer-meta-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		margin-top: 5px;
+	}
+
+	.peer-map-name {
+		font-size: 0.78rem;
+		color: #bfefff;
+	}
+
+	.coop-tag {
+		font-size: 0.65rem;
+		padding: 1px 6px;
+		border-radius: 4px;
+		border: 1px solid rgba(255, 158, 0, 0.45);
+		color: #ffd38a;
+	}
+
+	.coop-tag.open {
+		border-color: rgba(0, 255, 157, 0.6);
+		color: #00ff9d;
+	}
+
+	.slot-badge.muted {
+		border-color: rgba(140, 194, 216, 0.35);
+		color: #88b5c9;
+		background: rgba(10, 24, 38, 0.6);
 	}
 
 	.portal-header {
@@ -416,8 +655,7 @@
 	}
 
 	.slots-list {
-		padding: 14px 18px 18px;
-		overflow-y: auto;
+		padding: 12px 16px 16px;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
