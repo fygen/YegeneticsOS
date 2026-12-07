@@ -180,6 +180,19 @@
 
 		<button
 			type="button"
+			class="nav-btn neon-green"
+			onclick={() => {
+				appState.osmModalOpen = true;
+				appState.pdfMenuOpen = false;
+			}}
+			title={t('osm.title', appState.lang)}
+		>
+			<Globe size={14} />
+			<span class="hide-xs">{t('osm.navLabel', appState.lang)}</span>
+		</button>
+
+		<button
+			type="button"
 			class="nav-btn icon-only"
 			class:active-pill={appState.sfxEnabled}
 			onclick={() => appState.toggleSfx()}

@@ -80,6 +80,9 @@
 						appState.portalModalFocusSlot = slotIndex;
 						appState.portalModalOpen = true;
 					},
+					onOpenOsmPortal: () => {
+						appState.osmModalOpen = true;
+					},
 					onEnterCustomSlot: (slotIndex) => {
 						const slotMap = mapSlotStore.getSlot(slotIndex);
 						if (slotMap) {
@@ -118,6 +121,7 @@
 								appState.saveModalOpen ||
 								appState.netDrawerOpen ||
 								appState.portalModalOpen ||
+								appState.osmModalOpen ||
 								appState.gameMenuOpen
 						)
 				},

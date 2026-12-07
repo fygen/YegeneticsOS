@@ -516,5 +516,32 @@
         "hidden": "Hidden"
       }
     }
+  },
+  "osm": {
+    "navLabel": "OSM World",
+    "title": "Real-World Portal // OSM 3D",
+    "subtitle": "Explore any city in 1:1 scale with OpenStreetMap vector footprints & AWS Terrarium elevation grid tiles.",
+    "styleLabel": "Visual Style",
+    "styleCyber": "Cyber Digital Twin",
+    "styleDaylight": "Daylight Architectural",
+    "searchPlaceholder": "Search city, district or street (e.g. Uskudar)",
+    "searchBtn": "Search",
+    "gpsBtn": "My GPS",
+    "presetsTitle": "Quick Real-World Destinations",
+    "manualCoords": "Direct Lat / Lon Launch",
+    "placeLabel": "Location Label",
+    "enterWorld": "Enter Real World",
+    "liveFriends": "Live Friends in Real World",
+    "myGpsLabel": "My GPS Location",
+    "noResults": "No matching OSM location found.",
+    "gpsFailed": "GPS unavailable or permission denied.",
+    "invalidCoords": "Enter valid lat (-85..85) and lon (-180..180).",
+    "toggleStyle": "Toggle Cyber / Daylight Style",
+    "shortCyber": "Cyber",
+    "shortDay": "Daylight",
+    "changeLocation": "Change Real-World Location",
+    "shortLoc": "Location",
+    "streaming": "STREAMING TILES...",
+    "offlineFallback": "OFFLINE FALLBACK TILE"
   }
 }

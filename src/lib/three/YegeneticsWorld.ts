@@ -71,6 +71,7 @@ export interface WorldCallbacks {
 	onToggleTerminal: () => void;
 	onEnterArcade?: () => void;
 	onOpenPortalSlot?: (slotIndex: number) => void;
+	onOpenOsmPortal?: () => void;
 	onEnterCustomSlot?: (slotIndex: number) => void;
 	onLobbyDiscHud?: (hud: LobbyDiscHudState) => void;
 	onVehicleHud?: (hud: VehicleHudState) => void;
@@ -123,10 +124,12 @@ export class YegeneticsWorld implements SceneRuntime {
 	private readonly arcadeGatePos = new THREE.Vector3(-5.6, 0, 2.2);
 	private arcadeGateTriggered = false;
 	private readonly centralPortalPos = new THREE.Vector3(7.6, 0, 2.2);
+	private readonly osmGatePos = new THREE.Vector3(-6.8, 0, 7.2);
 	private customPortalsGroup: THREE.Group | null = null;
 	private portalDisposables: Array<{ dispose: () => void }> = [];
 	private portalInteractableMeshes: THREE.Mesh[] = [];
 	private centralPortalTriggered = false;
+	private osmGateTriggered = false;
 
 	private columns: ColumnNode[] = [];
 	private interactableMeshes: THREE.Mesh[] = [];
@@ -305,6 +308,8 @@ export class YegeneticsWorld implements SceneRuntime {
 						this.controls.exitPointerLock();
 						if (hit.itemId === '__arcade__') {
 							this.callbacks.onEnterArcade?.();
+						} else if (hit.itemId === '__osm_gate__') {
+							this.callbacks.onOpenOsmPortal?.();
 						} else if (hit.itemId === '__portal_hub__' || hit.itemId.startsWith('__portal_slot_')) {
 							this.callbacks.onOpenPortalSlot?.(0);
 						} else {
@@ -1021,6 +1026,82 @@ export class YegeneticsWorld implements SceneRuntime {
 		group.add(gate);
 		this.portalDisposables.push(obsidianMat, neonMat, portalMat, signTex, signMat);
 
+		// Separate Monumental Real-World Gate // OSM (Front-Left Plaza)
+		const osmPeerCount = appState.netPeers.filter(
+			(p) => p.scene === 'custom' && p.activeMapId?.startsWith('osm:')
+		).length;
+		const osmGate = new THREE.Group();
+		osmGate.position.copy(this.osmGatePos);
+		osmGate.rotation.y = 0.65;
+
+		const osmPillarMat = new THREE.MeshBasicMaterial({ color: 0x00ff9d });
+		const osmTrimMat = new THREE.MeshBasicMaterial({ color: 0xffe600 });
+		const osmPortalMat = new THREE.MeshBasicMaterial({
+			color: 0x00ff9d,
+			transparent: true,
+			opacity: 0.24,
+			side: THREE.DoubleSide
+		});
+		const osmLO = new THREE.Mesh(outerGeo, obsidianMat);
+		osmLO.position.set(-1.72, 2.18, 0);
+		const osmRO = new THREE.Mesh(outerGeo, obsidianMat);
+		osmRO.position.set(1.72, 2.18, 0);
+		const osmLI = new THREE.Mesh(innerGeo, osmPillarMat);
+		osmLI.position.set(-1.5, 1.98, 0);
+		const osmRI = new THREE.Mesh(innerGeo, osmPillarMat);
+		osmRI.position.set(1.5, 1.98, 0);
+		const osmTop = new THREE.Mesh(topGeo, osmTrimMat);
+		osmTop.position.set(0, 4.35, 0);
+		const osmBase = new THREE.Mesh(baseGeo, obsidianMat);
+		osmBase.position.set(0, 0.07, 0);
+
+		const osmPlane = new THREE.Mesh(portalGeo, osmPortalMat);
+		osmPlane.position.set(0, 1.95, 0);
+		osmPlane.userData = {
+			itemId: '__osm_gate__',
+			title: lang === 'tr' ? 'GERÇEK DÜNYA KAPISI // OSM 3B' : 'REAL-WORLD GATE // OSM 3D',
+			face: 'front',
+			hasVideo: false
+		};
+		this.interactableMeshes.push(osmPlane);
+		this.portalInteractableMeshes.push(osmPlane);
+
+		const osmCanvas = document.createElement('canvas');
+		osmCanvas.width = 512;
+		osmCanvas.height = 148;
+		const oc = osmCanvas.getContext('2d')!;
+		oc.fillStyle = '#031712';
+		oc.fillRect(4, 6, 504, 136);
+		oc.strokeStyle = '#ffe600';
+		oc.lineWidth = 5;
+		oc.strokeRect(4, 6, 504, 136);
+		oc.fillStyle = '#b5ffe1';
+		oc.font = 'bold 29px ui-monospace, Menlo, monospace';
+		oc.textAlign = 'center';
+		oc.textBaseline = 'middle';
+		oc.fillText('REAL-WORLD GATE // OSM', 256, 50);
+		oc.fillStyle = '#ffe600';
+		oc.font = 'bold 21px ui-monospace, Menlo, monospace';
+		const osmSub =
+			osmPeerCount > 0
+				? `${lang === 'tr' ? 'CANLI HARİTA' : 'LIVE MAP'} · ${osmPeerCount} P2P`
+				: lang === 'tr'
+					? 'CANLI HARİTA & 3B YÜKSELTİ'
+					: 'LIVE MAP & 3D ELEVATION';
+		oc.fillText(osmSub, 256, 102);
+
+		const osmSignTex = new THREE.CanvasTexture(osmCanvas);
+		osmSignTex.generateMipmaps = false;
+		osmSignTex.minFilter = THREE.LinearFilter;
+		osmSignTex.colorSpace = THREE.SRGBColorSpace;
+		const osmSignMat = new THREE.MeshBasicMaterial({ map: osmSignTex, side: THREE.DoubleSide });
+		const osmSignMesh = new THREE.Mesh(signGeo, osmSignMat);
+		osmSignMesh.position.set(0, 5.15, 0);
+
+		osmGate.add(osmLO, osmRO, osmLI, osmRI, osmTop, osmBase, osmPlane, osmSignMesh);
+		group.add(osmGate);
+		this.portalDisposables.push(osmPillarMat, osmTrimMat, osmPortalMat, osmSignTex, osmSignMat);
+
 		this.customPortalsGroup = group;
 		this.worldGroup.add(group);
 	}
@@ -1090,6 +1171,10 @@ export class YegeneticsWorld implements SceneRuntime {
 			this.callbacks.onEnterArcade?.();
 			return;
 		}
+		if (itemId === '__osm_gate__') {
+			this.callbacks.onOpenOsmPortal?.();
+			return;
+		}
 		if (itemId === '__portal_hub__' || itemId.startsWith('__portal_slot_')) {
 			this.callbacks.onOpenPortalSlot?.(0);
 			return;
@@ -1120,6 +1205,10 @@ export class YegeneticsWorld implements SceneRuntime {
 		this.controls.exitPointerLock();
 		if (target.itemId === '__arcade__') {
 			this.callbacks.onEnterArcade?.();
+			return;
+		}
+		if (target.itemId === '__osm_gate__') {
+			this.callbacks.onOpenOsmPortal?.();
 			return;
 		}
 		if (target.itemId === '__portal_hub__' || target.itemId.startsWith('__portal_slot_')) {
@@ -1576,7 +1665,7 @@ export class YegeneticsWorld implements SceneRuntime {
 			}
 		}
 
-		// Walk-through Central 5+5 Portal Hub Gate (East Plaza)
+		// Walk-through Central 5+5 Portal Hub Gate & Separate Real-World OSM Gate
 		if (!appState.isInputBlocked() && !this.callbacks.isModalOpen() && this.camera.position.y < 4.5) {
 			const hubDist = Math.hypot(px - this.centralPortalPos.x, pz - this.centralPortalPos.z);
 			if (hubDist < 2.05 && !this.centralPortalTriggered) {
@@ -1585,6 +1674,15 @@ export class YegeneticsWorld implements SceneRuntime {
 				this.callbacks.onOpenPortalSlot?.(0);
 			} else if (hubDist > 3.2 && this.centralPortalTriggered) {
 				this.centralPortalTriggered = false;
+			}
+
+			const osmDist = Math.hypot(px - this.osmGatePos.x, pz - this.osmGatePos.z);
+			if (osmDist < 2.05 && !this.osmGateTriggered) {
+				this.osmGateTriggered = true;
+				this.controls.exitPointerLock();
+				this.callbacks.onOpenOsmPortal?.();
+			} else if (osmDist > 3.2 && this.osmGateTriggered) {
+				this.osmGateTriggered = false;
 			}
 		}
 	}

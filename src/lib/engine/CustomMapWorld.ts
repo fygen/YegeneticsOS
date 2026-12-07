@@ -36,6 +36,8 @@ import { BotQuestManager, type BotQuestKind } from '$lib/engine/BotQuestSystem';
 import { DynamicSpawner, type DynamicPropKind } from '$lib/engine/DynamicSpawner';
 import { EcosystemPropSystem } from '$lib/engine/EcosystemPropSystem';
 import { applyMapLiveOp, canPeerApplyLiveOp, type MapLiveOp } from '$lib/engine/MapLiveSync';
+import { OsmWorldManager, type OsmHudState } from '$lib/engine/osm/OsmWorldManager';
+import type { OsmVisualStyle } from '$lib/engine/osm/OsmGeoMath';
 import { computeSpawnBesidePeer, isSameWorldPeer, shouldRespondToMapSync } from '$lib/engine/PortalHubMath';
 import { NeonTrailSystem } from '$lib/engine/NeonTrailSystem';
 import { PacketWeatherSystem } from '$lib/engine/PacketWeatherSystem';
@@ -229,6 +231,7 @@ export interface BuilderHudState {
 		scriptStatus?: string;
 	} | null;
 	activeCodeTerminal: CodeRepairChallengeState | null;
+	osmHud?: OsmHudState | null;
 	activeQuest: {
 		titleKey: string;
 		progress: number;
@@ -362,6 +365,8 @@ export class CustomMapWorld implements SceneRuntime {
 	private voxelBiomeLabel = 'RAM-PLAINS';
 	private archManager: ArchSectorManager | null = null;
 	private archAtmosphere: ArchAtmosphere | null = null;
+	private osmManager: OsmWorldManager | null = null;
+	private osmDayLights: THREE.Group | null = null;
 	private bloomComposer: EffectComposer | null = null;
 	private bloomPass: UnrealBloomPass | null = null;
 	private archAimedModule: ArchModuleDef | null = null;
@@ -786,6 +791,15 @@ export class CustomMapWorld implements SceneRuntime {
 		this.cityInteractive = new CityInteractiveSystem(this.scene);
 		this.scene.add(this.chunkManager.group);
 		this.voxelManager = new VoxelSectorManager(this.scene, this.isTouch);
+		this.osmManager = new OsmWorldManager(this.scene, this.isTouch);
+		const dayGroup = new THREE.Group();
+		const dayHemi = new THREE.HemisphereLight(0xf2f8ff, 0x8d8978, 1.35);
+		const daySun = new THREE.DirectionalLight(0xfff7e6, 1.25);
+		daySun.position.set(160, 260, 140);
+		dayGroup.add(dayHemi, daySun);
+		dayGroup.visible = false;
+		this.osmDayLights = dayGroup;
+		this.scene.add(dayGroup);
 		this.archAtmosphere = new ArchAtmosphere(this.scene, this.renderer);
 		this.archManager = new ArchSectorManager(this.scene);
 		this.archAimWire = new THREE.LineSegments(
@@ -1169,14 +1183,59 @@ export class CustomMapWorld implements SceneRuntime {
 	}
 
 	private isLegacyCityMap(): boolean {
-		return Boolean(this.map.infinite && this.map.biome === 'cyber-city') && !this.map.voxelWorld;
+		return Boolean(this.map.infinite && this.map.biome === 'cyber-city') && !this.map.voxelWorld && !this.map.osmWorld;
 	}
 
 	private isArchWorldMap(): boolean {
-		return Boolean(this.map.archWorld) && this.map.biome !== 'cyber-city';
+		return Boolean(this.map.archWorld) && this.map.biome !== 'cyber-city' && !this.map.osmWorld;
+	}
+
+	private isOsmWorldMap(): boolean {
+		return Boolean(this.map.osmWorld);
+	}
+
+	private applyOsmAtmosphere(style: OsmVisualStyle) {
+		if (style === 'daylight') {
+			this.archAtmosphere?.setActive(false);
+			if (this.osmDayLights) this.osmDayLights.visible = true;
+			this.scene.environment = null;
+			this.scene.background = new THREE.Color(0xb8dcf5);
+			this.scene.fog = new THREE.FogExp2(0xc7e3f7, 0.00145);
+			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+			this.renderer.toneMappingExposure = 1.05;
+			if (this.bloomPass) this.bloomPass.strength = 0.04;
+		} else {
+			if (this.osmDayLights) this.osmDayLights.visible = false;
+			this.archAtmosphere?.setActive(true);
+			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
+			this.scene.background = new THREE.Color(0x020712);
+			this.scene.fog = new THREE.FogExp2(0x040d1b, 0.0028);
+			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+			this.renderer.toneMappingExposure = 1.02;
+			if (this.bloomPass) this.bloomPass.strength = 0.36;
+		}
+		if (this.camera.far < 820) {
+			this.camera.far = 900;
+			this.camera.updateProjectionMatrix();
+		}
+	}
+
+	setOsmVisualStyle(style: OsmVisualStyle) {
+		if (!this.isOsmWorldMap() || !this.map.osmWorld || !this.osmManager) return;
+		this.map.osmWorld.style = style;
+		this.osmManager.setVisualStyle(style);
+		this.applyOsmAtmosphere(style);
+		this.emitBuilderHud(true);
+	}
+
+	toggleOsmVisualStyle(): OsmVisualStyle {
+		const next: OsmVisualStyle = this.osmManager?.getVisualStyle() === 'daylight' ? 'cyber' : 'daylight';
+		this.setOsmVisualStyle(next);
+		return next;
 	}
 
 	private rebuildFromSchema() {
+		const isOsm = this.isOsmWorldMap();
 		const isLegacyCity = this.isLegacyCityMap();
 		if (isLegacyCity && (this.map.archWorld || this.map.objects.length === 0)) {
 			delete this.map.archWorld;
@@ -1202,13 +1261,16 @@ export class CustomMapWorld implements SceneRuntime {
 			skipDynamicBehaviors: !this.buildMode
 		});
 		const isArch = this.isArchWorldMap();
-		const isVoxel = Boolean(this.map.voxelWorld) && !isArch && !isLegacyCity;
+		const isVoxel = Boolean(this.map.voxelWorld) && !isArch && !isLegacyCity && !isOsm;
 		const infEnabled = Boolean(this.map.infinite);
 		const cinematicMode = isArch || isLegacyCity;
 		this.controls.setInfiniteBounds(infEnabled);
-		if (this.floorMesh) this.floorMesh.visible = !isVoxel && !isArch;
-		if (this.borderWallEdges) this.borderWallEdges.visible = !infEnabled && !isVoxel && !isArch;
-		if (cinematicMode) {
+		if (this.floorMesh) this.floorMesh.visible = !isVoxel && !isArch && !isOsm;
+		if (this.borderWallEdges) this.borderWallEdges.visible = !infEnabled && !isVoxel && !isArch && !isOsm;
+		if (isOsm && this.map.osmWorld) {
+			this.applyOsmAtmosphere(this.map.osmWorld.style === 'daylight' ? 'daylight' : 'cyber');
+		} else if (cinematicMode) {
+			if (this.osmDayLights) this.osmDayLights.visible = false;
 			this.archAtmosphere?.setActive(true);
 			this.scene.environment = this.archAtmosphere?.getEnvMap() ?? null;
 			this.scene.background = new THREE.Color(0x02060e);
@@ -1220,6 +1282,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 			this.renderer.toneMappingExposure = 1.0;
 		} else {
+			if (this.osmDayLights) this.osmDayLights.visible = false;
 			this.archAtmosphere?.setActive(false);
 			this.scene.environment = null;
 			this.scene.background = new THREE.Color(0x010409);
@@ -1231,6 +1294,22 @@ export class CustomMapWorld implements SceneRuntime {
 			this.renderer.toneMapping = THREE.NoToneMapping;
 		}
 		this.chunkManager.setRadius(isLegacyCity && !this.isTouch ? 3 : 2);
+		if (this.osmManager) {
+			if (isOsm && this.map.osmWorld) {
+				this.osmManager.configure(this.map.osmWorld, (groundY) => {
+					const cur = this.getPlayerPosition();
+					if (Math.hypot(cur.x, cur.z) < 12) {
+						this.controls.setPose(cur.x, Math.max(groundY + 1.85, cur.y), cur.z, this.controls.getYaw(), -0.05);
+					}
+					this.emitBuilderHud(true);
+				});
+				const osmCol = this.osmManager.createCollider();
+				this.controls.setVoxelCollider(osmCol, -60);
+				this.vehicles.setVoxelCollider(osmCol);
+			} else {
+				this.osmManager.clear();
+			}
+		}
 		if (this.archManager) {
 			if (isArch) {
 				this.archManager.configure(
@@ -1259,7 +1338,7 @@ export class CustomMapWorld implements SceneRuntime {
 				};
 				this.controls.setVoxelCollider(vCol, SECTOR_MIN_Y);
 				this.vehicles.setVoxelCollider(vCol);
-			} else if (!isArch) {
+			} else if (!isArch && !isOsm) {
 				this.voxelManager.clear();
 				this.controls.setVoxelCollider(null, 0);
 				this.vehicles.setVoxelCollider(null);
@@ -1268,18 +1347,18 @@ export class CustomMapWorld implements SceneRuntime {
 			}
 		}
 		this.chunkManager.configure({
-			enabled: infEnabled && !isVoxel && !isArch,
+			enabled: infEnabled && !isVoxel && !isArch && !isOsm,
 			seed: this.map.seed ?? 2027,
 			biome: this.map.biome ?? 'cyber-city',
 			removedIds: this.map.removedProceduralIds
 		});
-		if (infEnabled && !isVoxel && !isArch) {
+		if (infEnabled && !isVoxel && !isArch && !isOsm) {
 			const curP = this.getPlayerPosition();
 			this.chunkManager.hydratePoweredChunks(appState.cityProgress.poweredChunks);
 			this.chunkManager.updateCenter(curP.x, curP.z, true);
 		}
 		this.cityInteractive?.syncChunks(
-			this.chunkManager.getLoadedChunkCoords(),
+			isOsm ? [] : this.chunkManager.getLoadedChunkCoords(),
 			this.map.seed ?? 2027,
 			this.map.biome ?? 'grid',
 			isLegacyCity
@@ -1291,7 +1370,9 @@ export class CustomMapWorld implements SceneRuntime {
 			);
 		}
 		const combinedObjects =
-			infEnabled && !isVoxel && !isArch ? [...this.map.objects, ...this.chunkManager.getLoadedObjects()] : this.map.objects;
+			infEnabled && !isVoxel && !isArch && !isOsm
+				? [...this.map.objects, ...this.chunkManager.getLoadedObjects()]
+				: this.map.objects;
 		this.ecosystemSystem.syncObjects(combinedObjects);
 		this.clearGroups();
 
@@ -4041,6 +4122,13 @@ export class CustomMapWorld implements SceneRuntime {
 				}
 
 				// Infinite chunk streaming + endless floor follower + Cyber-OS Ecosystem Props & Weather & Daemons
+				const isOsmWorld = this.isOsmWorldMap();
+				if (isOsmWorld && this.osmManager) {
+					if (this.osmManager.getVisualStyle() === 'cyber') {
+						this.archAtmosphere?.update(dt, curPos.x, curPos.z);
+					}
+					this.osmManager.update(curPos.x, curPos.z);
+				}
 				const isLegacyCity = this.isLegacyCityMap();
 				if (isLegacyCity) {
 					this.archAtmosphere?.update(dt, curPos.x, curPos.z);
@@ -4492,7 +4580,12 @@ export class CustomMapWorld implements SceneRuntime {
 			this.emitVehicleHud(ridingSpeedKmh, ridingBoosting);
 			this.emitCombatHud(false);
 
-			if (this.bloomComposer && (this.isLegacyCityMap() || this.isArchWorldMap())) {
+			const useBloom =
+				Boolean(this.bloomComposer) &&
+				(this.isLegacyCityMap() ||
+					this.isArchWorldMap() ||
+					(this.isOsmWorldMap() && this.osmManager?.getVisualStyle() === 'cyber'));
+			if (useBloom && this.bloomComposer) {
 				this.bloomComposer.render();
 			} else {
 				this.renderer.render(this.scene, this.camera);
@@ -4682,6 +4775,7 @@ export class CustomMapWorld implements SceneRuntime {
 						}
 					: null,
 			activeCodeTerminal: !this.buildMode && this.activeCodeChallenge ? this.activeCodeChallenge.challenge : null,
+			osmHud: this.isOsmWorldMap() ? this.osmManager?.getHudSnapshot(curP.x, curP.z) ?? null : null,
 			navHud:
 				!this.buildMode && this.isLegacyCityMap()
 					? {
@@ -4999,6 +5093,11 @@ export class CustomMapWorld implements SceneRuntime {
 		this.purgeEngine.dispose();
 		this.chunkManager.dispose();
 		this.voxelManager?.dispose();
+		this.osmManager?.dispose();
+		if (this.osmDayLights) {
+			this.scene.remove(this.osmDayLights);
+			this.osmDayLights = null;
+		}
 		this.archManager?.dispose();
 		this.archAtmosphere?.dispose();
 		this.bloomComposer?.dispose();

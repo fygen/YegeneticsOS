@@ -22,6 +22,7 @@
 	import GlobalWorldHud from '$lib/components/GlobalWorldHud.svelte';
 	import SaveProfileModal from '$lib/components/SaveProfileModal.svelte';
 	import PortalSlotModal from '$lib/components/PortalSlotModal.svelte';
+	import OsmPortalModal from '$lib/components/OsmPortalModal.svelte';
 	import GameMenuModal from '$lib/components/GameMenuModal.svelte';
 	import MobileHudEditor from '$lib/components/MobileHudEditor.svelte';
 
@@ -52,6 +53,7 @@
 					: appState.pendingJoinTargetPose;
 				appState.netDrawerOpen = false;
 				appState.portalModalOpen = false;
+				appState.osmModalOpen = false;
 				appState.openCustomMap(ev.map, {
 					slotIndex: null,
 					builder: false,
@@ -105,6 +107,10 @@
 			}
 			if (appState.portalModalOpen) {
 				appState.portalModalOpen = false;
+				return;
+			}
+			if (appState.osmModalOpen) {
+				appState.osmModalOpen = false;
 				return;
 			}
 			if (appState.netDrawerOpen) {
@@ -318,6 +324,7 @@
 <GlobalWorldHud />
 <SaveProfileModal />
 <PortalSlotModal />
+<OsmPortalModal />
 <GameMenuModal onSwitchMode={switchMode} />
 <MobileHudEditor />
 <HelpModal />

@@ -188,6 +188,17 @@
 							<Layers size={16} />
 							<span>{t('portals.title', appState.lang)}</span>
 						</button>
+						<button
+							type="button"
+							class="menu-card green"
+							onclick={() => {
+								closeMenu();
+								appState.osmModalOpen = true;
+							}}
+						>
+							<Globe size={16} />
+							<span>{t('osm.title', appState.lang)}</span>
+						</button>
 						<button type="button" class="menu-card" onclick={() => jumpTo('2d')}>
 							<GitBranch size={16} />
 							<span>{t('nav.to2d', appState.lang)}</span>
@@ -565,6 +576,11 @@
 	.menu-card.cyan {
 		border-color: rgba(0, 240, 255, 0.65);
 		color: var(--neon-cyan);
+	}
+
+	.menu-card.green {
+		border-color: rgba(0, 255, 157, 0.65);
+		color: #00ff9d;
 	}
 
 	.controls-hint {

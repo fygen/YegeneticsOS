@@ -8,6 +8,7 @@ import {
 	type CityProgressSnapshot
 } from '$lib/engine/CityNavMath';
 import { createDefaultSaveProfile, decodeSignedSave, encodeSignedSave, type PlayerSaveProfile } from '$lib/engine/SaveProfileCodec';
+import { buildOsmMapId, type OsmVisualStyle } from '$lib/engine/osm/OsmGeoMath';
 import { createWorldRules } from '$lib/engine/WorldRules';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
@@ -124,6 +125,7 @@ class AppState {
 	gameMenuTab = $state<'system' | 'controls'>('system');
 	portalModalOpen = $state<boolean>(false);
 	portalModalFocusSlot = $state<number | null>(null);
+	osmModalOpen = $state<boolean>(false);
 	activeCustomMap = $state<WorldMapSchema | null>(null);
 	activeCustomSlotIndex = $state<number | null>(null);
 	customStartInBuilder = $state<boolean>(false);
@@ -461,7 +463,8 @@ class AppState {
 			this.helpOpen ||
 			this.terminalOpen ||
 			this.saveModalOpen ||
-			this.portalModalOpen
+			this.portalModalOpen ||
+			this.osmModalOpen
 		) {
 			return true;
 		}
@@ -478,6 +481,7 @@ class AppState {
 				this.terminalOpen ||
 				this.saveModalOpen ||
 				this.portalModalOpen ||
+				this.osmModalOpen ||
 				this.netDrawerOpen ||
 				this.gameMenuOpen ||
 				this.mobileHudEditorOpen
@@ -549,6 +553,47 @@ class AppState {
 			this.navbarCollapsed = true;
 		}
 		this.mode = 'custom';
+	}
+
+	openOsmWorld(opts: { lat: number; lon: number; label: string; style?: OsmVisualStyle }) {
+		const lat = Number(opts.lat);
+		const lon = Number(opts.lon);
+		const cleanLabel = opts.label.trim().slice(0, 64) || `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+		const map: WorldMapSchema = {
+			ygMapVersion: 1,
+			id: buildOsmMapId(lat, lon),
+			name: cleanLabel.slice(0, 48),
+			mode: 'sandbox',
+			theme: opts.style === 'daylight' ? '#38bdf8' : '#00ff9d',
+			infinite: true,
+			osmWorld: {
+				lat,
+				lon,
+				label: cleanLabel,
+				style: opts.style === 'daylight' ? 'daylight' : 'cyber'
+			},
+			bounds: { minX: -2000, maxX: 2000, minZ: -2000, maxZ: 2000, maxY: 260 },
+			objects: [],
+			playerSpawns: [{ x: 0, y: 0, z: 0, ry: 0 }],
+			vehicles: [
+				{ t: 'cycle', x: -3.2, y: 0, z: 4.0, ry: 0, c: '#00f0ff' },
+				{ t: 'copter', x: 4.8, y: 0, z: 5.5, ry: 0, c: '#00ff9d' }
+			],
+			rules: {
+				combat: false,
+				pvp: false,
+				vehicles: true,
+				discs: true,
+				gravity: 'normal'
+			}
+		};
+		this.osmModalOpen = false;
+		this.openCustomMap(map, {
+			slotIndex: null,
+			builder: false,
+			isHost: true,
+			allowGuestBuild: true
+		});
 	}
 
 	clearPendingJoin() {

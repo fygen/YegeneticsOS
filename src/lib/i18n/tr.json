@@ -516,5 +516,32 @@
         "hidden": "Gizli"
       }
     }
+  },
+  "osm": {
+    "navLabel": "OSM Dünya",
+    "title": "Gerçek Dünya Portalı // OSM 3B",
+    "subtitle": "OpenStreetMap vektör poligonları ve AWS Terrarium kare yükselti (DEM) karolarıyla dünyanın her yerini 1:1 gez.",
+    "styleLabel": "Görünüm",
+    "styleCyber": "Siber Dijital İkiz",
+    "styleDaylight": "Gündüz Mimari",
+    "searchPlaceholder": "Şehir, semt veya cadde ara (ör. Üsküdar)",
+    "searchBtn": "Ara",
+    "gpsBtn": "GPS Konumum",
+    "presetsTitle": "Hazır Dünya Şehirleri",
+    "manualCoords": "Doğrudan Enlem / Boylam İle Başlat",
+    "placeLabel": "Konum Adı",
+    "enterWorld": "Gerçek Dünyaya Gir",
+    "liveFriends": "Gerçek Dünyadaki P2P Arkadaşlar",
+    "myGpsLabel": "GPS Konumum",
+    "noResults": "Eşleşen OSM konumu bulunamadı.",
+    "gpsFailed": "Konum alınamadı veya izin reddedildi.",
+    "invalidCoords": "Geçerli enlem (-85..85) ve boylam (-180..180) girin.",
+    "toggleStyle": "Siber / Gündüz Görünümünü Değiştir",
+    "shortCyber": "Siber",
+    "shortDay": "Gündüz",
+    "changeLocation": "Yeni Gerçek Dünya Konumu Seç",
+    "shortLoc": "Konum",
+    "streaming": "KAROLAR YÜKLENİYOR...",
+    "offlineFallback": "ÇEVRİMDIŞI YEDEK KARO"
   }
 }

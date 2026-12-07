@@ -27,7 +27,10 @@
 		Wind,
 		Compass,
 		Map as MapIcon,
-		MapPin
+		MapPin,
+		Globe,
+		Sun,
+		Moon
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -292,6 +295,7 @@
 								appState.netDrawerOpen ||
 								appState.saveModalOpen ||
 								appState.portalModalOpen ||
+								appState.osmModalOpen ||
 								appState.gameMenuOpen ||
 								appState.mobileHudEditorOpen
 						)
@@ -461,6 +465,37 @@
 	{#if !hud.buildMode}
 		<!-- Minimal Clean Play Mode Controls -->
 		<div class="play-minibar">
+			{#if hud.osmHud}
+				<button
+					type="button"
+					class="hud-btn cyan"
+					onclick={() => {
+						soundEngine.playUiClick();
+						world?.toggleOsmVisualStyle();
+					}}
+					title={t('osm.toggleStyle', appState.lang)}
+				>
+					{#if hud.osmHud.style === 'daylight'}
+						<Moon size={13} />
+						<span class="hide-sm">{t('osm.shortCyber', appState.lang)}</span>
+					{:else}
+						<Sun size={13} />
+						<span class="hide-sm">{t('osm.shortDay', appState.lang)}</span>
+					{/if}
+				</button>
+				<button
+					type="button"
+					class="hud-btn green"
+					onclick={() => {
+						soundEngine.playUiClick();
+						appState.osmModalOpen = true;
+					}}
+					title={t('osm.changeLocation', appState.lang)}
+				>
+					<Globe size={13} />
+					<span class="hide-sm">{t('osm.shortLoc', appState.lang)}</span>
+				</button>
+			{/if}
 			{#if hud.navHud}
 				<button
 					type="button"
@@ -1300,7 +1335,7 @@
 	{/if}
 
 	{#if !hud.buildMode}
-		{#if (fpsLocked || hud.charging || hud.voxelWorld || hud.archWorld) && !appState.gameMenuOpen && !appState.portalModalOpen}
+		{#if (fpsLocked || hud.charging || hud.voxelWorld || hud.archWorld) && !appState.gameMenuOpen && !appState.portalModalOpen && !appState.osmModalOpen}
 			<div class="crosshair-wrap" aria-hidden="true">
 				<div class="crosshair-dot"></div>
 			</div>
@@ -1330,11 +1365,24 @@
 			</div>
 		{/if}
 
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal}
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.osmHud || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal}
 			<div class="hud-rail-left-stack">
-				{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.activeQuest}
+				{#if hud.osmHud}
 					<div class="voxel-status-strip" aria-live="polite">
-						{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld}
+						<span class="voxel-biome-chip">🌍 {hud.osmHud.label}</span>
+						<span class="voxel-buffer-chip">
+							{hud.osmHud.lat.toFixed(4)}, {hud.osmHud.lon.toFixed(4)} · {hud.osmHud.elevM}m
+						</span>
+						{#if hud.osmHud.loading}
+							<span class="quest-pill">{t('osm.streaming', appState.lang)}</span>
+						{:else if hud.osmHud.offlineFallback}
+							<span class="quest-pill">{t('osm.offlineFallback', appState.lang)}</span>
+						{/if}
+					</div>
+				{/if}
+				{#if hud.voxelWorld || hud.archWorld || (hud.infiniteWorld && !hud.osmHud) || hud.activeQuest}
+					<div class="voxel-status-strip" aria-live="polite">
+						{#if hud.voxelWorld || hud.archWorld || (hud.infiniteWorld && !hud.osmHud)}
 							<span class="voxel-biome-chip">{t(`voxel.biomes.${hud.voxelBiomeLabel.toLowerCase()}`, appState.lang)}</span>
 						{/if}
 						{#if hud.voxelWorld || hud.archWorld}

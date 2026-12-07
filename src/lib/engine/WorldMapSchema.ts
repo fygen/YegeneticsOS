@@ -1,6 +1,7 @@
 import type { DaemonClass, EcosystemBiome, MapBlockBehavior } from '../types.ts';
 import type { ArchModuleDef, ArchModuleKind } from './arch/ArchTerrainMath.ts';
 import type { BotSpawnSpec } from './ActorSkillKit.ts';
+import type { OsmVisualStyle } from './osm/OsmGeoMath.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
 const VALID_ARCH_KINDS = new Set<ArchModuleKind>([
@@ -114,6 +115,13 @@ export interface MapDaemonDef extends BotSpawnSpec {
 	daemonClass?: DaemonClass;
 }
 
+export interface OsmWorldConfig {
+	lat: number;
+	lon: number;
+	label: string;
+	style?: OsmVisualStyle;
+}
+
 export interface WorldMapSchema {
 	ygMapVersion: 1;
 	id: string;
@@ -123,6 +131,7 @@ export interface WorldMapSchema {
 	infinite?: boolean;
 	seed?: number;
 	biome?: EcosystemBiome;
+	osmWorld?: OsmWorldConfig;
 	removedProceduralIds?: string[];
 	voxelWorld?: boolean;
 	voxelDeltas?: Array<[number, number, number, number]>;
@@ -390,6 +399,25 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 	const removedArchIds = Array.isArray(obj.removedArchIds)
 		? obj.removedArchIds.filter((s): s is string => typeof s === 'string' && s.length <= 48).slice(0, 1500)
 		: undefined;
+	let osmWorld: OsmWorldConfig | undefined;
+	if (obj.osmWorld && typeof obj.osmWorld === 'object' && !Array.isArray(obj.osmWorld)) {
+		const ow = obj.osmWorld as Record<string, unknown>;
+		if (
+			isFiniteNum(ow.lat) &&
+			ow.lat >= -85.0512 &&
+			ow.lat <= 85.0512 &&
+			isFiniteNum(ow.lon) &&
+			ow.lon >= -180 &&
+			ow.lon <= 180
+		) {
+			osmWorld = {
+				lat: ow.lat,
+				lon: ow.lon,
+				label: typeof ow.label === 'string' && ow.label.trim() ? ow.label.trim().slice(0, 64) : 'OSM Sector',
+				style: ow.style === 'daylight' ? 'daylight' : 'cyber'
+			};
+		}
+	}
 
 	return {
 		ok: true,
@@ -402,6 +430,7 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			...(infinite ? { infinite } : {}),
 			...(seed !== undefined ? { seed } : {}),
 			...(biome ? { biome } : {}),
+			...(osmWorld ? { osmWorld } : {}),
 			...(removedProceduralIds && removedProceduralIds.length ? { removedProceduralIds } : {}),
 			...(voxelWorld ? { voxelWorld } : {}),
 			...(voxelDeltas && voxelDeltas.length ? { voxelDeltas } : {}),
