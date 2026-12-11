@@ -197,6 +197,10 @@ class AppState {
 	netNickname = $state<string>(networkManager.getNickname());
 	netColor = $state<string>(networkManager.getColor());
 	autoWifiEnabled = $state<boolean>(networkManager.isAutoWifiEnabled());
+	netLobbyRegion = $state<'tr' | 'eu' | 'us' | 'as'>(networkManager.getLobbyRegion());
+	netLobbyChannel = $state<number>(1);
+	netOsmCell = $state<string | null>(null);
+	netTransportTag = $state<'OFFLINE' | 'P2P-STUN' | 'P2P-TURN' | 'LAN-QR'>('OFFLINE');
 
 	// Vitals, Economy, Vehicle, Save & Global Combat HUD state
 	vitals = $state<PlayerVitals>({
@@ -279,6 +283,10 @@ class AppState {
 				this.netNickname = snap.nickname;
 				this.netColor = snap.color;
 				this.autoWifiEnabled = snap.autoWifiEnabled;
+				this.netLobbyRegion = snap.lobbyRegion;
+				this.netLobbyChannel = snap.lobbyChannel;
+				this.netOsmCell = snap.osmCell;
+				this.netTransportTag = snap.transportTag;
 			});
 		}
 	}

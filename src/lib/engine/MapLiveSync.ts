@@ -9,7 +9,8 @@ export type MapLiveOp =
 	| { op: 'voxel-set'; x: number; y: number; z: number; val: number }
 	| { op: 'arch-add'; module: ArchModuleDef }
 	| { op: 'arch-del'; id: string; isProcedural?: boolean }
-	| { op: 'chunk-power'; cx: number; cz: number; powered: boolean; solvedId?: string };
+	| { op: 'chunk-power'; cx: number; cz: number; powered: boolean; solvedId?: string }
+	| { op: 'osm-floor'; buildingKey: string; floors: number };
 
 export interface MapLiveOpPacket {
 	mapId: string;
@@ -30,7 +31,7 @@ export function canPeerApplyLiveOp(opts: {
 	op: MapLiveOp['op'];
 }): boolean {
 	if (opts.op === 'coop-perm') return opts.isSenderHost;
-	if (opts.op === 'chunk-power') return true;
+	if (opts.op === 'chunk-power' || opts.op === 'osm-floor') return true;
 	if (opts.isSenderHost) return true;
 	return opts.allowGuestBuild;
 }
@@ -46,7 +47,20 @@ export function applyMapLiveOp(
 	map: WorldMapSchema;
 	coopBuildChanged?: boolean;
 	poweredChunkOp?: { cx: number; cz: number; powered: boolean; solvedId?: string };
+	osmFloorOp?: { buildingKey: string; floors: number };
 } {
+	if (op.op === 'osm-floor') {
+		const key = typeof op.buildingKey === 'string' ? op.buildingKey.trim().slice(0, 120) : '';
+		const floors = Math.max(1, Math.min(80, Math.round(Number(op.floors) || 0)));
+		if (!key || !Number.isFinite(op.floors)) {
+			return { changed: false, map };
+		}
+		return {
+			changed: false,
+			map,
+			osmFloorOp: { buildingKey: key, floors }
+		};
+	}
 	if (op.op === 'coop-perm') {
 		return { changed: false, map, coopBuildChanged: op.allowGuestBuild };
 	}

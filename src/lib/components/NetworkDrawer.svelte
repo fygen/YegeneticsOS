@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Wifi, KeyRound, QrCode, X, Copy, Check, Plus, Camera, Users, Unplug } from 'lucide-svelte';
+	import { Wifi, KeyRound, QrCode, Globe, X, Copy, Check, Plus, Camera, Users, Unplug } from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
 	import { NEON_PLAYER_COLORS, networkManager } from '$lib/net/NetworkManager';
 	import type { QrSlotSummary } from '$lib/net/OfflineQrTransport';
 
-	let activeTab = $state<'wifi' | 'room' | 'qr'>('wifi');
+	let activeTab = $state<'lobby' | 'wifi' | 'room' | 'qr'>('lobby');
 	let nickInput = $state(appState.netNickname);
 	let roomInput = $state(appState.netRoomCode || '');
 	let copiedFlag = $state<string | null>(null);
@@ -267,6 +267,17 @@
 				<button
 					type="button"
 					role="tab"
+					aria-selected={activeTab === 'lobby'}
+					class="tab-btn"
+					class:active={activeTab === 'lobby'}
+					onclick={() => (activeTab = 'lobby')}
+				>
+					<Globe size={14} />
+					<span>{t('net.tabLobby', appState.lang)}</span>
+				</button>
+				<button
+					type="button"
+					role="tab"
 					aria-selected={activeTab === 'wifi'}
 					class="tab-btn"
 					class:active={activeTab === 'wifi'}
@@ -299,7 +310,43 @@
 				</button>
 			</div>
 
-			{#if activeTab === 'wifi'}
+			{#if activeTab === 'lobby'}
+				<div class="tab-panel">
+					<div class="lobby-meta-row">
+						<span class="lobby-badge">{appState.netLobbyRegion.toUpperCase()}</span>
+						<span class="lobby-badge transport">{appState.netTransportTag}</span>
+						{#if appState.netOsmCell}
+							<span class="lobby-badge osm">G7:{appState.netOsmCell}</span>
+						{/if}
+					</div>
+					<div class="channel-grid">
+						{#each [1, 2, 3, 4, 5] as ch}
+							<button
+								type="button"
+								class="action-btn"
+								class:cyan={appState.netMode === 'global-lobby' && appState.netLobbyChannel === ch}
+								onclick={() => void networkManager.connectGlobalLobby(ch)}
+							>
+								#{ch}
+							</button>
+						{/each}
+					</div>
+					{#if appState.activeCustomMap?.osmWorld}
+						<button
+							type="button"
+							class="action-btn cyan full"
+							onclick={() => {
+								const ow = appState.activeCustomMap?.osmWorld;
+								if (ow) void networkManager.connectOsmGeohash(ow.lat, ow.lon);
+							}}
+						>
+							<Globe size={14} />
+							<span>{t('net.osmGeohashBtn', appState.lang)}</span>
+						</button>
+					{/if}
+					<p class="panel-note">{t('net.lobbyDesc', appState.lang)}</p>
+				</div>
+			{:else if activeTab === 'wifi'}
 				<div class="tab-panel">
 					<div class="toggle-row">
 						<span>{t('net.wifiAutoLabel', appState.lang)}</span>
@@ -656,7 +703,43 @@
 
 	.tab-bar {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 6px;
+	}
+
+	.lobby-meta-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+	}
+
+	.lobby-badge {
+		padding: 3px 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(0, 240, 255, 0.45);
+		background: rgba(0, 240, 255, 0.14);
+		color: #9ff7ff;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+	}
+
+	.lobby-badge.transport {
+		border-color: rgba(0, 255, 157, 0.5);
+		background: rgba(0, 255, 157, 0.14);
+		color: #9effd8;
+	}
+
+	.lobby-badge.osm {
+		border-color: rgba(255, 224, 130, 0.5);
+		background: rgba(255, 196, 0, 0.14);
+		color: #ffe082;
+	}
+
+	.channel-grid {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 1fr));
 		gap: 6px;
 	}
 

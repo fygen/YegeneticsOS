@@ -25,6 +25,13 @@ import type { PeerWorldPresence } from '$lib/engine/PortalHubMath';
 import { MapTransferAssembler, splitMapIntoChunks } from '$lib/engine/MapTransferCodec';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
+import {
+	buildGlobalLobbyRoomId,
+	computeOsmGridRoomDecision,
+	detectLobbyRegion,
+	shouldCascadeRedirect,
+	type LobbyRegion
+} from './GeohashMath';
 import { resolveAutoWifiRoomId, TrysteroTransport } from './TrysteroTransport';
 
 export const NEON_PLAYER_COLORS = [
@@ -64,6 +71,10 @@ export interface NetworkSnapshot {
 	nickname: string;
 	color: string;
 	autoWifiEnabled: boolean;
+	lobbyRegion: LobbyRegion;
+	lobbyChannel: number;
+	osmCell: string | null;
+	transportTag: 'OFFLINE' | 'P2P-STUN' | 'P2P-TURN' | 'LAN-QR';
 }
 
 export type ParryEvent = { ownerId: string; ownerColor: string; px: number; py: number; pz: number };
@@ -93,8 +104,19 @@ class NetworkManager {
 	private localScore = 0;
 
 	private trystero = new TrysteroTransport();
+	private neighborTrystero = new TrysteroTransport();
 	private qr = new OfflineQrTransport();
 	private peers = new Map<string, RemotePeerState>();
+
+	private lobbyRegion: LobbyRegion = detectLobbyRegion();
+	private lobbyChannel = 1;
+	private lobbyRedirectCount = 0;
+	private osmCell: string | null = null;
+	private osmNeighborRoomId: string | null = null;
+	private osmLastSwitchAt = 0;
+	private customIceServers: RTCIceServer[] | null = null;
+	private iceFailureListeners = new Set<(info: { roomId: string; reason: string }) => void>();
+	private lobbyOverflowListeners = new Set<(info: { region: LobbyRegion; redirectCount: number }) => void>();
 
 	private lastPoseSentAt = 0;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -308,6 +330,51 @@ class NetworkManager {
 		return () => this.purgeListeners.delete(cb);
 	}
 
+	onIceFailure(cb: (info: { roomId: string; reason: string }) => void): () => void {
+		this.iceFailureListeners.add(cb);
+		return () => this.iceFailureListeners.delete(cb);
+	}
+
+	onLobbyOverflow(cb: (info: { region: LobbyRegion; redirectCount: number }) => void): () => void {
+		this.lobbyOverflowListeners.add(cb);
+		return () => this.lobbyOverflowListeners.delete(cb);
+	}
+
+	setCustomIceServers(servers: RTCIceServer[] | null): void {
+		this.customIceServers = servers && servers.length > 0 ? servers.slice() : null;
+		this.emitState();
+	}
+
+	getLobbyRegion(): LobbyRegion {
+		return this.lobbyRegion;
+	}
+
+	setLobbyRegion(region: LobbyRegion): void {
+		this.lobbyRegion = region;
+		this.emitState();
+	}
+
+	private isTrysteroMode(): boolean {
+		return (
+			this.mode === 'wifi-auto' ||
+			this.mode === 'room-code' ||
+			this.mode === 'global-lobby' ||
+			this.mode === 'osm-geohash'
+		);
+	}
+
+	private computeTransportTag(): 'OFFLINE' | 'P2P-STUN' | 'P2P-TURN' | 'LAN-QR' {
+		if (this.mode === 'offline') return 'OFFLINE';
+		if (this.mode === 'qr-host' || this.mode === 'qr-guest') return 'LAN-QR';
+		const hasTurn = Boolean(
+			this.customIceServers?.some((s) => {
+				const u = Array.isArray(s.urls) ? s.urls.join(',') : s.urls;
+				return /^turns?:/i.test(u);
+			})
+		);
+		return hasTurn ? 'P2P-TURN' : 'P2P-STUN';
+	}
+
 	broadcastTrailSegment(pkt: Omit<TrailSegmentPacket, 'ownerId' | 'ownerName'> & { ownerId?: string; ownerName?: string }): boolean {
 		if (this.mode === 'offline' || this.peers.size === 0) return false;
 		this.sendPacket(
@@ -516,7 +583,11 @@ class NetworkManager {
 			qrSlots: this.qr.getSlotsSummary(),
 			nickname: this.nickname,
 			color: this.color,
-			autoWifiEnabled: this.autoWifiEnabled
+			autoWifiEnabled: this.autoWifiEnabled,
+			lobbyRegion: this.lobbyRegion,
+			lobbyChannel: this.lobbyChannel,
+			osmCell: this.osmCell,
+			transportTag: this.computeTransportTag()
 		};
 	}
 
@@ -538,8 +609,103 @@ class NetworkManager {
 			await this.joinRoomCode(urlRoom);
 			return;
 		}
+		const urlLobbyRaw = params.get('lobby');
+		if (urlLobbyRaw) {
+			const parsedCh = Math.max(1, Math.min(99, Math.floor(Number(urlLobbyRaw) || 1)));
+			await this.connectGlobalLobby(parsedCh);
+			return;
+		}
 		if (this.autoWifiEnabled) {
 			await this.connectAutoWifi();
+		}
+	}
+
+	async connectGlobalLobby(channel = 1, region?: LobbyRegion): Promise<boolean> {
+		this.teardownTransports();
+		if (region) this.lobbyRegion = region;
+		this.lobbyChannel = Math.max(1, Math.min(99, Math.floor(channel || 1)));
+		this.lobbyRedirectCount = 0;
+		this.mode = 'global-lobby';
+		this.status = 'connecting';
+		this.roomLabel = `${this.lobbyRegion.toUpperCase()} #${this.lobbyChannel}`;
+		this.roomCode = '';
+		this.emitState();
+
+		try {
+			const roomId = buildGlobalLobbyRoomId(this.lobbyRegion, this.lobbyChannel);
+			await this.connectTrysteroRoom(roomId);
+			this.status = 'connected';
+			this.startPingLoop();
+			this.emitState();
+			return true;
+		} catch {
+			this.mode = 'offline';
+			this.status = 'error';
+			this.roomLabel = '';
+			this.emitState();
+			return false;
+		}
+	}
+
+	async connectOsmGeohash(lat: number, lon: number): Promise<boolean> {
+		this.teardownTransports();
+		this.mode = 'osm-geohash';
+		this.status = 'connecting';
+		this.roomCode = '';
+		this.osmCell = null;
+		this.osmNeighborRoomId = null;
+		this.osmLastSwitchAt = 0;
+		this.updateOsmGeohashPosition(lat, lon, 0);
+		this.status = 'connected';
+		this.startPingLoop();
+		this.emitState();
+		return true;
+	}
+
+	updateOsmGeohashPosition(lat: number, lon: number, speedMs = 0): void {
+		if (this.mode !== 'osm-geohash') return;
+		const nowMs = Date.now();
+		const decision = computeOsmGridRoomDecision({
+			lat,
+			lon,
+			speedMs,
+			currentCell: this.osmCell,
+			lastSwitchAtMs: this.osmLastSwitchAt,
+			nowMs
+		});
+
+		if (decision.shouldSwitch) {
+			this.osmCell = decision.primaryCell;
+			this.osmLastSwitchAt = nowMs;
+			this.roomLabel = `OSM ${decision.primaryCell}`;
+			void this.connectTrysteroRoom(decision.roomId);
+			this.emitState();
+		}
+
+		if (decision.neighborRoomId !== this.osmNeighborRoomId) {
+			this.osmNeighborRoomId = decision.neighborRoomId;
+			if (decision.neighborRoomId) {
+				void this.neighborTrystero.connect(
+					decision.neighborRoomId,
+					{
+						onPeerJoin: () => {},
+						onPeerLeave: (peerId) => {
+							if (!this.trystero.getConnectedPeerIds().includes(peerId)) {
+								this.peers.delete(peerId);
+								this.emitState();
+							}
+						},
+						onPose: (peerId, data) => this.handleIncomingPacket(peerId, data),
+						onEvent: (peerId, data) => this.handleIncomingPacket(peerId, data)
+					},
+					{
+						iceServers: this.customIceServers ?? undefined,
+						maxPeers: 5
+					}
+				);
+			} else {
+				this.neighborTrystero.leave();
+			}
 		}
 	}
 
@@ -793,11 +959,17 @@ class NetworkManager {
 	}
 
 	private sendPacket(packet: Record<string, unknown>, isPose: boolean): void {
-		if (this.mode === 'wifi-auto' || this.mode === 'room-code') {
+		if (this.isTrysteroMode()) {
 			if (isPose) {
 				this.trystero.broadcastPose(packet);
+				if (this.mode === 'osm-geohash' && this.osmNeighborRoomId) {
+					this.neighborTrystero.broadcastPose(packet);
+				}
 			} else {
 				this.trystero.broadcastEvent(packet);
+				if (this.mode === 'osm-geohash' && this.osmNeighborRoomId) {
+					this.neighborTrystero.broadcastEvent(packet);
+				}
 			}
 		} else if (this.mode === 'qr-host' || this.mode === 'qr-guest') {
 			this.qr.broadcast({ ...packet, from: this.localId });
@@ -805,33 +977,74 @@ class NetworkManager {
 	}
 
 	private async connectTrysteroRoom(roomId: string): Promise<void> {
-		await this.trystero.connect(roomId, {
-			onPeerJoin: (transportPeerId) => {
-				if (!this.peers.has(transportPeerId)) {
-					this.peers.set(transportPeerId, this.makeDefaultPeer(transportPeerId));
-				}
-				this.broadcastHello();
-				this.emitState();
-			},
-			onPeerLeave: (transportPeerId) => {
-				// Remove any peer mapped to this transportPeerId or direct ID
-				this.peers.delete(transportPeerId);
-				for (const [key, peer] of this.peers.entries()) {
-					if (key === transportPeerId || peer.id === transportPeerId) {
-						this.peers.delete(key);
+		await this.trystero.connect(
+			roomId,
+			{
+				onPeerJoin: (transportPeerId) => {
+					if (!this.peers.has(transportPeerId)) {
+						this.peers.set(transportPeerId, this.makeDefaultPeer(transportPeerId));
 					}
+					this.broadcastHello();
+					this.emitState();
+				},
+				onPeerLeave: (transportPeerId) => {
+					// Remove any peer mapped to this transportPeerId or direct ID
+					this.peers.delete(transportPeerId);
+					for (const [key, peer] of this.peers.entries()) {
+						if (key === transportPeerId || peer.id === transportPeerId) {
+							this.peers.delete(key);
+						}
+					}
+					this.emitState();
+				},
+				onPose: (peerId, data) => this.handleIncomingPacket(peerId, data),
+				onEvent: (peerId, data) => this.handleIncomingPacket(peerId, data),
+				onOverflowPeer: (peerId) => {
+					if (this.mode !== 'global-lobby') return;
+					const peerIds = Array.from(this.peers.keys());
+					if (shouldCascadeRedirect({ localId: this.localId, peerIds, maxPlayers: 6 })) {
+						this.trystero.broadcastEvent(
+							{ k: 'lred', id: this.localId, ch: this.lobbyChannel + 1 },
+							peerId
+						);
+					}
+				},
+				onIceError: (err) => {
+					const reason = err instanceof Error ? err.message : String(err ?? 'ICE error');
+					for (const cb of this.iceFailureListeners) cb({ roomId, reason });
 				}
-				this.emitState();
 			},
-			onPose: (peerId, data) => this.handleIncomingPacket(peerId, data),
-			onEvent: (peerId, data) => this.handleIncomingPacket(peerId, data)
-		});
+			{
+				iceServers: this.customIceServers ?? undefined,
+				maxPeers: 5
+			}
+		);
 	}
 
 	private handleIncomingPacket(transportPeerId: string, packet: Record<string, unknown>): void {
 		const kind = packet.k;
 		const senderId = typeof packet.id === 'string' && packet.id ? packet.id : transportPeerId;
 		if (senderId === this.localId) return;
+
+		if (kind === 'lred' && this.mode === 'global-lobby') {
+			const nextCh = Math.max(1, Math.min(99, Math.floor(Number(packet.ch || this.lobbyChannel + 1))));
+			if (nextCh !== this.lobbyChannel && this.lobbyRedirectCount < 6) {
+				this.lobbyRedirectCount += 1;
+				if (this.lobbyRedirectCount >= 2) {
+					for (const cb of this.lobbyOverflowListeners) {
+						cb({ region: this.lobbyRegion, redirectCount: this.lobbyRedirectCount });
+					}
+				}
+				const hops = this.lobbyRedirectCount;
+				this.lobbyChannel = nextCh;
+				this.roomLabel = `${this.lobbyRegion.toUpperCase()} #${nextCh}`;
+				this.emitState();
+				void this.connectTrysteroRoom(buildGlobalLobbyRoomId(this.lobbyRegion, nextCh)).then(() => {
+					this.lobbyRedirectCount = hops;
+				});
+			}
+			return;
+		}
 
 		if (kind === 'ping') {
 			const ts = Number(packet.ts || 0);
@@ -1191,8 +1404,11 @@ class NetworkManager {
 			this.pingTimer = null;
 		}
 		this.trystero.leave();
+		this.neighborTrystero.leave();
 		this.qr.dispose();
 		this.peers.clear();
+		this.osmCell = null;
+		this.osmNeighborRoomId = null;
 	}
 
 	private emitState() {

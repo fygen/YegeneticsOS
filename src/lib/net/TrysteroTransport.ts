@@ -1,4 +1,5 @@
 import type { Room } from '@trystero-p2p/core/types';
+import { DEFAULT_PUBLIC_STUN_SERVERS } from './GeohashMath';
 
 export type TrysteroPacketHandler = (fromPeerId: string, packet: Record<string, unknown>) => void;
 
@@ -82,13 +83,23 @@ export class TrysteroTransport {
 			onPeerLeave: (peerId: string) => void;
 			onPose: TrysteroPacketHandler;
 			onEvent: TrysteroPacketHandler;
+			onOverflowPeer?: (peerId: string) => void;
+			onIceError?: (err: unknown) => void;
+		},
+		opts?: {
+			iceServers?: RTCIceServer[];
+			maxPeers?: number;
 		}
 	): Promise<void> {
 		this.leave();
 		this.roomId = roomId;
 
 		const { joinRoom } = await import('trystero');
-		const room = joinRoom({ appId: APP_ID }, roomId);
+		const iceServers = opts?.iceServers && opts.iceServers.length > 0
+			? opts.iceServers
+			: DEFAULT_PUBLIC_STUN_SERVERS;
+		const maxPeers = Math.max(1, Math.min(12, opts?.maxPeers ?? 5));
+		const room = joinRoom({ appId: APP_ID, rtcConfig: { iceServers } }, roomId);
 		this.room = room;
 
 		type FlatPacket = Record<string, string | number | boolean | null>;
@@ -105,8 +116,15 @@ export class TrysteroTransport {
 			handlers.onEvent(ctx.peerId, data as Record<string, unknown>);
 		});
 
+		room.onError?.((err) => {
+			handlers.onIceError?.(err);
+		});
+
 		room.onPeerJoin((ctx) => {
-			if (this.peers.size >= 5) return; // Cap at 6 total participants (self + 5)
+			if (this.peers.size >= maxPeers) {
+				handlers.onOverflowPeer?.(ctx.peerId);
+				return;
+			}
 			this.peers.add(ctx.peerId);
 			handlers.onPeerJoin(ctx.peerId);
 		});
@@ -135,7 +153,7 @@ export class TrysteroTransport {
 	}
 
 	broadcastEvent(packet: Record<string, unknown>, targetPeerId?: string): void {
-		if (!this.sendEvtFn || this.peers.size === 0) return;
+		if (!this.sendEvtFn || (!targetPeerId && this.peers.size === 0)) return;
 		try {
 			this.sendEvtFn(packet, targetPeerId ?? null);
 		} catch {

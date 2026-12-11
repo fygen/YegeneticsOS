@@ -492,6 +492,7 @@ export class CustomMapWorld implements SceneRuntime {
 	private botKit: SkillKitId = 'disc';
 	private botImmortal = false;
 	private daemonClass: DaemonClass | 'none' = 'none';
+	private osmGeohashTimer = 0;
 
 	// 3D Region Copy / Rotate / Stamp
 	private regionMode: RegionSelectMode = 'off';
@@ -934,6 +935,14 @@ export class CustomMapWorld implements SceneRuntime {
 				return;
 			}
 			const res = applyMapLiveOp(this.map, pkt.payload);
+			if (res.osmFloorOp) {
+				const updated = this.osmManager?.setBuildingFloorsOverride(res.osmFloorOp.buildingKey, res.osmFloorOp.floors);
+				if (updated && this.activeOsmInspect?.buildingKey === res.osmFloorOp.buildingKey) {
+					this.activeOsmInspect = updated;
+					this.emitBuilderHud(true);
+				}
+				return;
+			}
 			if (res.poweredChunkOp) {
 				const { cx, cz, solvedId } = res.poweredChunkOp;
 				const key = `${cx},${cz}`;
@@ -1249,6 +1258,7 @@ export class CustomMapWorld implements SceneRuntime {
 		if (updated) {
 			this.activeOsmInspect = updated;
 			soundEngine.playUiClick();
+			this.emitLiveOp({ op: 'osm-floor', buildingKey, floors: nextFloors });
 			this.emitBuilderHud(true);
 		}
 	}
@@ -4381,6 +4391,17 @@ export class CustomMapWorld implements SceneRuntime {
 						this.archAtmosphere?.update(dt, curPos.x, curPos.z);
 					}
 					this.osmManager.update(curPos.x, curPos.z, dt);
+					this.osmGeohashTimer += dt;
+					if (this.osmGeohashTimer >= 1.0) {
+						this.osmGeohashTimer = 0;
+						if (networkManager.getSnapshot().mode === 'osm-geohash') {
+							const osmHud = this.osmManager.getHudSnapshot(curPos.x, curPos.z, curPos.y, curPos.yaw);
+							if (osmHud) {
+								const osmSpd = Math.hypot(curPos.x - this.lastUserMoveVec.x, curPos.z - this.lastUserMoveVec.z) / Math.max(0.008, dt);
+								networkManager.updateOsmGeohashPosition(osmHud.lat, osmHud.lon, osmSpd);
+							}
+						}
+					}
 					const underwaterNow = curPos.y < this.osmManager.getSeaLevelWorldY();
 					if (underwaterNow) {
 						this.wasOsmUnderwater = true;
