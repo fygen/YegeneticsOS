@@ -126,6 +126,7 @@ export type BuilderToolKind =
 	| 'copter'
 	| 'energy-node'
 	| 'bot'
+	| 'bot-spawner'
 	| 'player-spawn'
 	| 'teleporter'
 	| 'checkpoint'
@@ -143,6 +144,7 @@ export const BUILDER_TOOL_ORDER: BuilderToolKind[] = [
 	'copter',
 	'energy-node',
 	'bot',
+	'bot-spawner',
 	'player-spawn',
 	'teleporter',
 	'checkpoint',
@@ -252,6 +254,7 @@ export interface BuilderHudState {
 		relaysTotal: number;
 		corePct: number;
 		corruptedRemaining: number;
+		enemyDoorsOpen: number;
 		liberated: boolean;
 		prompt: string | null;
 	} | null;
@@ -348,6 +351,7 @@ const DEFAULT_TOOL_SPECS: Record<BuilderToolKind, { sx: number; sy: number; sz: 
 	copter: { sx: 2.2, sy: 1.8, sz: 3.4, color: '#00f0ff' },
 	'energy-node': { sx: 1.2, sy: 1.2, sz: 1.2, color: '#00ff9d' },
 	bot: { sx: 1.2, sy: 2.0, sz: 1.2, color: '#ff3355' },
+	'bot-spawner': { sx: 2.8, sy: 3.2, sz: 0.8, color: '#ff2244' },
 	'player-spawn': { sx: 2.0, sy: 0.5, sz: 2.0, color: '#00f0ff' },
 	teleporter: { sx: 2.2, sy: 0.6, sz: 2.2, color: '#00f0ff' },
 	checkpoint: { sx: 4.0, sy: 3.4, sz: 1.0, color: '#ffe600' },
@@ -413,9 +417,11 @@ export class CustomMapWorld implements SceneRuntime {
 	private corruptedZones: CorruptedZoneSystem;
 	private zoneSyncTimer = 0;
 	private spawnedZoneBotIds = new Set<string>();
+	private customSpawnerCooldowns = new Map<string, number>();
 	private activeCorruptedHud: BuilderHudState['activeCorruptedHud'] = null;
 	private osmAnomalyMarkers: Array<{ id: string; lat: number; lon: number; liberated: boolean }> = [];
 	private insideCorruptedZone = false;
+	private frontlineCombatActive = false;
 	private wasInsideCorruptedZone = false;
 	private vehicles: PulseCycleManager;
 	private trailSystem: NeonTrailSystem;
@@ -1546,9 +1552,11 @@ export class CustomMapWorld implements SceneRuntime {
 		this.daemonSystem.clearDaemons();
 		this.corruptedZones.clear();
 		this.spawnedZoneBotIds.clear();
+		this.customSpawnerCooldowns.clear();
 		this.activeCorruptedHud = null;
 		this.osmAnomalyMarkers = [];
 		this.insideCorruptedZone = false;
+		this.frontlineCombatActive = false;
 		this.wasInsideCorruptedZone = false;
 		this.zoneSyncTimer = 99;
 		const bots = this.map.bots ?? [];
@@ -1566,7 +1574,10 @@ export class CustomMapWorld implements SceneRuntime {
 				this.daemonSystem.spawnDaemon(b.daemonClass, bx, by, bz);
 				spawnedDaemonsCount += 1;
 			} else {
-				this.botManager.spawnBot(b);
+				this.botManager.spawnBot({
+					...b,
+					maxHp: b.maxHp ?? (this.map.corruptedFrontier ? 3 : 1)
+				});
 			}
 
 			if (this.buildMode) {
@@ -1685,6 +1696,40 @@ export class CustomMapWorld implements SceneRuntime {
 					i,
 					{ x: ia.x, y: ia.y, z: ia.z, sx: 4.2, sy: 3.3, sz: 1.0 },
 					ia.t === 'finish' ? 'RACE FINISH' : `CHECKPOINT #${ia.order ?? 1}`
+				);
+			} else if (ia.t === 'bot-spawner') {
+				const isFriendly = ia.faction === 'friendly';
+				const col = ia.color || (isFriendly ? '#00ff9d' : '#ff2244');
+				const armorMat = new THREE.MeshBasicMaterial({ color: '#090e1a' });
+				const edgeMat = new THREE.LineBasicMaterial({ color: col });
+				const padMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.42 });
+				const jambGeo = new THREE.BoxGeometry(0.4, 3.1, 0.72);
+				const jambEdge = new THREE.EdgesGeometry(jambGeo);
+				const lintelGeo = new THREE.BoxGeometry(2.75, 0.44, 0.78);
+				const lintelEdge = new THREE.EdgesGeometry(lintelGeo);
+				const padGeo = new THREE.BoxGeometry(1.9, 0.08, 0.9);
+				const g = new THREE.Group();
+				g.position.set(ia.x, ia.y, ia.z);
+				g.rotation.y = ia.ry ?? 0;
+				const leftJamb = new THREE.Mesh(jambGeo, armorMat);
+				leftJamb.position.set(-1.12, 1.55, 0);
+				leftJamb.add(new THREE.LineSegments(jambEdge, edgeMat));
+				const rightJamb = new THREE.Mesh(jambGeo, armorMat);
+				rightJamb.position.set(1.12, 1.55, 0);
+				rightJamb.add(new THREE.LineSegments(jambEdge, edgeMat));
+				const lintel = new THREE.Mesh(lintelGeo, armorMat);
+				lintel.position.set(0, 3.18, 0);
+				lintel.add(new THREE.LineSegments(lintelEdge, edgeMat));
+				const pad = new THREE.Mesh(padGeo, padMat);
+				pad.position.set(0, 0.05, 0.25);
+				g.add(leftJamb, rightJamb, lintel, pad);
+				this.interactableVisualGroup.add(g);
+				this.markerDisposables.push(armorMat, edgeMat, padMat, jambGeo, jambEdge, lintelGeo, lintelEdge, padGeo);
+				this.addPickBox(
+					'interactable',
+					i,
+					{ x: ia.x, y: ia.y, z: ia.z, sx: 2.8, sy: 3.3, sz: 0.9, ry: ia.ry ?? 0 },
+					`SPAWN GATE [${(ia.faction || 'enemy').toUpperCase()}]`
 				);
 			}
 		}
@@ -2317,9 +2362,13 @@ export class CustomMapWorld implements SceneRuntime {
 					this.handleZoneLiberated(zoneRes.zone, zoneRes.path ?? 'core-repair');
 				} else {
 					appState.showToast(
-						zoneRes.action === 'relay'
-							? `📡 SİNYAL DİREĞİ KAPATILDI (${zoneRes.zone.relays.filter((r) => r.disabled).length}/${zoneRes.zone.relays.length})`
-							: `⚙️ ÇEKİRDEK ONARILIYOR %${Math.round(zoneRes.zone.coreProgress * 100)}`,
+						zoneRes.action === 'doorway'
+							? appState.lang === 'tr'
+								? '🚪 ÜS KAPISI ELE GEÇİRİLDİ (DOST)'
+								: '🚪 SPAWN GATE CAPTURED (FRIENDLY)'
+							: zoneRes.action === 'relay'
+								? `📡 SİNYAL DİREĞİ KAPATILDI (${zoneRes.zone.relays.filter((r) => r.disabled).length}/${zoneRes.zone.relays.length})`
+								: `⚙️ ÇEKİRDEK ONARILIYOR %${Math.round(zoneRes.zone.coreProgress * 100)}`,
 						1900
 					);
 				}
@@ -2828,6 +2877,7 @@ export class CustomMapWorld implements SceneRuntime {
 			this.osmAnomalyMarkers = [];
 			this.activeCorruptedHud = null;
 			this.insideCorruptedZone = false;
+			this.frontlineCombatActive = false;
 			if (this.wasInsideCorruptedZone && this.osmManager) {
 				this.wasInsideCorruptedZone = false;
 				this.applyOsmAtmosphere(this.osmManager.getVisualStyle());
@@ -2857,12 +2907,129 @@ export class CustomMapWorld implements SceneRuntime {
 		appState.showToast(`🛡️ ${zone.label} KURTARILDI! (${path.toUpperCase()}) +80 CR`, 3400);
 	}
 
+	private hasActiveStandaloneFrontline(px: number, pz: number): boolean {
+		const list = this.map.interactables ?? [];
+		for (const ia of list) {
+			if (ia.t === 'bot-spawner' && ia.faction !== 'friendly' && Math.hypot(ia.x - px, ia.z - pz) <= 105) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private stepStandaloneSpawners(dt: number, px: number, pz: number): void {
+		const interactables = this.map.interactables ?? [];
+		if (interactables.length === 0) return;
+		let spawnedCount = this.botManager.listBots().length;
+		for (const ia of interactables) {
+			if (ia.t !== 'bot-spawner') continue;
+			if (Math.hypot(px - ia.x, pz - ia.z) > 105) continue;
+			const spId = ia.id;
+			const nextCd = (this.customSpawnerCooldowns.get(spId) ?? 1.0) - dt;
+			if (nextCd > 0) {
+				this.customSpawnerCooldowns.set(spId, nextCd);
+				continue;
+			}
+			this.customSpawnerCooldowns.set(spId, 7.5);
+			if (this.botManager.countLiveBotsBySpawner(spId) >= 2 || spawnedCount >= 8) continue;
+			const yaw = ia.ry ?? 0;
+			const sx = ia.x + Math.sin(yaw) * 1.65;
+			const sz = ia.z + Math.cos(yaw) * 1.65;
+			const isFriendly = ia.faction === 'friendly';
+			this.botManager.spawnBot({
+				name: `${isFriendly ? 'ALLY-GATE' : 'CORE-UNIT'}-${Math.floor(Math.random() * 90 + 10)}`,
+				faction: isFriendly ? 'friendly' : 'enemy',
+				kit: isFriendly ? 'disc' : 'pulse',
+				color: ia.color || (isFriendly ? '#00ff9d' : '#ff2244'),
+				x: sx,
+				y: this.sampleWorldSupportY(sx, sz) + 0.5,
+				z: sz,
+				maxHp: 3,
+				spawnerId: spId
+			});
+			spawnedCount += 1;
+		}
+	}
+
+	private stepZoneDoorwayWaves(syncedZones: CorruptedZoneState[], px: number, pz: number, elapsedStep: number): void {
+		let totalBots = this.botManager.listBots().length;
+		for (const z of syncedZones) {
+			if (z.liberated) continue;
+			if (Math.hypot(px - z.x, pz - z.z) > 105) continue;
+			const firstEntry = !this.spawnedZoneBotIds.has(z.id);
+			if (firstEntry) {
+				this.spawnedZoneBotIds.add(z.id);
+				if (z.spawners.length === 0) {
+					for (let i = 0; i < z.corruptedTotal && totalBots < 8; i++) {
+						const ang = i * 2.1;
+						const bx = z.x + Math.cos(ang) * 7;
+						const bz = z.z + Math.sin(ang) * 7;
+						this.botManager.spawnBot({
+							name: `ANOMALY-${i + 1}`,
+							faction: 'enemy',
+							kit: i % 2 === 0 ? 'disc' : 'pulse',
+							color: '#ff2244',
+							x: bx,
+							y: this.sampleWorldSupportY(bx, bz) + 0.5,
+							z: bz,
+							maxHp: 3
+						});
+						totalBots += 1;
+					}
+					for (let i = 0; i < 2 && totalBots < 8; i++) {
+						const dirZ = pz >= z.z ? 1 : -1;
+						const fx = z.x + (i === 0 ? -4 : 4);
+						const fz = z.z + dirZ * (z.radius * 0.52);
+						this.botManager.spawnBot({
+							name: `DEFEND-${i + 1}`,
+							faction: 'friendly',
+							kit: i === 0 ? 'disc' : 'pulse',
+							color: '#00ff9d',
+							x: fx,
+							y: this.sampleWorldSupportY(fx, fz) + 0.5,
+							z: fz,
+							maxHp: 3
+						});
+						totalBots += 1;
+					}
+					continue;
+				}
+			}
+			for (const sp of z.spawners) {
+				if (firstEntry) {
+					sp.spawnCooldownSec = sp.faction === 'enemy' ? 0 : 1.5;
+				} else {
+					sp.spawnCooldownSec -= elapsedStep;
+				}
+				if (sp.spawnCooldownSec > 0) continue;
+				sp.spawnCooldownSec = 7.5;
+				if (this.botManager.countLiveBotsBySpawner(sp.id) >= 2 || totalBots >= 8) continue;
+				const isFriendly = sp.faction === 'friendly' || sp.captured;
+				const sx = sp.x + Math.sin(sp.yaw) * 1.65;
+				const sz = sp.z + Math.cos(sp.yaw) * 1.65;
+				this.botManager.spawnBot({
+					name: `${isFriendly ? 'PATROL' : 'RAIDER'}-${Math.floor(Math.random() * 90 + 10)}`,
+					faction: isFriendly ? 'friendly' : 'enemy',
+					kit: isFriendly ? 'disc' : Math.random() > 0.45 ? 'disc' : 'pulse',
+					color: isFriendly ? '#00ff9d' : '#ff2244',
+					x: sx,
+					y: this.sampleWorldSupportY(sx, sz) + 0.5,
+					z: sz,
+					maxHp: 3,
+					spawnerId: sp.id
+				});
+				totalBots += 1;
+			}
+		}
+	}
+
 	private syncAndStepCorruptedZones(dt: number, px: number, py: number, pz: number): void {
 		const isFrontier = Boolean(this.map.corruptedFrontier);
 		const isCity = this.isLegacyCityMap();
 		const isOsm = this.isOsmWorldMap();
 		if (!isFrontier && !isCity && !(isOsm && appState.osmAnomaliesEnabled)) {
 			this.insideCorruptedZone = false;
+			this.frontlineCombatActive = false;
 			this.activeCorruptedHud = null;
 			this.osmAnomalyMarkers = [];
 			return;
@@ -2870,6 +3037,7 @@ export class CustomMapWorld implements SceneRuntime {
 
 		this.zoneSyncTimer += dt;
 		if (this.zoneSyncTimer >= 1.5) {
+			const elapsedStep = Math.min(4, this.zoneSyncTimer);
 			this.zoneSyncTimer = 0;
 			const liberatedSet = new Set(appState.cityProgress.liberatedZones ?? []);
 			let nextZones: CorruptedZoneState[] = [];
@@ -2888,59 +3056,35 @@ export class CustomMapWorld implements SceneRuntime {
 					seaLevelWorldY: seaY
 				});
 			}
-			this.corruptedZones.syncZones(nextZones, (x, z) => this.sampleWorldSupportY(x, z), liberatedSet);
+			this.corruptedZones.syncZones(
+				nextZones,
+				(x, z) => this.sampleWorldSupportY(x, z),
+				liberatedSet,
+				isOsm && this.osmManager ? (x, z) => this.osmManager!.findNearestBuildingDoorway(x, z, 55) : undefined
+			);
 			const syncedZones = this.corruptedZones.getZones();
 			this.osmAnomalyMarkers = syncedZones
 				.filter((z) => z.lat !== undefined && z.lon !== undefined)
 				.map((z) => ({ id: z.id, lat: z.lat!, lon: z.lon!, liberated: z.liberated }));
-
-			for (const z of syncedZones) {
-				if (z.liberated || this.spawnedZoneBotIds.has(z.id)) continue;
-				if (Math.hypot(px - z.x, pz - z.z) <= 95 && this.botManager.listBots().length + 4 <= MAX_MAP_BOTS) {
-					this.spawnedZoneBotIds.add(z.id);
-					for (let i = 0; i < z.corruptedTotal; i++) {
-						const ang = i * 2.1;
-						const bx = z.x + Math.cos(ang) * 7;
-						const bz = z.z + Math.sin(ang) * 7;
-						this.botManager.spawnBot({
-							name: `ANOMALY-${i + 1}`,
-							faction: 'enemy',
-							kit: i % 2 === 0 ? 'disc' : 'pulse',
-							color: '#ff2244',
-							x: bx,
-							y: this.sampleWorldSupportY(bx, bz) + 0.5,
-							z: bz
-						});
-					}
-					for (let i = 0; i < 2; i++) {
-						const dirZ = pz >= z.z ? 1 : -1;
-						const fx = z.x + (i === 0 ? -4 : 4);
-						const fz = z.z + dirZ * (z.radius * 0.52);
-						this.botManager.spawnBot({
-							name: `DEFEND-${i + 1}`,
-							faction: 'friendly',
-							kit: i === 0 ? 'disc' : 'pulse',
-							color: '#00ff9d',
-							x: fx,
-							y: this.sampleWorldSupportY(fx, fz) + 0.5,
-							z: fz
-						});
-					}
-				}
-			}
+			this.stepZoneDoorwayWaves(syncedZones, px, pz, elapsedStep);
 		}
 
 		const res = this.corruptedZones.update(dt, px, py, pz);
 		this.insideCorruptedZone = res.insideActiveCorrupted;
+		this.frontlineCombatActive = res.frontlineCombatActive;
 		const az = res.activeZone;
 		const promptLabel = res.nearestPrompt
-			? res.nearestPrompt.target === 'core'
+			? res.nearestPrompt.target === 'doorway'
 				? appState.lang === 'tr'
-					? '[E] Kızıl Çekirdeği Onar'
-					: '[E] Repair Red Core'
-				: appState.lang === 'tr'
-					? '[E] Bozuk Sinyal Direğini Kapat'
-					: '[E] Disable Signal Relay'
+					? '[E] Kızıl Üs Kapısını Ele Geçir'
+					: '[E] Capture Red Spawn Gate'
+				: res.nearestPrompt.target === 'core'
+					? appState.lang === 'tr'
+						? '[E] Kızıl Çekirdeği Onar'
+						: '[E] Repair Red Core'
+					: appState.lang === 'tr'
+						? '[E] Bozuk Sinyal Direğini Kapat'
+						: '[E] Disable Signal Relay'
 			: null;
 		this.activeCorruptedHud = az
 			? {
@@ -2950,6 +3094,7 @@ export class CustomMapWorld implements SceneRuntime {
 					relaysTotal: az.relays.length,
 					corePct: Math.round(az.coreProgress * 100),
 					corruptedRemaining: az.corruptedRemaining,
+					enemyDoorsOpen: az.spawners.filter((s) => s.faction === 'enemy' && !s.captured).length,
 					liberated: az.liberated,
 					prompt: promptLabel
 				}
@@ -3445,7 +3590,8 @@ export class CustomMapWorld implements SceneRuntime {
 		} else if (
 			this.currentTool === 'teleporter' ||
 			this.currentTool === 'checkpoint' ||
-			this.currentTool === 'finish'
+			this.currentTool === 'finish' ||
+			this.currentTool === 'bot-spawner'
 		) {
 			if (!this.map.interactables) this.map.interactables = [];
 			if (this.map.interactables.length >= 64) return false;
@@ -3464,7 +3610,14 @@ export class CustomMapWorld implements SceneRuntime {
 				...(this.currentTool === 'teleporter'
 					? { pairId: assignedTag, color }
 					: {}),
-				...(this.currentTool === 'checkpoint' ? { order: existingCps + 1 } : {})
+				...(this.currentTool === 'checkpoint' ? { order: existingCps + 1 } : {}),
+				...(this.currentTool === 'bot-spawner'
+					? {
+							faction: this.botFaction === 'friendly' ? 'friendly' : 'enemy',
+							ry,
+							color: this.botFaction === 'friendly' ? '#00ff9d' : '#ff2244'
+						}
+					: {})
 			};
 			this.map.interactables.push(item);
 		} else {
@@ -4107,6 +4260,31 @@ export class CustomMapWorld implements SceneRuntime {
 			}
 
 			if (!vis.state.returning && vis.state.active) {
+				if (vis.state.ownerId === localId) {
+					const doorHit = this.corruptedZones.hitDoorwayWithDisc(vis.state.pos);
+					if (doorHit.hit && doorHit.spawner) {
+						vis.state.returning = true;
+						vis.state.vel.negate();
+						soundEngine.playParryDeflect();
+						this.emitSparks(vis.state.pos, doorHit.captured ? '#00ff9d' : '#ff5522', 14);
+						if (doorHit.justLiberated && doorHit.zone) {
+							this.handleZoneLiberated(doorHit.zone, 'wave-clear');
+						} else if (doorHit.captured) {
+							appState.showToast(
+								appState.lang === 'tr' ? '🚪 KIZIL ÜS KAPISI ELE GEÇİRİLDİ!' : '🚪 RED SPAWN GATE CAPTURED!',
+								2000
+							);
+						} else {
+							appState.showToast(
+								appState.lang === 'tr'
+									? `🚪 ÜS KAPISI KALKANI: ${doorHit.spawner.shieldHp}/${doorHit.spawner.maxShieldHp}`
+									: `🚪 GATE SHIELD: ${doorHit.spawner.shieldHp}/${doorHit.spawner.maxShieldHp}`,
+								1200
+							);
+						}
+						continue;
+					}
+				}
 				const bots = this.botManager.listBots();
 				for (let i = 0; i < bots.length; i++) {
 					const bot = bots[i];
@@ -4122,6 +4300,13 @@ export class CustomMapWorld implements SceneRuntime {
 							vis.state.ownerName = bot.name;
 							soundEngine.playParryDeflect();
 							this.emitSparks(vis.state.pos, bot.color, 10);
+						} else if (hitRes === 'damaged') {
+							vis.state.returning = true;
+							soundEngine.playRicochet(1.35);
+							this.emitSparks(vis.state.pos, '#ff9e00', 8);
+							if (vis.state.ownerId === localId) {
+								appState.showToast(`💥 ${bot.name} (${bot.hp}/${bot.maxHp} HP)`, 900);
+							}
 						} else if (hitRes === 'desynced' || hitRes === 'immortal') {
 							vis.state.returning = true;
 							if (hitRes === 'desynced') {
@@ -4709,6 +4894,7 @@ export class CustomMapWorld implements SceneRuntime {
 				}
 				if (!this.buildMode) {
 					this.syncAndStepCorruptedZones(dt, curPos.x, curPos.y, curPos.z);
+					this.stepStandaloneSpawners(dt, curPos.x, curPos.z);
 				}
 				if (this.map.infinite && !this.map.voxelWorld && !isArch) {
 					const chunkChanged = this.chunkManager.updateCenter(curPos.x, curPos.z);
@@ -5039,7 +5225,10 @@ export class CustomMapWorld implements SceneRuntime {
 					available: n.cooldown <= 0
 				}));
 				const zoneCombatRules =
-					this.insideCorruptedZone && !this.rules.combat
+					(this.insideCorruptedZone ||
+						this.frontlineCombatActive ||
+						this.hasActiveStandaloneFrontline(pose.x, pose.z)) &&
+					!this.rules.combat
 						? { ...this.rules, combat: true, discs: true }
 						: this.rules;
 				const botBounds = this.map.infinite

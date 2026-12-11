@@ -27,6 +27,7 @@ import {
 	tilePixelToLatLon
 } from './OsmGeoMath';
 import { classifyOsmPoi, getOsmPoiSpec, type OsmPoiCategory } from './OsmPoiCatalog';
+import { snapDoorwayToBuildingEdge } from '../CorruptedZoneMath';
 
 const CHUNK_SIZE_M = 256;
 const MAX_POI_SPRITES = 18;
@@ -1790,6 +1791,22 @@ export class OsmWorldManager {
 			};
 		}
 		return null;
+	}
+
+	findNearestBuildingDoorway(
+		wx: number,
+		wz: number,
+		maxDist = 55
+	): { x: number; z: number; yaw: number } | null {
+		const nearby: OsmBuildingCollider[] = [];
+		for (const ch of this.activeChunks.values()) {
+			for (const b of ch.colliders) {
+				if (Math.hypot((b.minX + b.maxX) * 0.5 - wx, (b.minZ + b.maxZ) * 0.5 - wz) <= maxDist + 65) {
+					nearby.push(b);
+				}
+			}
+		}
+		return snapDoorwayToBuildingEdge(wx, wz, nearby, maxDist);
 	}
 
 	private findBuildingAt(wx: number, wy: number, wz: number): OsmBuildingCollider | null {

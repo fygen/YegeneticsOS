@@ -4,7 +4,7 @@ import { evaluateTrailInteraction, senseTrailObstacleDist, type TrailSegment } f
 import { computeObstacleSurfaceY, doesVerticalRangeOverlap, type BoxObstacle } from './SlopeMath.ts';
 import type { WorldRuleConfig } from './WorldRules.ts';
 
-export const MAX_BOTS = 6;
+export const MAX_BOTS = 8;
 
 export interface BotAgent {
 	id: string;
@@ -15,6 +15,10 @@ export interface BotAgent {
 	autoTask: boolean;
 	ownerId?: string;
 	ownerName?: string;
+	spawnerId?: string;
+	hp: number;
+	maxHp: number;
+	hitFlashTimer: number;
 	color: string;
 	x: number;
 	y: number;
@@ -123,6 +127,7 @@ export class AiBotManager {
 		const id = spec.id?.trim() || `__bot_${seq}__`;
 		const cleanName = (spec.name || `${FACTION_PREFIXES[faction]}-${seq}`).trim().slice(0, 16);
 		const color = spec.color || FACTION_COLORS[faction];
+		const maxHp = Math.max(1, Math.min(10, Math.round(spec.maxHp ?? 1)));
 
 		const agent: BotAgent = {
 			id,
@@ -133,6 +138,10 @@ export class AiBotManager {
 			autoTask: spec.autoTask ?? (faction === 'companion' && kit === 'hacker'),
 			ownerId: spec.ownerId,
 			ownerName: spec.ownerName,
+			spawnerId: spec.spawnerId,
+			hp: maxHp,
+			maxHp,
+			hitFlashTimer: 0,
 			color,
 			x: spec.x ?? 0,
 			y: spec.y ?? 0,
@@ -188,6 +197,22 @@ export class AiBotManager {
 		return bot;
 	}
 
+	removeBotsBySpawner(spawnerId: string): number {
+		const before = this.bots.length;
+		this.bots = this.bots.filter((b) => b.spawnerId !== spawnerId);
+		return before - this.bots.length;
+	}
+
+	countLiveBotsBySpawner(spawnerId: string): number {
+		let count = 0;
+		for (let i = 0; i < this.bots.length; i++) {
+			if (this.bots[i].spawnerId === spawnerId && this.bots[i].desyncTimer <= 0) {
+				count += 1;
+			}
+		}
+		return count;
+	}
+
 	clearBots(faction?: BotFaction): number {
 		if (!faction) {
 			const count = this.bots.length;
@@ -210,6 +235,8 @@ export class AiBotManager {
 			b.deaths = 0;
 			b.desyncTimer = 0;
 			b.parryTimer = 0;
+			b.hitFlashTimer = 0;
+			b.hp = b.maxHp;
 			b.throwCooldown = 1.2;
 		}
 	}
@@ -225,6 +252,7 @@ export class AiBotManager {
 			const kitProfile = SKILL_KITS[bot.kit];
 
 			if (bot.parryTimer > 0) bot.parryTimer = Math.max(0, bot.parryTimer - clampedDt);
+			if (bot.hitFlashTimer > 0) bot.hitFlashTimer = Math.max(0, bot.hitFlashTimer - clampedDt);
 			if (bot.interactCooldown > 0) bot.interactCooldown = Math.max(0, bot.interactCooldown - clampedDt);
 
 			if (bot.desyncTimer > 0) {
@@ -237,6 +265,7 @@ export class AiBotManager {
 					bot.z = clampVal(bot.spawnZ, ctx.bounds.minZ + 1.5, ctx.bounds.maxZ - 1.5);
 					bot.y = Math.max(0, bot.spawnY);
 					bot.velY = 0;
+					bot.hp = bot.maxHp;
 				}
 				continue;
 			}
@@ -637,7 +666,7 @@ export class AiBotManager {
 		_attackerId: string,
 		_attackerName: string,
 		rules: WorldRuleConfig
-	): 'ignored' | 'immortal' | 'parried' | 'desynced' {
+	): 'ignored' | 'immortal' | 'parried' | 'damaged' | 'desynced' {
 		if (!rules.combat || bot.desyncTimer > 0) return 'ignored';
 		if (bot.immortal) {
 			bot.parryTimer = 0.45;
@@ -651,6 +680,13 @@ export class AiBotManager {
 			return 'parried';
 		}
 
+		if (bot.hp > 1) {
+			bot.hp -= 1;
+			bot.hitFlashTimer = 0.25;
+			return 'damaged';
+		}
+
+		bot.hp = 0;
 		bot.deaths += 1;
 		bot.desyncTimer = rules.desyncRespawnSec;
 		return 'desynced';
@@ -662,7 +698,8 @@ export class AiBotManager {
 		for (let i = 0; i < this.bots.length; i++) {
 			const b = this.bots[i];
 			const tag = b.faction.slice(0, 3).toUpperCase();
-			const label = `${b.name} [${tag}${b.immortal ? '★' : ''}]`;
+			const hpTag = b.maxHp > 1 ? ` · ${b.hp}/${b.maxHp}` : '';
+			const label = `${b.name} [${tag}${b.immortal ? '★' : ''}${hpTag}]`;
 			let entry = this.cachedPeers[i];
 			if (!entry) {
 				entry = {

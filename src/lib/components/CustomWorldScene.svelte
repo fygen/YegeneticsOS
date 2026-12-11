@@ -1252,6 +1252,27 @@
 						{/each}
 					</select>
 				</div>
+			{:else if hud.tool === 'bot-spawner'}
+				<div class="insp-group">
+					<button
+						type="button"
+						class="mini-btn"
+						class:lit={hud.botFaction === 'enemy'}
+						style="border-color: rgba(255, 34, 68, 0.55); color: #ff4466;"
+						onclick={() => world?.setBotConfig({ faction: 'enemy' })}
+					>
+						ENEMY
+					</button>
+					<button
+						type="button"
+						class="mini-btn"
+						class:lit={hud.botFaction === 'friendly'}
+						style="border-color: rgba(0, 255, 157, 0.55); color: #00ff9d;"
+						onclick={() => world?.setBotConfig({ faction: 'friendly' })}
+					>
+						FRIENDLY
+					</button>
+				</div>
 			{:else if hud.tool === 'teleporter'}
 				<div class="insp-group">
 					<button
@@ -1461,6 +1482,7 @@
 								<span>{t('zones.relays', appState.lang)}: {cz.relaysDisabled}/{cz.relaysTotal}</span>
 								<span>{t('zones.core', appState.lang)}: %{cz.corePct}</span>
 								<span>{t('zones.hostiles', appState.lang)}: {cz.corruptedRemaining}</span>
+								<span>{t('zones.gates', appState.lang)}: {cz.enemyDoorsOpen}</span>
 							</div>
 						{/if}
 					</div>

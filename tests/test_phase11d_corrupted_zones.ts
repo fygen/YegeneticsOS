@@ -5,6 +5,7 @@ import {
 	disableRelayInZone,
 	generateFrontierZones,
 	generateOsmAnomalyPockets,
+	hackEnemyDoorway,
 	recordCorruptedBotCleared
 } from '../src/lib/engine/CorruptedZoneMath.ts';
 import { createStarterMap } from '../src/lib/engine/MapSlotStore.ts';
@@ -74,11 +75,19 @@ test('Phase 11D supports all 3 independent zone liberation paths (stealth-relays
 	assert.equal(z2.liberated, true);
 
 	const z3 = generateFrontierZones(2027)[1];
-	const w1 = recordCorruptedBotCleared(z3);
-	assert.equal(w1.justLiberated, false);
-	const w2 = recordCorruptedBotCleared(z3);
-	assert.equal(w2.justLiberated, true);
-	assert.equal(w2.path, 'wave-clear');
+	const enemyDoor = z3.spawners.find((s) => s.faction === 'enemy');
+	assert.ok(enemyDoor, 'Expected enemy spawner doorway in frontier zone');
+	const wLocked1 = recordCorruptedBotCleared(z3);
+	assert.equal(wLocked1.justLiberated, false);
+	assert.equal(z3.corruptedRemaining, 1);
+	const wLocked2 = recordCorruptedBotCleared(z3);
+	assert.equal(wLocked2.justLiberated, false);
+	assert.equal(z3.corruptedRemaining, 1);
+	const cap = hackEnemyDoorway(z3, enemyDoor!.id);
+	assert.equal(cap.doorwayCaptured, true);
+	const wFin = recordCorruptedBotCleared(z3);
+	assert.equal(wFin.justLiberated, true);
+	assert.equal(wFin.path, 'wave-clear');
 	assert.equal(z3.liberated, true);
 });
 

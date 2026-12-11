@@ -87,6 +87,8 @@ export interface BotSpawnSpec {
 	y?: number;
 	z?: number;
 	color?: string;
+	maxHp?: number;
+	spawnerId?: string;
 }
 
 export function isValidSkillKit(raw: string): raw is SkillKitId {

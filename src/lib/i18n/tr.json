@@ -400,6 +400,7 @@
       "copter": "NeoCopter",
       "energy-node": "Enerji Küresi",
       "bot": "AI Bot",
+      "bot-spawner": "Bot Kapısı",
       "player-spawn": "Oyuncu Spawn",
       "teleporter": "Işınlanma",
       "checkpoint": "Kontrol Kapısı",
@@ -595,6 +596,7 @@
     "relays": "Direk",
     "core": "Çekirdek",
     "hostiles": "Bozuk",
+    "gates": "Üs Kapısı",
     "anomaliesLabel": "OSM Anomali Cepleri",
     "anomaliesOn": "Açık",
     "anomaliesOff": "Barışçıl"

@@ -400,6 +400,7 @@
       "copter": "NeoCopter",
       "energy-node": "Energy Node",
       "bot": "AI Bot",
+      "bot-spawner": "Bot Gate",
       "player-spawn": "Player Spawn",
       "teleporter": "Teleporter",
       "checkpoint": "Checkpoint",
@@ -595,6 +596,7 @@
     "relays": "Relays",
     "core": "Core",
     "hostiles": "Hostiles",
+    "gates": "Spawn Gates",
     "anomaliesLabel": "OSM Anomaly Pockets",
     "anomaliesOn": "Active",
     "anomaliesOff": "Peaceful"

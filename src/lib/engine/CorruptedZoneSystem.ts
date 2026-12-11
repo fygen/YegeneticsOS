@@ -2,11 +2,23 @@ import * as THREE from 'three';
 import {
 	advanceCoreRepair,
 	applyZoneLiberatedExternal,
+	damageEnemyDoorway,
 	disableRelayInZone,
+	hackEnemyDoorway,
 	recordCorruptedBotCleared,
 	type CorruptedZoneState,
-	type LiberationPath
+	type LiberationPath,
+	type ZoneDoorwaySpawner
 } from './CorruptedZoneMath';
+
+interface DoorwayVisualEntry {
+	spawner: ZoneDoorwaySpawner;
+	group: THREE.Group;
+	edgeMat: THREE.LineBasicMaterial;
+	padMat: THREE.MeshBasicMaterial;
+	shieldSegments: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+	baseY: number;
+}
 
 interface ZoneVisualEntry {
 	state: CorruptedZoneState;
@@ -19,21 +31,24 @@ interface ZoneVisualEntry {
 	coreMat: THREE.MeshBasicMaterial;
 	pillarMesh: THREE.Mesh;
 	relayMeshes: Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+	doorwayMeshes: Map<string, DoorwayVisualEntry>;
 	baseY: number;
 }
 
 export interface CorruptedZonePrompt {
 	zoneId: string;
-	target: 'core' | 'relay';
+	target: 'core' | 'relay' | 'doorway';
 	relayId?: string;
+	spawnerId?: string;
 	label: string;
 	x: number;
 	z: number;
 }
 
 /**
- * Renders 3D Corrupted Frontier / Cyber-City Red Sectors / OSM Anomaly Pockets:
- * crimson pulsing barrier domes, rotating core crystal, and 3 hackable perimeter relays.
+ * Renders Corrupted Zones & matching obsidian/neon architectural building spawn doorways:
+ * - Crimson / Emerald doorways attach flush to OSM building walls or standalone cyber outposts.
+ * - Includes 3-segment doorway shield bar destroyed by disc hits or bypassed via [E] hack.
  */
 export class CorruptedZoneSystem {
 	readonly group = new THREE.Group();
@@ -41,11 +56,24 @@ export class CorruptedZoneSystem {
 	private zones = new Map<string, ZoneVisualEntry>();
 	private elapsed = 0;
 
+	private armorMat = new THREE.MeshStandardMaterial({
+		color: 0x091322,
+		roughness: 0.28,
+		metalness: 0.82
+	});
 	private domeGeo = new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5);
 	private ringGeo = new THREE.RingGeometry(0.94, 1, 48);
 	private coreGeo = new THREE.OctahedronGeometry(1.15, 0);
 	private pillarGeo = new THREE.CylinderGeometry(0.22, 0.35, 4.2, 8);
 	private relayGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.8, 6);
+
+	// Architectural building doorway frame pieces
+	private jambGeo = new THREE.BoxGeometry(0.42, 3.1, 0.54);
+	private jambEdgeGeo = new THREE.EdgesGeometry(this.jambGeo);
+	private lintelGeo = new THREE.BoxGeometry(2.85, 0.46, 0.6);
+	private lintelEdgeGeo = new THREE.EdgesGeometry(this.lintelGeo);
+	private thresholdGeo = new THREE.BoxGeometry(2.2, 0.08, 1.15);
+	private shieldSegGeo = new THREE.BoxGeometry(0.62, 0.14, 0.18);
 
 	constructor(scene: THREE.Scene) {
 		this.scene = scene;
@@ -55,7 +83,8 @@ export class CorruptedZoneSystem {
 	syncZones(
 		nextZones: CorruptedZoneState[],
 		sampleGroundY: (x: number, z: number) => number,
-		liberatedSet: ReadonlySet<string>
+		liberatedSet: ReadonlySet<string>,
+		snapDoorway?: (x: number, z: number) => { x: number; z: number; yaw: number } | null
 	): void {
 		const keepIds = new Set(nextZones.map((z) => z.id));
 		for (const [id, entry] of this.zones.entries()) {
@@ -68,7 +97,23 @@ export class CorruptedZoneSystem {
 		for (const z of nextZones) {
 			let entry = this.zones.get(z.id);
 			if (!entry) {
-				entry = this.createEntry({ ...z, relays: z.relays.map((r) => ({ ...r })) }, sampleGroundY);
+				const clonedSpawners = z.spawners.map((sp) => {
+					const snapped = snapDoorway ? snapDoorway(sp.x, sp.z) : null;
+					return {
+						...sp,
+						x: snapped ? snapped.x : sp.x,
+						z: snapped ? snapped.z : sp.z,
+						yaw: snapped ? snapped.yaw : sp.yaw
+					};
+				});
+				entry = this.createEntry(
+					{
+						...z,
+						relays: z.relays.map((r) => ({ ...r })),
+						spawners: clonedSpawners
+					},
+					sampleGroundY
+				);
 				this.zones.set(z.id, entry);
 			}
 			if (liberatedSet.has(z.id) && !entry.state.liberated) {
@@ -76,6 +121,57 @@ export class CorruptedZoneSystem {
 				this.applyVisualColors(entry);
 			}
 		}
+	}
+
+	private createDoorwayVisual(
+		spawner: ZoneDoorwaySpawner,
+		sampleGroundY: (x: number, z: number) => number
+	): DoorwayVisualEntry {
+		const baseY = sampleGroundY(spawner.x, spawner.z);
+		const isEnemy = spawner.faction === 'enemy' && !spawner.captured;
+		const hexCol = isEnemy ? 0xff2244 : 0x00ff9d;
+
+		const group = new THREE.Group();
+		group.position.set(spawner.x, baseY, spawner.z);
+		group.rotation.y = spawner.yaw;
+
+		const edgeMat = new THREE.LineBasicMaterial({ color: hexCol });
+		const padMat = new THREE.MeshBasicMaterial({
+			color: hexCol,
+			transparent: true,
+			opacity: 0.42
+		});
+
+		const leftJamb = new THREE.Mesh(this.jambGeo, this.armorMat);
+		leftJamb.position.set(-1.12, 1.55, 0);
+		leftJamb.add(new THREE.LineSegments(this.jambEdgeGeo, edgeMat));
+
+		const rightJamb = new THREE.Mesh(this.jambGeo, this.armorMat);
+		rightJamb.position.set(1.12, 1.55, 0);
+		rightJamb.add(new THREE.LineSegments(this.jambEdgeGeo, edgeMat));
+
+		const lintel = new THREE.Mesh(this.lintelGeo, this.armorMat);
+		lintel.position.set(0, 3.18, 0);
+		lintel.add(new THREE.LineSegments(this.lintelEdgeGeo, edgeMat));
+
+		const threshold = new THREE.Mesh(this.thresholdGeo, padMat);
+		threshold.position.set(0, 0.05, 0.25);
+
+		const shieldSegments: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+		for (let i = 0; i < 3; i++) {
+			const sMat = new THREE.MeshBasicMaterial({
+				color: hexCol,
+				transparent: true,
+				opacity: isEnemy ? 0.9 : 0.35
+			});
+			const sMesh = new THREE.Mesh(this.shieldSegGeo, sMat);
+			sMesh.position.set((i - 1) * 0.72, 3.62, 0);
+			group.add(sMesh);
+			shieldSegments.push({ mesh: sMesh, mat: sMat });
+		}
+
+		group.add(leftJamb, rightJamb, lintel, threshold);
+		return { spawner, group, edgeMat, padMat, shieldSegments, baseY };
 	}
 
 	private createEntry(
@@ -132,6 +228,13 @@ export class CorruptedZoneSystem {
 			relayMeshes.set(r.id, { mesh: rMesh, mat: rMat });
 		}
 
+		const doorwayMeshes = new Map<string, DoorwayVisualEntry>();
+		for (const sp of state.spawners) {
+			const dv = this.createDoorwayVisual(sp, sampleGroundY);
+			group.add(dv.group);
+			doorwayMeshes.set(sp.id, dv);
+		}
+
 		this.group.add(group);
 		return {
 			state,
@@ -144,6 +247,7 @@ export class CorruptedZoneSystem {
 			coreMat,
 			pillarMesh,
 			relayMeshes,
+			doorwayMeshes,
 			baseY
 		};
 	}
@@ -162,6 +266,25 @@ export class CorruptedZoneSystem {
 				rm.mat.color.setHex(lib || r.disabled ? 0x00ff9d : 0xff6633);
 			}
 		}
+		for (const sp of entry.state.spawners) {
+			const dv = entry.doorwayMeshes.get(sp.id);
+			if (!dv) continue;
+			const isEnemy = sp.faction === 'enemy' && !sp.captured && !lib;
+			const dCol = isEnemy ? 0xff2244 : 0x00ff9d;
+			dv.edgeMat.color.setHex(dCol);
+			dv.padMat.color.setHex(dCol);
+			for (let i = 0; i < dv.shieldSegments.length; i++) {
+				const seg = dv.shieldSegments[i];
+				seg.mat.color.setHex(dCol);
+				if (isEnemy) {
+					seg.mesh.visible = i < sp.shieldHp;
+					seg.mat.opacity = 0.92;
+				} else {
+					seg.mesh.visible = true;
+					seg.mat.opacity = 0.3;
+				}
+			}
+		}
 	}
 
 	update(
@@ -173,12 +296,14 @@ export class CorruptedZoneSystem {
 		activeZone: CorruptedZoneState | null;
 		nearestPrompt: CorruptedZonePrompt | null;
 		insideActiveCorrupted: boolean;
+		frontlineCombatActive: boolean;
 	} {
 		this.elapsed += Math.min(dt, 0.05);
 		let activeZone: CorruptedZoneState | null = null;
 		let nearestPrompt: CorruptedZonePrompt | null = null;
 		let bestPromptDist = 7.5;
 		let insideActiveCorrupted = false;
+		let frontlineCombatActive = false;
 
 		for (const entry of this.zones.values()) {
 			const z = entry.state;
@@ -189,6 +314,9 @@ export class CorruptedZoneSystem {
 			}
 
 			const dCenter = Math.hypot(playerX - z.x, playerZ - z.z);
+			if (!z.liberated && dCenter <= Math.max(95, z.radius + 55)) {
+				frontlineCombatActive = true;
+			}
 			if (dCenter <= z.radius + 8) {
 				activeZone = z;
 				if (!z.liberated && dCenter <= z.radius) {
@@ -222,10 +350,56 @@ export class CorruptedZoneSystem {
 						};
 					}
 				}
+				for (const sp of z.spawners) {
+					if (sp.faction !== 'enemy' || sp.captured) continue;
+					const dSp = Math.hypot(playerX - sp.x, playerZ - sp.z);
+					if (dSp < Math.min(bestPromptDist, 6.2)) {
+						bestPromptDist = dSp;
+						nearestPrompt = {
+							zoneId: z.id,
+							target: 'doorway',
+							spawnerId: sp.id,
+							label: 'zones.promptDoorway',
+							x: sp.x,
+							z: sp.z
+						};
+					}
+				}
 			}
 		}
 
-		return { activeZone, nearestPrompt, insideActiveCorrupted };
+		return { activeZone, nearestPrompt, insideActiveCorrupted, frontlineCombatActive };
+	}
+
+	hitDoorwayWithDisc(pos: THREE.Vector3): {
+		hit: boolean;
+		zone?: CorruptedZoneState;
+		spawner?: ZoneDoorwaySpawner;
+		captured?: boolean;
+		justLiberated?: boolean;
+	} {
+		for (const entry of this.zones.values()) {
+			const z = entry.state;
+			if (z.liberated) continue;
+			for (const sp of z.spawners) {
+				if (sp.faction !== 'enemy' || sp.captured) continue;
+				const dv = entry.doorwayMeshes.get(sp.id);
+				const baseY = dv?.baseY ?? entry.baseY;
+				if (pos.y < baseY - 0.5 || pos.y > baseY + 3.9) continue;
+				if (Math.hypot(pos.x - sp.x, pos.z - sp.z) <= 2.15) {
+					const res = damageEnemyDoorway(z, sp.id, 1);
+					this.applyVisualColors(entry);
+					return {
+						hit: true,
+						zone: z,
+						spawner: sp,
+						captured: res.doorwayCaptured,
+						justLiberated: res.justLiberated
+					};
+				}
+			}
+		}
+		return { hit: false };
 	}
 
 	interactNearest(
@@ -234,13 +408,29 @@ export class CorruptedZoneSystem {
 	): {
 		ok: boolean;
 		zone?: CorruptedZoneState;
-		action?: 'relay' | 'core';
+		action?: 'relay' | 'core' | 'doorway';
 		justLiberated?: boolean;
+		doorwayCaptured?: boolean;
 		path?: LiberationPath;
 	} {
 		for (const entry of this.zones.values()) {
 			const z = entry.state;
 			if (z.liberated) continue;
+			for (const sp of z.spawners) {
+				if (sp.faction !== 'enemy' || sp.captured) continue;
+				if (Math.hypot(playerX - sp.x, playerZ - sp.z) <= 6.2) {
+					const res = hackEnemyDoorway(z, sp.id);
+					this.applyVisualColors(entry);
+					return {
+						ok: true,
+						zone: z,
+						action: 'doorway',
+						doorwayCaptured: res.doorwayCaptured,
+						justLiberated: res.justLiberated,
+						path: res.path
+					};
+				}
+			}
 			for (const r of z.relays) {
 				if (r.disabled) continue;
 				if (Math.hypot(playerX - r.x, playerZ - r.z) <= 6.8) {
@@ -282,7 +472,7 @@ export class CorruptedZoneSystem {
 		for (const entry of this.zones.values()) {
 			const st = entry.state;
 			if (st.liberated) continue;
-			if (Math.hypot(x - st.x, z - st.z) <= st.radius + 16) {
+			if (Math.hypot(x - st.x, z - st.z) <= st.radius + 18) {
 				const res = recordCorruptedBotCleared(st);
 				this.applyVisualColors(entry);
 				return { zone: st, justLiberated: res.justLiberated };
@@ -311,6 +501,11 @@ export class CorruptedZoneSystem {
 		for (const rm of entry.relayMeshes.values()) {
 			rm.mat.dispose();
 		}
+		for (const dv of entry.doorwayMeshes.values()) {
+			dv.edgeMat.dispose();
+			dv.padMat.dispose();
+			for (const s of dv.shieldSegments) s.mat.dispose();
+		}
 	}
 
 	clear(): void {
@@ -322,11 +517,18 @@ export class CorruptedZoneSystem {
 
 	dispose(): void {
 		this.clear();
+		this.armorMat.dispose();
 		this.domeGeo.dispose();
 		this.ringGeo.dispose();
 		this.coreGeo.dispose();
 		this.pillarGeo.dispose();
 		this.relayGeo.dispose();
+		this.jambGeo.dispose();
+		this.jambEdgeGeo.dispose();
+		this.lintelGeo.dispose();
+		this.lintelEdgeGeo.dispose();
+		this.thresholdGeo.dispose();
+		this.shieldSegGeo.dispose();
 		this.scene.remove(this.group);
 	}
 }

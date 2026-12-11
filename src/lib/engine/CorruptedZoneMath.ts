@@ -9,6 +9,18 @@ export interface CorruptedRelayNode {
 	disabled: boolean;
 }
 
+export interface ZoneDoorwaySpawner {
+	id: string;
+	faction: 'enemy' | 'friendly';
+	x: number;
+	z: number;
+	yaw: number;
+	shieldHp: number;
+	maxShieldHp: number;
+	captured: boolean;
+	spawnCooldownSec: number;
+}
+
 export interface CorruptedZoneState {
 	id: string;
 	label: string;
@@ -19,6 +31,7 @@ export interface CorruptedZoneState {
 	lat?: number;
 	lon?: number;
 	relays: CorruptedRelayNode[];
+	spawners: ZoneDoorwaySpawner[];
 	coreProgress: number;
 	corruptedRemaining: number;
 	corruptedTotal: number;
@@ -47,6 +60,108 @@ function makeRelays(zoneId: string, cx: number, cz: number, radius: number, phas
 	return relays;
 }
 
+function makeZoneSpawners(
+	zoneId: string,
+	cx: number,
+	cz: number,
+	radius: number,
+	angleOffset = 0
+): ZoneDoorwaySpawner[] {
+	const eAng = angleOffset + Math.PI * 0.85;
+	const ex = cx + Math.cos(eAng) * (radius * 0.36);
+	const ez = cz + Math.sin(eAng) * (radius * 0.36);
+	const eYaw = Math.atan2(cx - ex, cz - ez);
+
+	const fAng = angleOffset - Math.PI * 0.15;
+	const fx = cx + Math.cos(fAng) * (radius * 0.88);
+	const fz = cz + Math.sin(fAng) * (radius * 0.88);
+	const fYaw = Math.atan2(cx - fx, cz - fz);
+
+	return [
+		{
+			id: `${zoneId}-sp-enemy`,
+			faction: 'enemy',
+			x: Math.round(ex * 10) / 10,
+			z: Math.round(ez * 10) / 10,
+			yaw: eYaw,
+			shieldHp: 3,
+			maxShieldHp: 3,
+			captured: false,
+			spawnCooldownSec: 1.5
+		},
+		{
+			id: `${zoneId}-sp-friendly`,
+			faction: 'friendly',
+			x: Math.round(fx * 10) / 10,
+			z: Math.round(fz * 10) / 10,
+			yaw: fYaw,
+			shieldHp: 3,
+			maxShieldHp: 3,
+			captured: true,
+			spawnCooldownSec: 1.5
+		}
+	];
+}
+
+/**
+ * Finds the closest exterior wall segment of a real building polygon within maxDist
+ * and snaps a doorway threshold flush to that wall facing outward onto the street.
+ */
+export function snapDoorwayToBuildingEdge(
+	targetX: number,
+	targetZ: number,
+	buildings: ReadonlyArray<{ outer: ReadonlyArray<readonly [number, number]> }>,
+	maxDist = 55
+): { x: number; z: number; yaw: number } | null {
+	let bestDistSq = maxDist * maxDist;
+	let bestPose: { x: number; z: number; yaw: number } | null = null;
+
+	for (let b = 0; b < buildings.length; b++) {
+		const ring = buildings[b].outer;
+		if (!ring || ring.length < 3) continue;
+
+		let cSumX = 0;
+		let cSumZ = 0;
+		for (let i = 0; i < ring.length; i++) {
+			cSumX += ring[i][0];
+			cSumZ += ring[i][1];
+		}
+		const bCx = cSumX / ring.length;
+		const bCz = cSumZ / ring.length;
+
+		for (let i = 0; i < ring.length; i++) {
+			const a = ring[i];
+			const c = ring[(i + 1) % ring.length];
+			const abx = c[0] - a[0];
+			const abz = c[1] - a[1];
+			const lenSq = abx * abx + abz * abz;
+			if (lenSq < 1) continue;
+			const t = Math.max(0.2, Math.min(0.8, ((targetX - a[0]) * abx + (targetZ - a[1]) * abz) / lenSq));
+			const px = a[0] + abx * t;
+			const pz = a[1] + abz * t;
+			const d2 = (px - targetX) * (px - targetX) + (pz - targetZ) * (pz - targetZ);
+			if (d2 >= bestDistSq) continue;
+
+			const len = Math.sqrt(lenSq);
+			let nx = -abz / len;
+			let nz = abx / len;
+			// Pick outward normal facing away from building interior centroid
+			if ((px - bCx) * nx + (pz - bCz) * nz < 0) {
+				nx = -nx;
+				nz = -nz;
+			}
+			bestDistSq = d2;
+			bestPose = {
+				x: Math.round((px + nx * 0.42) * 10) / 10,
+				z: Math.round((pz + nz * 0.42) * 10) / 10,
+				yaw: Math.atan2(nx, nz)
+			};
+		}
+	}
+
+	return bestPose;
+}
+
 /**
  * Generates curated Red Sectors for the dedicated Corrupted Frontier template map.
  */
@@ -60,6 +175,7 @@ export function generateFrontierZones(seed = 2027): CorruptedZoneState[] {
 			z: -34,
 			radius: 30,
 			relays: makeRelays('frontier-north-alpha', 0, -34, 30, (seed % 7) * 0.3),
+			spawners: makeZoneSpawners('frontier-north-alpha', 0, -34, 30, Math.PI * 0.5),
 			coreProgress: 0,
 			corruptedRemaining: 3,
 			corruptedTotal: 3,
@@ -73,6 +189,7 @@ export function generateFrontierZones(seed = 2027): CorruptedZoneState[] {
 			z: -12,
 			radius: 26,
 			relays: makeRelays('frontier-east-beta', 34, -12, 26, 0.9),
+			spawners: makeZoneSpawners('frontier-east-beta', 34, -12, 26, 0.2),
 			coreProgress: 0,
 			corruptedRemaining: 2,
 			corruptedTotal: 2,
@@ -112,6 +229,7 @@ export function generateCyberCityCorruptedZones(
 				z: Math.round(cz * 10) / 10,
 				radius: 34,
 				relays: makeRelays(id, cx, cz, 34, h * Math.PI * 2),
+				spawners: makeZoneSpawners(id, cx, cz, 34, h * Math.PI * 2),
 				coreProgress: 0,
 				corruptedRemaining: 3,
 				corruptedTotal: 3,
@@ -157,6 +275,7 @@ export function generateOsmAnomalyPockets(opts: {
 
 			const ll = localMetersToLatLon(wx, wz, opts.originLat, opts.originLon);
 			const id = `osm-anom-${gx}_${gz}`;
+			const phase = hash2D(gx, gz, seed) * Math.PI * 2;
 			out.push({
 				id,
 				label: `ANOMALİ [${gx},${gz}]`,
@@ -166,7 +285,8 @@ export function generateOsmAnomalyPockets(opts: {
 				radius: 45,
 				lat: Number(ll.lat.toFixed(6)),
 				lon: Number(ll.lon.toFixed(6)),
-				relays: makeRelays(id, wx, wz, 45, hash2D(gx, gz, seed) * Math.PI * 2),
+				relays: makeRelays(id, wx, wz, 45, phase),
+				spawners: makeZoneSpawners(id, wx, wz, 45, phase),
 				coreProgress: 0,
 				corruptedRemaining: 2,
 				corruptedTotal: 2,
@@ -175,6 +295,56 @@ export function generateOsmAnomalyPockets(opts: {
 		}
 	}
 	return out;
+}
+
+export function hasOpenEnemyDoorway(zone: CorruptedZoneState): boolean {
+	return zone.spawners.some((s) => s.faction === 'enemy' && !s.captured);
+}
+
+/** Hit or hack an enemy doorway spawner; 3 disc hits (or hack) captures it to friendly. */
+export function damageEnemyDoorway(
+	zone: CorruptedZoneState,
+	spawnerId: string,
+	dmg = 1
+): { changed: boolean; doorwayCaptured: boolean; justLiberated: boolean; path?: LiberationPath } {
+	if (zone.liberated || dmg <= 0) return { changed: false, doorwayCaptured: false, justLiberated: false };
+	const sp = zone.spawners.find((s) => s.id === spawnerId && s.faction === 'enemy' && !s.captured);
+	if (!sp) return { changed: false, doorwayCaptured: false, justLiberated: false };
+
+	sp.shieldHp = Math.max(0, sp.shieldHp - dmg);
+	let doorwayCaptured = false;
+	if (sp.shieldHp === 0) {
+		sp.captured = true;
+		sp.faction = 'friendly';
+		doorwayCaptured = true;
+	}
+	if (!hasOpenEnemyDoorway(zone) && zone.corruptedRemaining <= 0) {
+		finalizeZoneLiberation(zone, 'wave-clear');
+		return { changed: true, doorwayCaptured, justLiberated: true, path: 'wave-clear' };
+	}
+	return { changed: true, doorwayCaptured, justLiberated: false };
+}
+
+export function hackEnemyDoorway(
+	zone: CorruptedZoneState,
+	spawnerId: string
+): { changed: boolean; doorwayCaptured: boolean; justLiberated: boolean; path?: LiberationPath } {
+	const sp = zone.spawners.find((s) => s.id === spawnerId && s.faction === 'enemy' && !s.captured);
+	if (!sp) return { changed: false, doorwayCaptured: false, justLiberated: false };
+	return damageEnemyDoorway(zone, spawnerId, sp.maxShieldHp);
+}
+
+function finalizeZoneLiberation(zone: CorruptedZoneState, path?: LiberationPath): void {
+	zone.liberated = true;
+	if (path) zone.liberatedBy = path;
+	zone.coreProgress = 1;
+	zone.corruptedRemaining = 0;
+	for (const r of zone.relays) r.disabled = true;
+	for (const sp of zone.spawners) {
+		sp.captured = true;
+		sp.shieldHp = 0;
+		sp.faction = 'friendly';
+	}
 }
 
 /** Path 1: Disable a perimeter signal relay; disabling all 3 silently shuts down the zone. */
@@ -188,10 +358,7 @@ export function disableRelayInZone(
 	relay.disabled = true;
 	const allDisabled = zone.relays.every((r) => r.disabled);
 	if (allDisabled) {
-		zone.liberated = true;
-		zone.liberatedBy = 'stealth-relays';
-		zone.corruptedRemaining = 0;
-		zone.coreProgress = 1;
+		finalizeZoneLiberation(zone, 'stealth-relays');
 		return { changed: true, justLiberated: true, path: 'stealth-relays' };
 	}
 	return { changed: true, justLiberated: false };
@@ -205,34 +372,31 @@ export function advanceCoreRepair(
 	if (zone.liberated || deltaProgress <= 0) return { changed: false, justLiberated: false };
 	zone.coreProgress = Math.min(1, zone.coreProgress + deltaProgress);
 	if (zone.coreProgress >= 1) {
-		zone.liberated = true;
-		zone.liberatedBy = 'core-repair';
-		zone.corruptedRemaining = 0;
-		for (const r of zone.relays) r.disabled = true;
+		finalizeZoneLiberation(zone, 'core-repair');
 		return { changed: true, justLiberated: true, path: 'core-repair' };
 	}
 	return { changed: true, justLiberated: false };
 }
 
-/** Path 3: Clear corrupted bots inside the zone; reaching 0 collapses the core. */
+/**
+ * Path 3: Clear corrupted bots inside the zone; NEVER auto-liberates while an enemy doorway is still open.
+ */
 export function recordCorruptedBotCleared(
 	zone: CorruptedZoneState
 ): { changed: boolean; justLiberated: boolean; path?: LiberationPath } {
 	if (zone.liberated) return { changed: false, justLiberated: false };
+	if (hasOpenEnemyDoorway(zone)) {
+		zone.corruptedRemaining = Math.max(1, zone.corruptedRemaining - 1);
+		return { changed: true, justLiberated: false };
+	}
 	zone.corruptedRemaining = Math.max(0, zone.corruptedRemaining - 1);
 	if (zone.corruptedRemaining === 0) {
-		zone.liberated = true;
-		zone.liberatedBy = 'wave-clear';
-		zone.coreProgress = 1;
-		for (const r of zone.relays) r.disabled = true;
+		finalizeZoneLiberation(zone, 'wave-clear');
 		return { changed: true, justLiberated: true, path: 'wave-clear' };
 	}
 	return { changed: true, justLiberated: false };
 }
 
 export function applyZoneLiberatedExternal(zone: CorruptedZoneState): void {
-	zone.liberated = true;
-	zone.coreProgress = 1;
-	zone.corruptedRemaining = 0;
-	for (const r of zone.relays) r.disabled = true;
+	finalizeZoneLiberation(zone);
 }

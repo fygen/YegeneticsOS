@@ -87,10 +87,12 @@ export interface MapEnergyNodeDef {
 
 export interface MapInteractableDef {
 	id: string;
-	t: 'portal' | 'hack-door' | 'crystal' | 'finish' | 'teleporter' | 'checkpoint';
+	t: 'portal' | 'hack-door' | 'crystal' | 'finish' | 'teleporter' | 'checkpoint' | 'bot-spawner';
 	x: number;
 	y: number;
 	z: number;
+	faction?: 'enemy' | 'friendly';
+	ry?: number;
 	label?: string;
 	targetMap?: string;
 	minGame?: string;
@@ -310,7 +312,8 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 								r.t === 'crystal' ||
 								r.t === 'finish' ||
 								r.t === 'teleporter' ||
-								r.t === 'checkpoint') &&
+								r.t === 'checkpoint' ||
+								r.t === 'bot-spawner') &&
 							isFiniteNum(r.x) &&
 							isFiniteNum(r.y) &&
 							isFiniteNum(r.z)

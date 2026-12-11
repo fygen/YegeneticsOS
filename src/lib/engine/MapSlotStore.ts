@@ -372,16 +372,18 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 				{ x: 0, y: 1.8, z: 10, energy: 50, credits: 25 },
 				{ x: 16, y: 1.8, z: -18, energy: 60, credits: 35 }
 			],
-			interactables: [],
+			interactables: [
+				{ id: 'sp-friendly-base', t: 'bot-spawner', faction: 'friendly', x: 0, y: 0.6, z: 20, ry: Math.PI, color: '#00ff9d' }
+			],
 			rules: createWorldRules('coop', { combat: true, pvp: false, vehicles: true, discs: true, gravity: 'normal' }),
 			bots: [
-				{ name: 'SAVUNMA-01', faction: 'friendly', kit: 'disc', x: -4, y: 0.7, z: 8 },
-				{ name: 'SAVUNMA-02', faction: 'friendly', kit: 'pulse', x: 4, y: 0.7, z: 8 },
-				{ name: 'BOZUK-A1', faction: 'enemy', kit: 'disc', x: -6, y: 0.8, z: -28 },
-				{ name: 'BOZUK-A2', faction: 'enemy', kit: 'pulse', x: 6, y: 0.8, z: -28 },
-				{ name: 'BOZUK-A3', faction: 'enemy', kit: 'disc', x: 0, y: 0.8, z: -42 },
-				{ name: 'BOZUK-B1', faction: 'enemy', kit: 'blade', x: 32, y: 0.8, z: -14 },
-				{ name: 'BOZUK-B2', faction: 'enemy', kit: 'disc', x: 38, y: 0.8, z: -8 }
+				{ name: 'SAVUNMA-01', faction: 'friendly', kit: 'disc', x: -4, y: 0.7, z: 8, maxHp: 3, spawnerId: 'sp-friendly-base' },
+				{ name: 'SAVUNMA-02', faction: 'friendly', kit: 'pulse', x: 4, y: 0.7, z: 8, maxHp: 3, spawnerId: 'sp-friendly-base' },
+				{ name: 'BOZUK-A1', faction: 'enemy', kit: 'disc', x: -6, y: 0.8, z: -28, maxHp: 3 },
+				{ name: 'BOZUK-A2', faction: 'enemy', kit: 'pulse', x: 6, y: 0.8, z: -28, maxHp: 3 },
+				{ name: 'BOZUK-A3', faction: 'enemy', kit: 'disc', x: 0, y: 0.8, z: -42, maxHp: 3 },
+				{ name: 'BOZUK-B1', faction: 'enemy', kit: 'blade', x: 32, y: 0.8, z: -14, maxHp: 3 },
+				{ name: 'BOZUK-B2', faction: 'enemy', kit: 'disc', x: 38, y: 0.8, z: -8, maxHp: 3 }
 			]
 		};
 	}
