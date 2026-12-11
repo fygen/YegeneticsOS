@@ -9,6 +9,7 @@
 	let activeTab = $state<'lobby' | 'wifi' | 'room' | 'qr'>('lobby');
 	let nickInput = $state(appState.netNickname);
 	let roomInput = $state(appState.netRoomCode || '');
+	let edgeUrlInput = $state(appState.netEdgeHubUrl || '');
 	let copiedFlag = $state<string | null>(null);
 
 	// Offline QR state (2-6 player Star-Hub)
@@ -345,6 +346,33 @@
 						</button>
 					{/if}
 					<p class="panel-note">{t('net.lobbyDesc', appState.lang)}</p>
+					<div class="edge-hub-box">
+						<div class="edge-hub-head">
+							<span>{t('net.edgeTitle', appState.lang)}</span>
+							<span class="edge-pill" class:tripped={appState.netEdgeHubStatus === 'tripped'} class:active={appState.netEdgeHubStatus === 'active-turn'}>
+								{t(`net.edgeStatus.${appState.netEdgeHubStatus}`, appState.lang)}
+							</span>
+						</div>
+						<div class="room-row">
+							<input
+								type="url"
+								class="neon-input"
+								placeholder={t('net.edgePlaceholder', appState.lang)}
+								bind:value={edgeUrlInput}
+							/>
+							<button
+								type="button"
+								class="action-btn cyan"
+								onclick={() => {
+									networkManager.setEdgeHubUrl(edgeUrlInput);
+									appState.showToast(t(`net.edgeStatus.${appState.netEdgeHubStatus}`, appState.lang), 1800);
+								}}
+							>
+								{t('net.edgeSave', appState.lang)}
+							</button>
+						</div>
+						<p class="panel-note">{t('net.edgeNote', appState.lang)}</p>
+					</div>
 				</div>
 			{:else if activeTab === 'wifi'}
 				<div class="tab-panel">
@@ -741,6 +769,47 @@
 		display: grid;
 		grid-template-columns: repeat(5, minmax(0, 1fr));
 		gap: 6px;
+	}
+
+	.edge-hub-box {
+		margin-top: 4px;
+		padding-top: 10px;
+		border-top: 1px solid rgba(0, 240, 255, 0.2);
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+
+	.edge-hub-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		color: #cdeeff;
+	}
+
+	.edge-pill {
+		padding: 2px 8px;
+		border-radius: 999px;
+		border: 1px solid rgba(0, 240, 255, 0.35);
+		background: rgba(0, 24, 38, 0.8);
+		color: #8ceeff;
+		font-size: 0.65rem;
+		font-weight: 700;
+	}
+
+	.edge-pill.active {
+		border-color: rgba(0, 255, 157, 0.65);
+		background: rgba(0, 255, 157, 0.16);
+		color: #a3ffe0;
+	}
+
+	.edge-pill.tripped {
+		border-color: rgba(255, 158, 0, 0.65);
+		background: rgba(255, 158, 0, 0.16);
+		color: #ffd38a;
 	}
 
 	.tab-btn {

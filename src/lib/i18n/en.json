@@ -127,6 +127,16 @@
     "tabQr": "Offline QR (2–6P)",
     "lobbyDesc": "Serverless regional shards: 2 ms LAN on same Wi-Fi, free public STUN P2P over internet. Auto-cascades to the next channel when 6/6 full.",
     "osmGeohashBtn": "Join OSM Neighborhood Grid (Geohash-7)",
+    "edgeTitle": "Optional 4.5G TURN / Edge Hub",
+    "edgePlaceholder": "https://your-worker.workers.dev (optional)",
+    "edgeSave": "Save",
+    "edgeNote": "Leave empty for ZERO Cloudflare requests and 100% standalone P2P. Only invoked lazily on 4.5G/CGNAT failure or lobby overflow; auto-disables 15 min on 429/error.",
+    "edgeStatus": {
+      "unconfigured": "STANDALONE P2P",
+      "standby": "STANDBY (LAZY)",
+      "active-turn": "4.5G TURN ACTIVE",
+      "tripped": "CIRCUIT OPEN (15M P2P)"
+    },
     "wifiAutoLabel": "Auto-Match on Same Wi-Fi",
     "wifiDesc": "Browsers on the same Wi-Fi discover each other via hashed IP only; gameplay packets stream directly P2P over LAN.",
     "roomInput": "Room code (e.g. X7K2)",

@@ -11,6 +11,7 @@ import { createDefaultSaveProfile, decodeSignedSave, encodeSignedSave, type Play
 import { buildOsmMapId, type OsmVisualStyle } from '$lib/engine/osm/OsmGeoMath';
 import { createWorldRules } from '$lib/engine/WorldRules';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
+import type { EdgeHubStatus } from '$lib/net/EdgeHubClient';
 import { networkManager, type NetworkSnapshot } from '$lib/net/NetworkManager';
 import { probeWebGL } from '$lib/three/webgl';
 import type {
@@ -201,6 +202,8 @@ class AppState {
 	netLobbyChannel = $state<number>(1);
 	netOsmCell = $state<string | null>(null);
 	netTransportTag = $state<'OFFLINE' | 'P2P-STUN' | 'P2P-TURN' | 'LAN-QR'>('OFFLINE');
+	netEdgeHubStatus = $state<EdgeHubStatus>('unconfigured');
+	netEdgeHubUrl = $state<string>('');
 
 	// Vitals, Economy, Vehicle, Save & Global Combat HUD state
 	vitals = $state<PlayerVitals>({
@@ -287,6 +290,8 @@ class AppState {
 				this.netLobbyChannel = snap.lobbyChannel;
 				this.netOsmCell = snap.osmCell;
 				this.netTransportTag = snap.transportTag;
+				this.netEdgeHubStatus = snap.edgeHub.status;
+				this.netEdgeHubUrl = snap.edgeHub.baseUrl;
 			});
 		}
 	}

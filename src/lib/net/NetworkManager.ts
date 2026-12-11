@@ -25,6 +25,7 @@ import type { PeerWorldPresence } from '$lib/engine/PortalHubMath';
 import { MapTransferAssembler, splitMapIntoChunks } from '$lib/engine/MapTransferCodec';
 import type { WorldMapSchema } from '$lib/engine/WorldMapSchema';
 import { OfflineQrTransport, type QrSlotSummary } from './OfflineQrTransport';
+import { edgeHubClient, type EdgeHubState } from './EdgeHubClient';
 import {
 	buildGlobalLobbyRoomId,
 	computeOsmGridRoomDecision,
@@ -75,6 +76,7 @@ export interface NetworkSnapshot {
 	lobbyChannel: number;
 	osmCell: string | null;
 	transportTag: 'OFFLINE' | 'P2P-STUN' | 'P2P-TURN' | 'LAN-QR';
+	edgeHub: EdgeHubState;
 }
 
 export type ParryEvent = { ownerId: string; ownerColor: string; px: number; py: number; pz: number };
@@ -115,6 +117,8 @@ class NetworkManager {
 	private osmNeighborRoomId: string | null = null;
 	private osmLastSwitchAt = 0;
 	private customIceServers: RTCIceServer[] | null = null;
+	private turnEscalating = false;
+	private currentTrysteroRoomId = '';
 	private iceFailureListeners = new Set<(info: { roomId: string; reason: string }) => void>();
 	private lobbyOverflowListeners = new Set<(info: { region: LobbyRegion; redirectCount: number }) => void>();
 
@@ -171,6 +175,31 @@ class NetworkManager {
 			(fromId, packet) => this.handleIncomingPacket(fromId, packet),
 			() => this.syncQrPeersAndEmit()
 		);
+
+		this.onIceFailure(async ({ roomId }) => {
+			if (this.turnEscalating || !edgeHubClient.isAvailable() || !this.isTrysteroMode()) return;
+			this.turnEscalating = true;
+			try {
+				const servers = await edgeHubClient.requestTurnCredentials();
+				if (servers && servers.length > 0 && this.isTrysteroMode() && this.currentTrysteroRoomId === roomId) {
+					this.setCustomIceServers(servers);
+					await this.connectTrysteroRoom(roomId);
+				}
+			} finally {
+				this.turnEscalating = false;
+				this.emitState();
+			}
+		});
+
+		this.onLobbyOverflow(async ({ region }) => {
+			if (!edgeHubClient.isAvailable() || this.mode !== 'global-lobby') return;
+			const mm = await edgeHubClient.requestMatchmake(region, this.lobbyChannel);
+			if (mm && mm.channel !== this.lobbyChannel && this.mode === 'global-lobby') {
+				await this.connectGlobalLobby(mm.channel, region);
+			} else {
+				this.emitState();
+			}
+		});
 	}
 
 	getLocalId(): string {
@@ -342,6 +371,14 @@ class NetworkManager {
 
 	setCustomIceServers(servers: RTCIceServer[] | null): void {
 		this.customIceServers = servers && servers.length > 0 ? servers.slice() : null;
+		this.emitState();
+	}
+
+	setEdgeHubUrl(url: string): void {
+		edgeHubClient.configureUrl(url);
+		if (!edgeHubClient.getState().baseUrl) {
+			this.customIceServers = null;
+		}
 		this.emitState();
 	}
 
@@ -587,7 +624,8 @@ class NetworkManager {
 			lobbyRegion: this.lobbyRegion,
 			lobbyChannel: this.lobbyChannel,
 			osmCell: this.osmCell,
-			transportTag: this.computeTransportTag()
+			transportTag: this.computeTransportTag(),
+			edgeHub: edgeHubClient.getState()
 		};
 	}
 
@@ -977,6 +1015,7 @@ class NetworkManager {
 	}
 
 	private async connectTrysteroRoom(roomId: string): Promise<void> {
+		this.currentTrysteroRoomId = roomId;
 		await this.trystero.connect(
 			roomId,
 			{

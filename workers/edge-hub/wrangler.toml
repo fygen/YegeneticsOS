@@ -1,0 +1,10 @@
+name = "cvauto-edge-hub"
+main = "src/worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_ORIGINS = "*"
+
+# Store sensitive Cloudflare Calls TURN keys via Wrangler secrets (never in git!):
+# npx wrangler secret put CF_TURN_KEY_ID
+# npx wrangler secret put CF_TURN_API_TOKEN
