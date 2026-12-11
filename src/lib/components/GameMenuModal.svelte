@@ -220,6 +220,13 @@
 							<Cpu size={16} />
 							<span>{t('bots.density.label', appState.lang)}: {t(`bots.density.${appState.botDensity}`, appState.lang)}</span>
 						</button>
+						<button type="button" class="menu-card" onclick={() => appState.toggleOsmAnomalies()}>
+							<Globe size={16} />
+							<span>
+								{t('zones.anomaliesLabel', appState.lang)}:
+								{appState.osmAnomaliesEnabled ? t('zones.anomaliesOn', appState.lang) : t('zones.anomaliesOff', appState.lang)}
+							</span>
+						</button>
 						<button type="button" class="menu-card" onclick={() => appState.toggleSfx()}>
 							{#if appState.sfxEnabled}
 								<Volume2 size={16} />

@@ -136,6 +136,7 @@ export interface WorldMapSchema {
 	voxelWorld?: boolean;
 	voxelDeltas?: Array<[number, number, number, number]>;
 	archWorld?: boolean;
+	corruptedFrontier?: boolean;
 	archModules?: ArchModuleDef[];
 	removedArchIds?: string[];
 	bounds: {
@@ -369,6 +370,7 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 				.slice(0, 8000)
 		: undefined;
 	const archWorld = obj.archWorld === true ? true : undefined;
+	const corruptedFrontier = obj.corruptedFrontier === true ? true : undefined;
 	const archModules: ArchModuleDef[] | undefined = Array.isArray(obj.archModules)
 		? obj.archModules
 				.filter((m): m is ArchModuleDef => {
@@ -435,6 +437,7 @@ export function validateWorldMap(raw: unknown): { ok: boolean; map?: WorldMapSch
 			...(voxelWorld ? { voxelWorld } : {}),
 			...(voxelDeltas && voxelDeltas.length ? { voxelDeltas } : {}),
 			...(archWorld ? { archWorld } : {}),
+			...(corruptedFrontier ? { corruptedFrontier } : {}),
 			...(archModules && archModules.length ? { archModules } : {}),
 			...(removedArchIds && removedArchIds.length ? { removedArchIds } : {}),
 			bounds: {

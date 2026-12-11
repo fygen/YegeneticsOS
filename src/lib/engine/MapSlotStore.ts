@@ -12,7 +12,8 @@ export type StarterTemplateKind =
 	| 'purge-glitch'
 	| 'purge-run'
 	| 'purge-dino'
-	| 'cyber-city';
+	| 'cyber-city'
+	| 'corrupted-frontier';
 
 export interface SlotStorageAdapter {
 	getItem(key: string): string | null;
@@ -333,6 +334,54 @@ export function createStarterMap(template: StarterTemplateKind, suffix = ''): Wo
 				{ name: 'FW-GUARD', faction: 'neutral', kit: 'blade', daemonClass: 'firewall-guard', x: -6.5, y: 0, z: -1 },
 				{ name: 'RUNNER-09', faction: 'friendly', kit: 'disc', daemonClass: 'data-runner', x: 5.5, y: 0, z: 0 },
 				{ name: 'CRON-SWARM', faction: 'friendly', kit: 'pulse', daemonClass: 'cron-swarm', x: 0, y: 2.4, z: -3 }
+			]
+		};
+	}
+
+	if (template === 'corrupted-frontier') {
+		return {
+			ygMapVersion: 1,
+			id: `frontier${tag}`,
+			name: 'Karantina Sınırı // Red Sector',
+			mode: 'sandbox',
+			theme: '#ff3366',
+			biome: 'apocalypse',
+			corruptedFrontier: true,
+			seed: 2027,
+			bounds: { minX: -72, maxX: 72, minZ: -72, maxZ: 72, maxY: 32 },
+			objects: [
+				// Safe Forward Outpost (South)
+				{ t: 'platform', x: 0, y: 0, z: 26, sx: 16, sy: 0.6, sz: 12, c: '#00ff9d' },
+				{ t: 'cube', x: -7, y: 0.6, z: 19, sx: 3, sy: 2.2, sz: 1.5, c: '#00f0ff' },
+				{ t: 'cube', x: 7, y: 0.6, z: 19, sx: 3, sy: 2.2, sz: 1.5, c: '#00f0ff' },
+				{ t: 'ramp', x: 0, y: 0.6, z: 17, sx: 4, sy: 2.4, sz: 5, ry: Math.PI, c: '#00ff9d' },
+				// Red Sector Alpha Ruins (North)
+				{ t: 'pillar', x: -12, y: 0, z: -26, sx: 2.5, sy: 10, sz: 2.5, c: '#ff2244' },
+				{ t: 'pillar', x: 12, y: 0, z: -26, sx: 2.5, sy: 10, sz: 2.5, c: '#ff2244' },
+				{ t: 'platform', x: 0, y: 0, z: -34, sx: 10, sy: 0.8, sz: 10, c: '#ff2244' },
+				// Red Sector Beta Outpost (East)
+				{ t: 'pillar', x: 28, y: 0, z: -6, sx: 2.2, sy: 8, sz: 2.2, c: '#ff3366' },
+				{ t: 'platform', x: 34, y: 0, z: -12, sx: 8, sy: 0.8, sz: 8, c: '#ff3366' }
+			],
+			playerSpawns: [{ x: 0, y: 0.7, z: 28, ry: 0 }],
+			vehicles: [
+				{ t: 'cycle', x: -5, y: 0.7, z: 24, ry: 0, c: '#00ff9d' },
+				{ t: 'copter', x: 5, y: 0.7, z: 24, ry: 0, c: '#00f0ff' }
+			],
+			energyNodes: [
+				{ x: 0, y: 1.8, z: 10, energy: 50, credits: 25 },
+				{ x: 16, y: 1.8, z: -18, energy: 60, credits: 35 }
+			],
+			interactables: [],
+			rules: createWorldRules('coop', { combat: true, pvp: false, vehicles: true, discs: true, gravity: 'normal' }),
+			bots: [
+				{ name: 'SAVUNMA-01', faction: 'friendly', kit: 'disc', x: -4, y: 0.7, z: 8 },
+				{ name: 'SAVUNMA-02', faction: 'friendly', kit: 'pulse', x: 4, y: 0.7, z: 8 },
+				{ name: 'BOZUK-A1', faction: 'enemy', kit: 'disc', x: -6, y: 0.8, z: -28 },
+				{ name: 'BOZUK-A2', faction: 'enemy', kit: 'pulse', x: 6, y: 0.8, z: -28 },
+				{ name: 'BOZUK-A3', faction: 'enemy', kit: 'disc', x: 0, y: 0.8, z: -42 },
+				{ name: 'BOZUK-B1', faction: 'enemy', kit: 'blade', x: 32, y: 0.8, z: -14 },
+				{ name: 'BOZUK-B2', faction: 'enemy', kit: 'disc', x: 38, y: 0.8, z: -8 }
 			]
 		};
 	}

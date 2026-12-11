@@ -342,6 +342,10 @@
 											<Sparkles size={13} />
 											<span>{t('portals.tplCyberCity', appState.lang)}</span>
 										</button>
+										<button type="button" class="act-btn tpl" onclick={() => assignTemplate(idx, 'corrupted-frontier')}>
+											<Sparkles size={13} />
+											<span>{t('portals.tplFrontier', appState.lang)}</span>
+										</button>
 									{/if}
 								</div>
 							</div>

@@ -14,6 +14,7 @@
 		lon: number;
 		playerYaw: number;
 		style: OsmVisualStyle;
+		anomalies?: Array<{ id: string; lat: number; lon: number; liberated: boolean }>;
 		expanded: boolean;
 		onToggleExpand: () => void;
 		onDropWaypoint: (lat: number, lon: number) => void;
@@ -25,6 +26,7 @@
 		lon,
 		playerYaw,
 		style,
+		anomalies = [],
 		expanded,
 		onToggleExpand,
 		onDropWaypoint,
@@ -51,7 +53,7 @@
 				tiles.push({ x: wx, y: wy, dx, dy });
 			}
 		}
-		return { tiles, tx: 71 - px, ty: 71 - py };
+		return { tiles, tx: 71 - px, ty: 71 - py, playerTile: f };
 	});
 
 	const bigGrid = $derived.by(() => {
@@ -73,6 +75,24 @@
 		}
 		return { f, cx, cy, tiles, tx: 190 - px, ty: 155 - py };
 	});
+
+	const miniAnomalyPins = $derived.by(() =>
+		anomalies.map((a) => {
+			const af = latLonToTileFloat(a.lat, a.lon, 16);
+			const dxPx = (af.tx - miniGrid.playerTile.tx) * 256;
+			const dyPx = (af.ty - miniGrid.playerTile.ty) * 256;
+			return { ...a, xPct: 50 + (dxPx / 142) * 100, yPct: 50 + (dyPx / 142) * 100 };
+		})
+	);
+
+	const bigAnomalyPins = $derived.by(() =>
+		anomalies.map((a) => {
+			const af = latLonToTileFloat(a.lat, a.lon, mapZoom);
+			const dxPx = (af.tx - bigGrid.f.tx) * 256;
+			const dyPx = (af.ty - bigGrid.f.ty) * 256;
+			return { ...a, xPct: 50 + (dxPx / 380) * 100, yPct: 50 + (dyPx / 310) * 100 };
+		})
+	);
 
 	function handleBigMapClick(e: MouseEvent) {
 		const el = e.currentTarget as HTMLElement;
@@ -113,6 +133,11 @@
 			/>
 		{/each}
 	</div>
+	{#each miniAnomalyPins as ap (ap.id)}
+		{#if ap.xPct >= 4 && ap.xPct <= 96 && ap.yPct >= 4 && ap.yPct <= 96}
+			<span class="osm-anom-dot" class:safe={ap.liberated} style:left={`${ap.xPct}%`} style:top={`${ap.yPct}%`}></span>
+		{/if}
+	{/each}
 	<span class="osm-player-arrow" style:transform={`translate(-50%, -50%) rotate(${-playerYaw}rad)`}>▲</span>
 	<span class="osm-mini-badge">OSM [M]</span>
 </button>
@@ -173,6 +198,11 @@
 						/>
 					{/each}
 				</div>
+				{#each bigAnomalyPins as ap (ap.id)}
+					{#if ap.xPct >= 2 && ap.xPct <= 98 && ap.yPct >= 2 && ap.yPct <= 98}
+						<span class="osm-anom-dot big" class:safe={ap.liberated} style:left={`${ap.xPct}%`} style:top={`${ap.yPct}%`}></span>
+					{/if}
+				{/each}
 				<span class="osm-player-arrow big" style:transform={`translate(-50%, -50%) rotate(${-playerYaw}rad)`}>▲</span>
 			</div>
 
@@ -260,6 +290,30 @@
 
 	.osm-player-arrow.big {
 		font-size: 1.05rem;
+	}
+
+	.osm-anom-dot {
+		position: absolute;
+		width: 12px;
+		height: 12px;
+		transform: translate(-50%, -50%);
+		border-radius: 50%;
+		border: 2px solid #ff3366;
+		background: rgba(255, 34, 68, 0.32);
+		box-shadow: 0 0 8px rgba(255, 34, 68, 0.9);
+		pointer-events: none;
+		z-index: 2;
+	}
+
+	.osm-anom-dot.big {
+		width: 18px;
+		height: 18px;
+	}
+
+	.osm-anom-dot.safe {
+		border-color: #00ff9d;
+		background: rgba(0, 255, 157, 0.25);
+		box-shadow: 0 0 8px rgba(0, 255, 157, 0.7);
 	}
 
 	.osm-mini-badge {

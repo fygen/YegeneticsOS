@@ -25,6 +25,14 @@ import {
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { CyberDaemonSystem } from '$lib/engine/CyberDaemonSystem';
+import {
+	generateCyberCityCorruptedZones,
+	generateFrontierZones,
+	generateOsmAnomalyPockets,
+	type CorruptedZoneState,
+	type LiberationPath
+} from '$lib/engine/CorruptedZoneMath';
+import { CorruptedZoneSystem } from '$lib/engine/CorruptedZoneSystem';
 import { resolveInteractPriority } from '$lib/engine/InteractPriority';
 import {
 	ArchSectorManager
@@ -236,6 +244,17 @@ export interface BuilderHudState {
 	activeCodeTerminal: CodeRepairChallengeState | null;
 	osmHud?: OsmHudState | null;
 	activeOsmInspect?: OsmInspectTarget | null;
+	osmAnomalyMarkers?: Array<{ id: string; lat: number; lon: number; liberated: boolean }>;
+	activeCorruptedHud?: {
+		id: string;
+		label: string;
+		relaysDisabled: number;
+		relaysTotal: number;
+		corePct: number;
+		corruptedRemaining: number;
+		liberated: boolean;
+		prompt: string | null;
+	} | null;
 	activeQuest: {
 		titleKey: string;
 		progress: number;
@@ -391,6 +410,13 @@ export class CustomMapWorld implements SceneRuntime {
 	private ecosystemSystem: EcosystemPropSystem;
 	private weatherSystem: PacketWeatherSystem;
 	private daemonSystem: CyberDaemonSystem;
+	private corruptedZones: CorruptedZoneSystem;
+	private zoneSyncTimer = 0;
+	private spawnedZoneBotIds = new Set<string>();
+	private activeCorruptedHud: BuilderHudState['activeCorruptedHud'] = null;
+	private osmAnomalyMarkers: Array<{ id: string; lat: number; lon: number; liberated: boolean }> = [];
+	private insideCorruptedZone = false;
+	private wasInsideCorruptedZone = false;
 	private vehicles: PulseCycleManager;
 	private trailSystem: NeonTrailSystem;
 	private purgeEngine: PurgeCollapseEngine;
@@ -789,6 +815,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.ecosystemSystem = new EcosystemPropSystem(this.scene);
 		this.weatherSystem = new PacketWeatherSystem(this.scene, true);
 		this.daemonSystem = new CyberDaemonSystem(this.scene);
+		this.corruptedZones = new CorruptedZoneSystem(this.scene);
 		this.cityInteractive = new CityInteractiveSystem(this.scene);
 		this.scene.add(this.chunkManager.group);
 		this.voxelManager = new VoxelSectorManager(this.scene, this.isTouch);
@@ -941,6 +968,14 @@ export class CustomMapWorld implements SceneRuntime {
 					this.activeOsmInspect = updated;
 					this.emitBuilderHud(true);
 				}
+				return;
+			}
+			if (res.liberatedZoneId) {
+				const z = this.corruptedZones.markZoneLiberated(res.liberatedZoneId);
+				if (z) this.convertZoneBotsToFriendly(z);
+				appState.recordCityProgress({ liberatedZoneId: res.liberatedZoneId });
+				appState.showToast(`🛡️ ${pkt.fromName} ANOMALİ BÖLGESİNİ GÜVENLİ YAPTI!`, 2600);
+				this.emitBuilderHud(true);
 				return;
 			}
 			if (res.poweredChunkOp) {
@@ -1509,6 +1544,13 @@ export class CustomMapWorld implements SceneRuntime {
 		// AI Bots & Event-Driven Daemons + Build-mode visual spawn pads
 		this.botManager.clearBots();
 		this.daemonSystem.clearDaemons();
+		this.corruptedZones.clear();
+		this.spawnedZoneBotIds.clear();
+		this.activeCorruptedHud = null;
+		this.osmAnomalyMarkers = [];
+		this.insideCorruptedZone = false;
+		this.wasInsideCorruptedZone = false;
+		this.zoneSyncTimer = 99;
 		const bots = this.map.bots ?? [];
 		const padGeo = new THREE.CylinderGeometry(0.65, 0.72, 0.14, 12);
 		const bodyHoloGeo = new THREE.CylinderGeometry(0.28, 0.34, 1.5, 6);
@@ -2221,7 +2263,10 @@ export class CustomMapWorld implements SceneRuntime {
 		const isMounted = this.vehicles.isMounted();
 		const nearCycle = isMounted ? null : this.vehicles.findNearestCycle(p.x, p.z, 3.8);
 		const nearVehicleDistM = nearCycle ? Math.hypot(nearCycle.pos.x - p.x, nearCycle.pos.z - p.z) : null;
-		const hasCityPrompt = Boolean(this.isLegacyCityMap() && this.cityInteractive && this.cityPrompt);
+		const hasCityPrompt = Boolean(
+			(this.isLegacyCityMap() && this.cityInteractive && this.cityPrompt) ||
+				this.activeCorruptedHud?.prompt
+		);
 		const hoveredBot = this.daemonSystem?.getHoveredAgent() ?? null;
 		let inspectedTarget: OsmInspectTarget | null = null;
 		if (
@@ -2262,6 +2307,25 @@ export class CustomMapWorld implements SceneRuntime {
 			soundEngine.playUiClick();
 			this.emitBuilderHud(true);
 			return true;
+		}
+		if (action === 'city') {
+			const zoneRes = this.corruptedZones.interactNearest(p.x, p.z);
+			if (zoneRes.ok && zoneRes.zone) {
+				this.emitSparks(new THREE.Vector3(p.x, p.y - 0.3, p.z), zoneRes.justLiberated ? '#00ff9d' : '#ff3366', 12);
+				soundEngine.playEnergyPickup();
+				if (zoneRes.justLiberated) {
+					this.handleZoneLiberated(zoneRes.zone, zoneRes.path ?? 'core-repair');
+				} else {
+					appState.showToast(
+						zoneRes.action === 'relay'
+							? `📡 SİNYAL DİREĞİ KAPATILDI (${zoneRes.zone.relays.filter((r) => r.disabled).length}/${zoneRes.zone.relays.length})`
+							: `⚙️ ÇEKİRDEK ONARILIYOR %${Math.round(zoneRes.zone.coreProgress * 100)}`,
+						1900
+					);
+				}
+				this.emitBuilderHud(true);
+				return true;
+			}
 		}
 		if (action === 'city' && this.isLegacyCityMap() && this.cityInteractive) {
 			const feet = { x: p.x, y: Math.max(0, p.y - 1.75), z: p.z };
@@ -2717,6 +2781,14 @@ export class CustomMapWorld implements SceneRuntime {
 		}
 		appState.addEnergy(45);
 		this.botShieldTimer = Math.max(this.botShieldTimer, 6.0);
+		const zRep = this.corruptedZones.repairCoreFromBotNear(p.x, p.z, 0.5);
+		if (zRep.ok && zRep.zone) {
+			if (zRep.justLiberated) {
+				this.handleZoneLiberated(zRep.zone, 'core-repair');
+			} else {
+				repairedMsg = `CORE %${Math.round(zRep.zone.coreProgress * 100)}`;
+			}
+		}
 		if (agent) {
 			agent.handshakeTimer = 1.2;
 			agent.state = 'SYNC';
@@ -2748,6 +2820,158 @@ export class CustomMapWorld implements SceneRuntime {
 		appState.showToast(`🏍️ VEHICLE READY${extra}`, 2500);
 		this.emitBuilderHud(true);
 		return true;
+	}
+
+	setOsmAnomaliesEnabled(on: boolean): void {
+		if (this.isOsmWorldMap() && !on) {
+			this.corruptedZones.clear();
+			this.osmAnomalyMarkers = [];
+			this.activeCorruptedHud = null;
+			this.insideCorruptedZone = false;
+			if (this.wasInsideCorruptedZone && this.osmManager) {
+				this.wasInsideCorruptedZone = false;
+				this.applyOsmAtmosphere(this.osmManager.getVisualStyle());
+			}
+		} else {
+			this.zoneSyncTimer = 99;
+		}
+		this.emitBuilderHud(true);
+	}
+
+	private convertZoneBotsToFriendly(zone: CorruptedZoneState): void {
+		for (const bot of this.botManager.listBots()) {
+			if (bot.faction === 'enemy' && Math.hypot(bot.x - zone.x, bot.z - zone.z) <= zone.radius + 18) {
+				this.botManager.updateBot(bot.id, { faction: 'friendly', color: '#00ff9d' });
+			}
+		}
+	}
+
+	private handleZoneLiberated(zone: CorruptedZoneState, path: LiberationPath): void {
+		this.convertZoneBotsToFriendly(zone);
+		appState.addCredits(80);
+		appState.addEnergy(60);
+		appState.recordCityProgress({ liberatedZoneId: zone.id });
+		soundEngine.playGoal(true);
+		this.emitSparks(new THREE.Vector3(zone.x, this.sampleWorldSupportY(zone.x, zone.z) + 2.5, zone.z), '#00ff9d', 24);
+		this.emitLiveOp({ op: 'zone-liberated', zoneId: zone.id });
+		appState.showToast(`🛡️ ${zone.label} KURTARILDI! (${path.toUpperCase()}) +80 CR`, 3400);
+	}
+
+	private syncAndStepCorruptedZones(dt: number, px: number, py: number, pz: number): void {
+		const isFrontier = Boolean(this.map.corruptedFrontier);
+		const isCity = this.isLegacyCityMap();
+		const isOsm = this.isOsmWorldMap();
+		if (!isFrontier && !isCity && !(isOsm && appState.osmAnomaliesEnabled)) {
+			this.insideCorruptedZone = false;
+			this.activeCorruptedHud = null;
+			this.osmAnomalyMarkers = [];
+			return;
+		}
+
+		this.zoneSyncTimer += dt;
+		if (this.zoneSyncTimer >= 1.5) {
+			this.zoneSyncTimer = 0;
+			const liberatedSet = new Set(appState.cityProgress.liberatedZones ?? []);
+			let nextZones: CorruptedZoneState[] = [];
+			if (isFrontier) {
+				nextZones = generateFrontierZones(this.map.seed ?? 2027);
+			} else if (isCity) {
+				nextZones = generateCyberCityCorruptedZones(this.map.seed ?? 2027, px, pz);
+			} else if (isOsm && this.map.osmWorld && this.osmManager) {
+				const seaY = this.osmManager.getSeaLevelWorldY();
+				nextZones = generateOsmAnomalyPockets({
+					originLat: this.map.osmWorld.lat,
+					originLon: this.map.osmWorld.lon,
+					playerX: px,
+					playerZ: pz,
+					sampleElevM: (x, z) => this.osmManager!.sampleWorldHeight(x, z),
+					seaLevelWorldY: seaY
+				});
+			}
+			this.corruptedZones.syncZones(nextZones, (x, z) => this.sampleWorldSupportY(x, z), liberatedSet);
+			const syncedZones = this.corruptedZones.getZones();
+			this.osmAnomalyMarkers = syncedZones
+				.filter((z) => z.lat !== undefined && z.lon !== undefined)
+				.map((z) => ({ id: z.id, lat: z.lat!, lon: z.lon!, liberated: z.liberated }));
+
+			for (const z of syncedZones) {
+				if (z.liberated || this.spawnedZoneBotIds.has(z.id)) continue;
+				if (Math.hypot(px - z.x, pz - z.z) <= 95 && this.botManager.listBots().length + 4 <= MAX_MAP_BOTS) {
+					this.spawnedZoneBotIds.add(z.id);
+					for (let i = 0; i < z.corruptedTotal; i++) {
+						const ang = i * 2.1;
+						const bx = z.x + Math.cos(ang) * 7;
+						const bz = z.z + Math.sin(ang) * 7;
+						this.botManager.spawnBot({
+							name: `ANOMALY-${i + 1}`,
+							faction: 'enemy',
+							kit: i % 2 === 0 ? 'disc' : 'pulse',
+							color: '#ff2244',
+							x: bx,
+							y: this.sampleWorldSupportY(bx, bz) + 0.5,
+							z: bz
+						});
+					}
+					for (let i = 0; i < 2; i++) {
+						const dirZ = pz >= z.z ? 1 : -1;
+						const fx = z.x + (i === 0 ? -4 : 4);
+						const fz = z.z + dirZ * (z.radius * 0.52);
+						this.botManager.spawnBot({
+							name: `DEFEND-${i + 1}`,
+							faction: 'friendly',
+							kit: i === 0 ? 'disc' : 'pulse',
+							color: '#00ff9d',
+							x: fx,
+							y: this.sampleWorldSupportY(fx, fz) + 0.5,
+							z: fz
+						});
+					}
+				}
+			}
+		}
+
+		const res = this.corruptedZones.update(dt, px, py, pz);
+		this.insideCorruptedZone = res.insideActiveCorrupted;
+		const az = res.activeZone;
+		const promptLabel = res.nearestPrompt
+			? res.nearestPrompt.target === 'core'
+				? appState.lang === 'tr'
+					? '[E] Kızıl Çekirdeği Onar'
+					: '[E] Repair Red Core'
+				: appState.lang === 'tr'
+					? '[E] Bozuk Sinyal Direğini Kapat'
+					: '[E] Disable Signal Relay'
+			: null;
+		this.activeCorruptedHud = az
+			? {
+					id: az.id,
+					label: az.label,
+					relaysDisabled: az.relays.filter((r) => r.disabled).length,
+					relaysTotal: az.relays.length,
+					corePct: Math.round(az.coreProgress * 100),
+					corruptedRemaining: az.corruptedRemaining,
+					liberated: az.liberated,
+					prompt: promptLabel
+				}
+			: null;
+		if (promptLabel && !this.cityPrompt) {
+			this.cityPrompt = promptLabel;
+		}
+		if (this.insideCorruptedZone && !this.wasInsideCorruptedZone) {
+			this.wasInsideCorruptedZone = true;
+			if (this.scene.fog instanceof THREE.FogExp2) {
+				this.scene.fog.color.setHex(0x280814);
+				this.scene.fog.density = Math.max(this.scene.fog.density, 0.011);
+			}
+		} else if (!this.insideCorruptedZone && this.wasInsideCorruptedZone) {
+			this.wasInsideCorruptedZone = false;
+			if (isOsm && this.osmManager) {
+				this.applyOsmAtmosphere(this.osmManager.getVisualStyle());
+			} else if (this.scene.fog instanceof THREE.FogExp2) {
+				this.scene.fog.color.setHex(0x030812);
+				this.scene.fog.density = this.rules.fog;
+			}
+		}
 	}
 
 	setSelectedVoxelBlock(id: number) {
@@ -3900,10 +4124,18 @@ export class CustomMapWorld implements SceneRuntime {
 							this.emitSparks(vis.state.pos, bot.color, 10);
 						} else if (hitRes === 'desynced' || hitRes === 'immortal') {
 							vis.state.returning = true;
-							if (hitRes === 'desynced' && vis.state.ownerId === localId) {
-								this.score += 1;
-								this.combo += 1;
-								soundEngine.playGoal(true);
+							if (hitRes === 'desynced') {
+								if (bot.faction === 'enemy') {
+									const defRes = this.corruptedZones.notifyCorruptedBotDefeatedNear(bot.x, bot.z);
+									if (defRes.justLiberated && defRes.zone) {
+										this.handleZoneLiberated(defRes.zone, 'wave-clear');
+									}
+								}
+								if (vis.state.ownerId === localId) {
+									this.score += 1;
+									this.combo += 1;
+									soundEngine.playGoal(true);
+								}
 							}
 							this.emitSparks(vis.state.pos, bot.color, 14);
 						}
@@ -4475,6 +4707,9 @@ export class CustomMapWorld implements SceneRuntime {
 					this.activeElevatorShaft = null;
 					this.cityPrompt = null;
 				}
+				if (!this.buildMode) {
+					this.syncAndStepCorruptedZones(dt, curPos.x, curPos.y, curPos.z);
+				}
 				if (this.map.infinite && !this.map.voxelWorld && !isArch) {
 					const chunkChanged = this.chunkManager.updateCenter(curPos.x, curPos.z);
 					if (chunkChanged) {
@@ -4803,15 +5038,27 @@ export class CustomMapWorld implements SceneRuntime {
 					z: n.def.z,
 					available: n.cooldown <= 0
 				}));
+				const zoneCombatRules =
+					this.insideCorruptedZone && !this.rules.combat
+						? { ...this.rules, combat: true, discs: true }
+						: this.rules;
+				const botBounds = this.map.infinite
+					? {
+							minX: pose.x - 140,
+							maxX: pose.x + 140,
+							minZ: pose.z - 140,
+							maxZ: pose.z + 140
+						}
+					: {
+							minX: this.map.bounds.minX + 1,
+							maxX: this.map.bounds.maxX - 1,
+							minZ: this.map.bounds.minZ + 1,
+							maxZ: this.map.bounds.maxZ - 1
+						};
 				this.botManager.update(dt, {
 					scene: 'custom',
-					rules: this.rules,
-					bounds: {
-						minX: this.map.bounds.minX + 1,
-						maxX: this.map.bounds.maxX - 1,
-						minZ: this.map.bounds.minZ + 1,
-						maxZ: this.map.bounds.maxZ - 1
-					},
+					rules: zoneCombatRules,
+					bounds: botBounds,
 					localPlayer: {
 						id: networkManager.getLocalId(),
 						name: networkManager.getNickname(),
@@ -5096,6 +5343,8 @@ export class CustomMapWorld implements SceneRuntime {
 				? this.osmManager?.getHudSnapshot(curP.x, curP.z, curP.y, this.controls.getYaw()) ?? null
 				: null,
 			activeOsmInspect: !this.buildMode && this.isOsmWorldMap() ? this.activeOsmInspect : null,
+			osmAnomalyMarkers: this.isOsmWorldMap() ? this.osmAnomalyMarkers : [],
+			activeCorruptedHud: !this.buildMode ? this.activeCorruptedHud : null,
 			navHud:
 				!this.buildMode && this.isLegacyCityMap()
 					? {
@@ -5429,6 +5678,7 @@ export class CustomMapWorld implements SceneRuntime {
 		this.ecosystemSystem.dispose();
 		this.weatherSystem.dispose();
 		this.daemonSystem.dispose();
+		this.corruptedZones.dispose();
 		this.cityInteractive.dispose();
 		this.scene.remove(this.voxelAimWire, this.voxelCompilePreview, this.archAimWire, this.waypointBeam);
 		(this.voxelAimWire.material as THREE.Material).dispose();

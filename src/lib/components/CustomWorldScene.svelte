@@ -197,7 +197,9 @@
 		activeCodeTerminal: null,
 		navHud: null,
 		osmHud: null,
-		activeOsmInspect: null
+		activeOsmInspect: null,
+		osmAnomalyMarkers: [],
+		activeCorruptedHud: null
 	});
 
 	const compassCardinals = $derived(
@@ -375,6 +377,11 @@
 	});
 
 	$effect(() => {
+		const on = appState.osmAnomaliesEnabled;
+		if (world) world.setOsmAnomaliesEnabled(on);
+	});
+
+	$effect(() => {
 		const hex = THEME_HEX[appState.themePreset];
 		if (world) world.setThemeColor(hex);
 	});
@@ -542,6 +549,16 @@
 					<Cpu size={13} />
 					<span class="hide-sm">{t('bots.actions.osmDrone', appState.lang)}</span>
 				</button>
+				<button
+					type="button"
+					class="hud-btn"
+					class:lit={appState.osmAnomaliesEnabled}
+					onclick={() => appState.toggleOsmAnomalies()}
+					title={t('zones.anomaliesLabel', appState.lang)}
+				>
+					<span>{appState.osmAnomaliesEnabled ? '🔴' : '🕊️'}</span>
+					<span class="hide-sm">{appState.osmAnomaliesEnabled ? t('zones.anomaliesOn', appState.lang) : t('zones.anomaliesOff', appState.lang)}</span>
+				</button>
 			{/if}
 			{#if hud.navHud}
 				<button
@@ -615,6 +632,7 @@
 				lon={hud.osmHud.lon}
 				playerYaw={hud.osmHud.playerYaw}
 				style={hud.osmHud.style}
+				anomalies={hud.osmAnomalyMarkers ?? []}
 				expanded={osmMapExpanded}
 				onToggleExpand={toggleOsmMap}
 				onDropWaypoint={(lat, lon) => world?.dropOsmWaypointAtLatLon(lat, lon)}
@@ -1425,8 +1443,28 @@
 			</div>
 		{/if}
 
-		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.osmHud || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal || hud.activeOsmInspect}
+		{#if hud.voxelWorld || hud.archWorld || hud.infiniteWorld || hud.osmHud || hud.activeQuest || hud.activeBotCard || hud.activeElevator || hud.activeCircuitPuzzle || hud.activeCodeTerminal || hud.activeOsmInspect || hud.activeCorruptedHud}
 			<div class="hud-rail-left-stack">
+				{#if hud.activeCorruptedHud}
+					{@const cz = hud.activeCorruptedHud}
+					<div class="city-card corrupted-zone-card" class:liberated={cz.liberated} role="region" aria-label={cz.label}>
+						<div class="bot-card-head">
+							<div>
+								<div class="bot-card-title">{cz.liberated ? '🛡️' : '⚠️'} {cz.label}</div>
+								<div class="bot-card-sub">
+									{cz.liberated ? t('zones.liberated', appState.lang) : t('zones.active', appState.lang)}
+								</div>
+							</div>
+						</div>
+						{#if !cz.liberated}
+							<div class="zone-stats-row">
+								<span>{t('zones.relays', appState.lang)}: {cz.relaysDisabled}/{cz.relaysTotal}</span>
+								<span>{t('zones.core', appState.lang)}: %{cz.corePct}</span>
+								<span>{t('zones.hostiles', appState.lang)}: {cz.corruptedRemaining}</span>
+							</div>
+						{/if}
+					</div>
+				{/if}
 				{#if hud.osmHud}
 					<div class="voxel-status-strip" aria-live="polite">
 						<span class="voxel-biome-chip">
@@ -3124,6 +3162,25 @@
 		font-size: 0.65rem;
 		color: #93c5fd;
 		opacity: 0.85;
+	}
+
+	.corrupted-zone-card {
+		border-color: rgba(255, 51, 102, 0.72);
+		background: rgba(34, 4, 14, 0.92);
+	}
+
+	.corrupted-zone-card.liberated {
+		border-color: rgba(0, 255, 157, 0.72);
+		background: rgba(4, 30, 22, 0.92);
+	}
+
+	.zone-stats-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		color: #ffc2d4;
 	}
 
 	@media (max-width: 640px) {

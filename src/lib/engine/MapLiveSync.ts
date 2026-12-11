@@ -10,7 +10,8 @@ export type MapLiveOp =
 	| { op: 'arch-add'; module: ArchModuleDef }
 	| { op: 'arch-del'; id: string; isProcedural?: boolean }
 	| { op: 'chunk-power'; cx: number; cz: number; powered: boolean; solvedId?: string }
-	| { op: 'osm-floor'; buildingKey: string; floors: number };
+	| { op: 'osm-floor'; buildingKey: string; floors: number }
+	| { op: 'zone-liberated'; zoneId: string };
 
 export interface MapLiveOpPacket {
 	mapId: string;
@@ -31,7 +32,7 @@ export function canPeerApplyLiveOp(opts: {
 	op: MapLiveOp['op'];
 }): boolean {
 	if (opts.op === 'coop-perm') return opts.isSenderHost;
-	if (opts.op === 'chunk-power' || opts.op === 'osm-floor') return true;
+	if (opts.op === 'chunk-power' || opts.op === 'osm-floor' || opts.op === 'zone-liberated') return true;
 	if (opts.isSenderHost) return true;
 	return opts.allowGuestBuild;
 }
@@ -48,7 +49,13 @@ export function applyMapLiveOp(
 	coopBuildChanged?: boolean;
 	poweredChunkOp?: { cx: number; cz: number; powered: boolean; solvedId?: string };
 	osmFloorOp?: { buildingKey: string; floors: number };
+	liberatedZoneId?: string;
 } {
+	if (op.op === 'zone-liberated') {
+		const zoneId = typeof op.zoneId === 'string' ? op.zoneId.trim().slice(0, 64) : '';
+		if (!zoneId) return { changed: false, map };
+		return { changed: false, map, liberatedZoneId: zoneId };
+	}
 	if (op.op === 'osm-floor') {
 		const key = typeof op.buildingKey === 'string' ? op.buildingKey.trim().slice(0, 120) : '';
 		const floors = Math.max(1, Math.min(80, Math.round(Number(op.floors) || 0)));

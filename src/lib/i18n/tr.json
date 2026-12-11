@@ -291,6 +291,7 @@
     "tplPurgeRun": "Kıyamet Kaçışı (3 Perde)",
     "tplPurgeDino": "Dino-Run Neon Kıyamet",
     "tplCyberCity": "Sonsuz Dijital Şehir",
+    "tplFrontier": "Karantina Sınırı (Kızıl Bölge)",
     "assigned": "Şablon atandı",
     "cleared": "Slot temizlendi",
     "imported": "JSON harita yüklendi",
@@ -587,5 +588,15 @@
       "mvt": "Harita Verisi",
       "estimated": "Tahmini"
     }
+  },
+  "zones": {
+    "active": "GÜVENSİZ ANOMALİ BÖLGESİ · Çatış / Direk Hackle / Çekirdeği Onar",
+    "liberated": "BÖLGE KURTARILDI — GÜVENLİ ALAN",
+    "relays": "Direk",
+    "core": "Çekirdek",
+    "hostiles": "Bozuk",
+    "anomaliesLabel": "OSM Anomali Cepleri",
+    "anomaliesOn": "Açık",
+    "anomaliesOff": "Barışçıl"
   }
 }

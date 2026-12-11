@@ -13,6 +13,7 @@ export interface CityProgressSnapshot {
 	terminalsSolved: number;
 	reactorsSolved: number;
 	lampsLit: number;
+	liberatedZones?: string[];
 }
 
 export interface CompassOffsetResult {
@@ -87,13 +88,23 @@ export function sanitizeCityProgress(raw: unknown): CityProgressSnapshot {
 			}
 		}
 	}
+	const liberatedSet = new Set<string>();
+	if (Array.isArray(obj.liberatedZones)) {
+		for (const zid of obj.liberatedZones) {
+			if (typeof zid === 'string' && zid.trim()) {
+				liberatedSet.add(zid.trim().slice(0, 64));
+				if (liberatedSet.size >= 250) break;
+			}
+		}
+	}
 	return {
 		poweredChunks: Array.from(poweredSet),
 		solvedIds: Array.from(solvedSet),
 		antennasAligned: clampCount(obj.antennasAligned),
 		terminalsSolved: clampCount(obj.terminalsSolved),
 		reactorsSolved: clampCount(obj.reactorsSolved),
-		lampsLit: clampCount(obj.lampsLit)
+		lampsLit: clampCount(obj.lampsLit),
+		...(liberatedSet.size > 0 ? { liberatedZones: Array.from(liberatedSet) } : {})
 	};
 }
 

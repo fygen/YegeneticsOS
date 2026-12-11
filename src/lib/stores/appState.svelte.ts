@@ -90,6 +90,11 @@ function detectInitialBotDensity(): BotDensity {
 	return 'low';
 }
 
+function detectInitialOsmAnomalies(): boolean {
+	if (typeof window === 'undefined') return true;
+	return window.localStorage.getItem('yg_osm_anomalies') !== 'false';
+}
+
 function detectDebugMode(): boolean {
 	if (typeof window === 'undefined') return false;
 	return new URLSearchParams(window.location.search).get('debug') === '1';
@@ -122,6 +127,7 @@ class AppState {
 	lang = $state<LangCode>(detectInitialLang());
 	quality = $state<QualityLevel>(detectInitialQuality());
 	botDensity = $state<BotDensity>(detectInitialBotDensity());
+	osmAnomaliesEnabled = $state<boolean>(detectInitialOsmAnomalies());
 	themePreset = $state<ThemePreset>('cyan');
 	gravityMode = $state<GravityMode>('normal');
 	categoryFilter = $state<'all' | ItemCategory>('all');
@@ -374,6 +380,18 @@ class AppState {
 		const order: BotDensity[] = ['off', 'low', 'normal', 'high'];
 		const idx = order.indexOf(this.botDensity);
 		this.setBotDensity(order[(idx + 1) % order.length]);
+	}
+
+	setOsmAnomaliesEnabled(on: boolean) {
+		this.osmAnomaliesEnabled = on;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_osm_anomalies', String(on));
+		}
+	}
+
+	toggleOsmAnomalies() {
+		soundEngine.playUiClick();
+		this.setOsmAnomaliesEnabled(!this.osmAnomaliesEnabled);
 	}
 
 	setTheme(preset: ThemePreset) {
@@ -691,9 +709,11 @@ class AppState {
 		poweredChunkKey?: string;
 		solvedId?: string;
 		kind?: 'antenna' | 'terminal' | 'reactor' | 'lamp';
+		liberatedZoneId?: string;
 	}) {
 		const nextChunks = this.cityProgress.poweredChunks.slice();
 		const nextSolved = this.cityProgress.solvedIds.slice();
+		const nextLiberated = (this.cityProgress.liberatedZones ?? []).slice();
 		let antennasAligned = this.cityProgress.antennasAligned;
 		let terminalsSolved = this.cityProgress.terminalsSolved;
 		let reactorsSolved = this.cityProgress.reactorsSolved;
@@ -702,6 +722,10 @@ class AppState {
 
 		if (patch.poweredChunkKey && !nextChunks.includes(patch.poweredChunkKey)) {
 			nextChunks.push(patch.poweredChunkKey);
+			changed = true;
+		}
+		if (patch.liberatedZoneId && !nextLiberated.includes(patch.liberatedZoneId)) {
+			nextLiberated.push(patch.liberatedZoneId);
 			changed = true;
 		}
 		if (patch.solvedId && !nextSolved.includes(patch.solvedId)) {
@@ -720,7 +744,8 @@ class AppState {
 			antennasAligned,
 			terminalsSolved,
 			reactorsSolved,
-			lampsLit
+			lampsLit,
+			liberatedZones: nextLiberated
 		});
 		this.scheduleSave();
 	}

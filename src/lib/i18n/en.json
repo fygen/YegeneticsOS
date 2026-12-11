@@ -291,6 +291,7 @@
     "tplPurgeRun": "System Collapse Run (3-Act)",
     "tplPurgeDino": "Dino-Run Neon Apocalypse",
     "tplCyberCity": "Infinite Digital City",
+    "tplFrontier": "Corrupted Frontier (Red Sector)",
     "assigned": "Template assigned",
     "cleared": "Slot cleared",
     "imported": "JSON map loaded",
@@ -587,5 +588,15 @@
       "mvt": "Vector Tile",
       "estimated": "Estimated"
     }
+  },
+  "zones": {
+    "active": "CORRUPTED ZONE · Fight / Disable 3 Relays / Repair Core",
+    "liberated": "ZONE LIBERATED — SAFE AREA",
+    "relays": "Relays",
+    "core": "Core",
+    "hostiles": "Hostiles",
+    "anomaliesLabel": "OSM Anomaly Pockets",
+    "anomaliesOn": "Active",
+    "anomaliesOff": "Peaceful"
   }
 }
