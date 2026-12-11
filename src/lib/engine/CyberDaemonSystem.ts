@@ -36,7 +36,7 @@ interface FootprintVisual {
 	mat: THREE.MeshBasicMaterial;
 }
 
-const MAX_FOOTPRINTS = 24;
+const MAX_FOOTPRINTS = 12;
 
 /**
  * 3D Event-Driven Humanoid AI-Bot Ecosystem & Companion Drone Renderer:
@@ -59,6 +59,11 @@ export class CyberDaemonSystem {
 	private lastFootZ = 0;
 	private lastUserYaw = 0;
 	private hoveredAgent: DaemonAgentState | null = null;
+	private maxDaemons = 4;
+	private guideLine: THREE.Line;
+	private guideLineGeo: THREE.BufferGeometry;
+	private guideLineMat: THREE.LineBasicMaterial;
+	private activeGuideTarget: { agentId: string; x: number; z: number; label: string } | null = null;
 
 	// Shared obsidian armor + humanoid rig geometries
 	private armorMat = new THREE.MeshStandardMaterial({
@@ -89,6 +94,83 @@ export class CyberDaemonSystem {
 	constructor(scene: THREE.Scene) {
 		this.scene = scene;
 		this.scene.add(this.group);
+
+		this.guideLineGeo = new THREE.BufferGeometry();
+		const initPts = new Float32Array(16 * 3);
+		this.guideLineGeo.setAttribute('position', new THREE.BufferAttribute(initPts, 3));
+		this.guideLineMat = new THREE.LineBasicMaterial({
+			color: '#00f0ff',
+			transparent: true,
+			opacity: 0.88
+		});
+		this.guideLine = new THREE.Line(this.guideLineGeo, this.guideLineMat);
+		this.guideLine.visible = false;
+		this.guideLine.frustumCulled = false;
+		this.group.add(this.guideLine);
+	}
+
+	setMaxDaemons(limit: number): void {
+		this.maxDaemons = Math.max(0, Math.min(20, Math.floor(limit)));
+		this.trimToMax();
+	}
+
+	getMaxDaemons(): number {
+		return this.maxDaemons;
+	}
+
+	getDaemonCount(): number {
+		return this.entries.length;
+	}
+
+	getPrimaryAgent(): DaemonAgentState | null {
+		return this.hoveredAgent ?? this.entries[0]?.agent ?? null;
+	}
+
+	private trimToMax(): void {
+		if (this.maxDaemons === 0) {
+			for (let i = this.entries.length - 1; i >= 0; i--) {
+				const e = this.entries[i];
+				if (e.agent.followUser || e.agent.guideTarget) continue;
+				this.disposeEntry(e);
+				this.entries.splice(i, 1);
+			}
+			return;
+		}
+		for (let i = this.entries.length - 1; i >= 0 && this.entries.length > this.maxDaemons; i--) {
+			const e = this.entries[i];
+			if (e.agent.followUser || e.agent.guideTarget) continue;
+			this.disposeEntry(e);
+			this.entries.splice(i, 1);
+		}
+	}
+
+	setGuideTarget(agentId: string, target: { x: number; z: number; label: string } | null): boolean {
+		const found = this.entries.find((e) => e.agent.id === agentId);
+		if (!found) return false;
+		found.agent.guideTarget = target;
+		if (target) {
+			found.agent.followUser = false;
+			found.agent.script = null;
+			this.activeGuideTarget = { agentId, ...target };
+		} else if (this.activeGuideTarget?.agentId === agentId) {
+			this.activeGuideTarget = null;
+			this.guideLine.visible = false;
+		}
+		return true;
+	}
+
+	ensureHelperDroneNear(x: number, y: number, z: number): DaemonAgentState {
+		const existing = this.entries.find((e) => e.agent.daemonClass === 'crawler-guide');
+		if (existing) {
+			existing.agent.x = x;
+			existing.agent.y = y;
+			existing.agent.z = z;
+			existing.agent.homeX = x;
+			existing.agent.homeZ = z;
+			existing.group.position.set(x, y, z);
+			return existing.agent;
+		}
+		return this.spawnDaemon('crawler-guide', x, y, z, 'osm-helper');
 	}
 
 	spawnDaemon(daemonClass: DaemonClass, x: number, y: number, z: number, sectorKey?: string): DaemonAgentState {
@@ -315,6 +397,8 @@ export class CyberDaemonSystem {
 		}
 		this.footprints = [];
 		this.hoveredAgent = null;
+		this.activeGuideTarget = null;
+		this.guideLine.visible = false;
 	}
 
 	private recordFootprint(x: number, y: number, z: number): void {
@@ -368,7 +452,8 @@ export class CyberDaemonSystem {
 		scriptEvents: Array<{
 			agentId: string;
 			pid: number;
-			event: 'scan' | 'harvest' | 'light' | 'finished';
+			event: 'scan' | 'harvest' | 'light' | 'build' | 'guard-pulse' | 'finished';
+			buildKind?: 'cube' | 'ramp' | 'bridge';
 			x: number;
 			y: number;
 			z: number;
@@ -379,8 +464,8 @@ export class CyberDaemonSystem {
 		this.lastUserYaw = user.yaw;
 
 		this.fpCooldown -= clampedDt;
-		if (user.speed > 0.6 && this.fpCooldown <= 0) {
-			this.fpCooldown = 0.25;
+		if (this.maxDaemons > 0 && this.entries.length > 0 && user.speed > 0.6 && this.fpCooldown <= 0) {
+			this.fpCooldown = 0.35;
 			this.recordFootprint(user.x, Math.max(0, user.y - 1.75), user.z);
 		}
 
@@ -401,12 +486,12 @@ export class CyberDaemonSystem {
 		const camPos = camera.position;
 		const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
 		let bestHover: DaemonAgentState | null = null;
-		let bestHoverScore = 0.84; // generous cone (~33 deg) + close proximity override
-		let nearestCloseDist = 6.2;
+		let bestHoverScore = 0.94; // tight ~20 deg gaze cone so bots never steal [E] from vehicles/buildings
 		const scriptEvents: Array<{
 			agentId: string;
 			pid: number;
-			event: 'scan' | 'harvest' | 'light' | 'finished';
+			event: 'scan' | 'harvest' | 'light' | 'build' | 'guard-pulse' | 'finished';
+			buildKind?: 'cube' | 'ramp' | 'bridge';
 			x: number;
 			y: number;
 			z: number;
@@ -442,6 +527,7 @@ export class CyberDaemonSystem {
 					agentId: e.agent.id,
 					pid: e.agent.pid,
 					event: step.scriptEvent,
+					buildKind: step.buildKind,
 					x: e.agent.x,
 					y: e.agent.y,
 					z: e.agent.z
@@ -509,16 +595,38 @@ export class CyberDaemonSystem {
 				const nearScale = userDist < 8.5 ? 2.4 + Math.sin(e.agent.phase * 5) * 0.25 : 1.75;
 				e.floorHalo.scale.setScalar(nearScale);
 			}
-			if (dCam > 0.6 && dCam < 26) {
+			if (dCam > 0.6 && dCam < 9.5) {
 				toBot.multiplyScalar(1 / dCam);
 				const dot = camDir.dot(toBot);
 				if (dot > bestHoverScore) {
 					bestHoverScore = dot;
 					bestHover = e.agent;
-				} else if (userDist < nearestCloseDist && dot > 0.2) {
-					nearestCloseDist = userDist;
-					if (!bestHover) bestHover = e.agent;
 				}
+			}
+		}
+
+		// Update 3D luminous guide path when a bot is guiding user to a POI/waypoint
+		if (this.activeGuideTarget) {
+			const gt = this.activeGuideTarget;
+			const guideEntry = this.entries.find((en) => en.agent.id === gt.agentId);
+			const playerDist = Math.hypot(gt.x - user.x, gt.z - user.z);
+			if (!guideEntry || playerDist < 4.5) {
+				if (guideEntry) guideEntry.agent.guideTarget = null;
+				this.activeGuideTarget = null;
+				this.guideLine.visible = false;
+			} else {
+				const posAttr = this.guideLineGeo.getAttribute('position') as THREE.BufferAttribute;
+				const segs = posAttr.count - 1;
+				for (let s = 0; s <= segs; s++) {
+					const t = s / segs;
+					const px = user.x + (gt.x - user.x) * t;
+					const pz = user.z + (gt.z - user.z) * t;
+					const gy = user.sampleGroundY ? user.sampleGroundY(px, pz) : Math.max(0, user.y - 1.5);
+					const archLift = Math.sin(t * Math.PI) * 1.6;
+					posAttr.setXYZ(s, px, gy + 1.45 + archLift, pz);
+				}
+				posAttr.needsUpdate = true;
+				this.guideLine.visible = true;
 			}
 		}
 
@@ -540,19 +648,21 @@ export class CyberDaemonSystem {
 		sampleGroundY: (x: number, z: number) => number,
 		sampleBiome: (x: number, z: number) => string
 	): void {
-		const sectorSize = 32;
-		const ucx = Math.floor((userX + 16) / sectorSize);
-		const ucz = Math.floor((userZ + 16) / sectorSize);
+		const sectorSize = 48;
+		const ucx = Math.floor((userX + 24) / sectorSize);
+		const ucz = Math.floor((userZ + 24) / sectorSize);
 
-		// Cull distant dynamic sector bots (> 95m)
+		// Cull distant dynamic sector bots (> 75m)
 		for (let i = this.entries.length - 1; i >= 0; i--) {
 			const e = this.entries[i];
-			if (!e.agent.sectorKey || e.agent.followUser) continue;
-			if (Math.hypot(e.agent.x - userX, e.agent.z - userZ) > 95) {
+			if (!e.agent.sectorKey || e.agent.followUser || e.agent.guideTarget) continue;
+			if (Math.hypot(e.agent.x - userX, e.agent.z - userZ) > 75) {
 				this.disposeEntry(e);
 				this.entries.splice(i, 1);
 			}
 		}
+		this.trimToMax();
+		if (this.entries.length >= this.maxDaemons) return;
 
 		const activeSectorKeys = new Set<string>();
 		for (let i = 0; i < this.entries.length; i++) {
@@ -560,11 +670,11 @@ export class CyberDaemonSystem {
 			if (sk) activeSectorKeys.add(sk);
 		}
 
-		for (let dz = -1; dz <= 1; dz++) {
-			for (let dx = -1; dx <= 1; dx++) {
+		for (let dz = -1; dz <= 1 && this.entries.length < this.maxDaemons; dz++) {
+			for (let dx = -1; dx <= 1 && this.entries.length < this.maxDaemons; dx++) {
 				const cx = ucx + dx;
 				const cz = ucz + dz;
-				if (cx === 0 && cz === 0) continue; // plaza already holds curated 5 bots
+				if (cx === 0 && cz === 0) continue; // plaza already holds curated starter bots
 				const key = `${cx},${cz}`;
 				if (activeSectorKeys.has(key)) continue;
 
@@ -673,6 +783,8 @@ export class CyberDaemonSystem {
 
 	dispose(): void {
 		this.clearDaemons();
+		this.guideLineGeo.dispose();
+		this.guideLineMat.dispose();
 		this.armorMat.dispose();
 		this.torsoGeo.dispose();
 		this.torsoEdgesGeo.dispose();

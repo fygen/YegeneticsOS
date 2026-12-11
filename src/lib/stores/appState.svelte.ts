@@ -18,6 +18,7 @@ import type {
 	AimTarget,
 	ArcadeDifficulty,
 	ArcadeGameId,
+	BotDensity,
 	CvItem,
 	GeneratedContent,
 	GlobalCombatHudState,
@@ -79,6 +80,15 @@ function detectInitialQuality(): QualityLevel {
 	return 'auto';
 }
 
+function detectInitialBotDensity(): BotDensity {
+	if (typeof window === 'undefined') return 'low';
+	const stored = window.localStorage.getItem('yg_bot_density');
+	if (stored === 'off' || stored === 'low' || stored === 'normal' || stored === 'high') {
+		return stored;
+	}
+	return 'low';
+}
+
 function detectDebugMode(): boolean {
 	if (typeof window === 'undefined') return false;
 	return new URLSearchParams(window.location.search).get('debug') === '1';
@@ -110,6 +120,7 @@ class AppState {
 	transition = $state<TransitionDirection>('idle');
 	lang = $state<LangCode>(detectInitialLang());
 	quality = $state<QualityLevel>(detectInitialQuality());
+	botDensity = $state<BotDensity>(detectInitialBotDensity());
 	themePreset = $state<ThemePreset>('cyan');
 	gravityMode = $state<GravityMode>('normal');
 	categoryFilter = $state<'all' | ItemCategory>('all');
@@ -336,6 +347,20 @@ class AppState {
 		const order: QualityLevel[] = ['auto', 'low', 'medium', 'high'];
 		const idx = order.indexOf(this.quality);
 		this.setQuality(order[(idx + 1) % order.length]);
+	}
+
+	setBotDensity(next: BotDensity) {
+		this.botDensity = next;
+		if (typeof window !== 'undefined') {
+			window.localStorage.setItem('yg_bot_density', next);
+		}
+	}
+
+	cycleBotDensity() {
+		soundEngine.playUiClick();
+		const order: BotDensity[] = ['off', 'low', 'normal', 'high'];
+		const idx = order.indexOf(this.botDensity);
+		this.setBotDensity(order[(idx + 1) % order.length]);
 	}
 
 	setTheme(preset: ThemePreset) {

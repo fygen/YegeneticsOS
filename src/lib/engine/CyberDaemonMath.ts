@@ -12,6 +12,12 @@ export interface SessionFootprintNode {
 	age: number;
 }
 
+export interface BotGuideTarget {
+	x: number;
+	z: number;
+	label: string;
+}
+
 export interface DaemonAgentState {
 	id: string;
 	pid: number;
@@ -31,6 +37,8 @@ export interface DaemonAgentState {
 	handshakeTimer: number;
 	statusLabel: string;
 	followUser?: boolean;
+	guideTarget?: BotGuideTarget | null;
+	guardRadius?: number;
 	sectorKey?: string;
 	script?: BotScriptProgram | null;
 }
@@ -102,7 +110,11 @@ export function stepDaemonAgent(
 	agent: DaemonAgentState,
 	dt: number,
 	ctx: DaemonStepContext
-): { clearedFootprintId?: string; scriptEvent?: 'scan' | 'harvest' | 'light' | 'finished' } {
+): {
+	clearedFootprintId?: string;
+	scriptEvent?: 'scan' | 'harvest' | 'light' | 'build' | 'guard-pulse' | 'finished';
+	buildKind?: 'cube' | 'ramp' | 'bridge';
+} {
 	const clampedDt = Math.min(dt, 0.05);
 	agent.phase += clampedDt;
 	agent.stateTimer = Math.max(0, agent.stateTimer - clampedDt);
@@ -115,12 +127,14 @@ export function stepDaemonAgent(
 	const intent = classifyUserIntent(ctx.userSpeed, ctx.userTurnRate);
 
 	let clearedFootprintId: string | undefined;
-	let scriptEvent: 'scan' | 'harvest' | 'light' | 'finished' | undefined;
+	let scriptEvent: 'scan' | 'harvest' | 'light' | 'build' | 'guard-pulse' | 'finished' | undefined;
+	let buildKind: 'cube' | 'ramp' | 'bridge' | undefined;
 
 	if (agent.script && agent.script.running) {
 		const res = stepBotScriptOnAgent(agent, clampedDt, ctx);
 		if (res.handled) {
 			scriptEvent = res.event;
+			buildKind = res.buildKind;
 		}
 	}
 
@@ -180,11 +194,13 @@ export function stepDaemonAgent(
 			agent.x += (dxU / distU) * 5.8 * clampedDt;
 			agent.z += (dzU / distU) * 5.8 * clampedDt;
 		} else {
-			// Seeks nearest User Session Footprint to purge; yields politely aside when User approaches closely
+			// Seeks nearest non-clinging Session Footprint to purge; keeps polite space around User
 			let nearestFp: SessionFootprintNode | null = null;
 			let bestFpDist = 26;
 			for (let i = 0; i < ctx.footprints.length; i++) {
 				const fp = ctx.footprints[i];
+				const fpUserDist = Math.hypot(fp.x - ctx.userX, fp.z - ctx.userZ);
+				if (fpUserDist < 4.5) continue;
 				const d = Math.hypot(fp.x - agent.x, fp.z - agent.z);
 				if (d < bestFpDist) {
 					bestFpDist = d;
@@ -254,22 +270,45 @@ export function stepDaemonAgent(
 			}
 		}
 	} else if (agent.daemonClass === 'crawler-guide') {
-		// Escorts User closely when followUser is toggled, or peacefully in MID/NEAR range
 		agent.alert = false;
-		if (agent.followUser || (zone !== 'FAR' && intent === 'OBSERVER')) {
-			agent.yaw = Math.atan2(-dxU, -dzU);
-			if (distU > (agent.followUser ? 3.8 : 4.4)) {
+		if (agent.guideTarget) {
+			const gdx = agent.guideTarget.x - agent.x;
+			const gdz = agent.guideTarget.z - agent.z;
+			const gDist = Math.hypot(gdx, gdz);
+			if (gDist > 2.2) {
 				agent.state = 'DISPATCH';
-				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'APPROACHING USER';
-				const followSpd = agent.followUser ? 7.2 : 4.8;
+				agent.statusLabel = `GUIDING -> ${agent.guideTarget.label}`;
+				agent.yaw = Math.atan2(-gdx, -gdz);
+				const guideSpd = 7.8;
+				agent.speed = guideSpd;
+				agent.x += (gdx / gDist) * Math.min(guideSpd * clampedDt, gDist);
+				agent.z += (gdz / gDist) * Math.min(guideSpd * clampedDt, gDist);
+			} else {
+				agent.state = 'SYNC';
+				agent.speed = 0;
+				agent.yaw = Math.atan2(-dxU, -dzU);
+				agent.statusLabel = `ARRIVED: ${agent.guideTarget.label}`;
+			}
+		} else if (agent.followUser) {
+			agent.yaw = Math.atan2(-dxU, -dzU);
+			if (distU > 3.8) {
+				agent.state = 'DISPATCH';
+				agent.statusLabel = 'FOLLOWING USER';
+				const followSpd = 7.2;
 				agent.speed = followSpd;
 				agent.x += (dxU / distU) * followSpd * clampedDt;
 				agent.z += (dzU / distU) * followSpd * clampedDt;
 			} else {
 				agent.state = 'SYNC';
 				agent.speed = 0;
-				agent.statusLabel = agent.followUser ? 'FOLLOWING USER' : 'GUIDE ESCORT';
+				agent.statusLabel = 'FOLLOWING USER';
 			}
+		} else if (distU < 3.4 && distU > 0.05) {
+			agent.state = 'IDLE';
+			agent.speed = 3.2;
+			agent.statusLabel = 'YIELDING';
+			agent.x += (-dxU / distU) * 3.2 * clampedDt;
+			agent.z += (-dzU / distU) * 3.2 * clampedDt;
 		} else {
 			agent.state = 'IDLE';
 			agent.statusLabel = 'INDEXING SECTORS';
@@ -283,10 +322,10 @@ export function stepDaemonAgent(
 		}
 		if (!ctx.sampleGroundY) agent.y = 0;
 	} else if (agent.daemonClass === 'cron-swarm') {
-		// Periodic formation orbit; splits smoothly when User walks directly through (< 4.2m)
+		// Periodic formation orbit anchored at sector home; splits smoothly when User walks directly through (< 4.2m)
 		agent.alert = false;
-		const orbitX = ctx.userX * 0.15 + agent.homeX * 0.85 + Math.cos(agent.phase * 0.65) * 8;
-		const orbitZ = ctx.userZ * 0.15 + agent.homeZ * 0.85 + Math.sin(agent.phase * 0.65) * 8;
+		const orbitX = agent.homeX + Math.cos(agent.phase * 0.65) * 6.5;
+		const orbitZ = agent.homeZ + Math.sin(agent.phase * 0.65) * 6.5;
 		let vx = orbitX - agent.x;
 		let vz = orbitZ - agent.z;
 
@@ -343,5 +382,5 @@ export function stepDaemonAgent(
 		agent.y += (groundY - agent.y) * Math.min(1, clampedDt * 12);
 	}
 
-	return { clearedFootprintId, scriptEvent };
+	return { clearedFootprintId, scriptEvent, buildKind };
 }

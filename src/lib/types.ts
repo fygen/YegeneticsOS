@@ -3,6 +3,14 @@ export type TransitionDirection = 'idle' | 'to-2d' | 'to-3d';
 export type ItemCategory = 'experience' | 'project' | 'education';
 export type LangCode = 'en' | 'tr';
 export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
+export type BotDensity = 'off' | 'low' | 'normal' | 'high';
+
+export const BOT_DENSITY_LIMITS: Record<BotDensity, number> = {
+	off: 0,
+	low: 4,
+	normal: 8,
+	high: 14
+};
 export type GravityMode = 'normal' | 'low' | 'zero';
 export type ThemePreset = 'cyan' | 'amber' | 'violet' | 'red' | 'emerald';
 export type ArcadeDifficulty = 'easy' | 'normal' | 'pro';

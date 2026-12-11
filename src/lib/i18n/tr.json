@@ -484,10 +484,25 @@
       "stop": "Durdur",
       "presets": {
         "patrolScan": "Devriye & Tara",
+        "guard": "Bölgeyi Koru",
+        "build": "Blok İnşa Et",
         "comeLight": "Gel & Işık Yak",
         "harvest": "Enerji Hasadı",
         "returnHome": "Üsse Dön"
       }
+    },
+    "density": {
+      "label": "Bot Yoğunluğu",
+      "off": "Kapalı (0)",
+      "low": "Az (4)",
+      "normal": "Normal (8)",
+      "high": "Yoğun (14)"
+    },
+    "actions": {
+      "guide": "Rota Göster",
+      "repair": "Onar & Şarj",
+      "summonVehicle": "Araç Getir",
+      "osmDrone": "Drone"
     }
   },
   "city": {

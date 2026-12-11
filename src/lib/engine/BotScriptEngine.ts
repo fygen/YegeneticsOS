@@ -4,6 +4,8 @@ export type BotScriptInstruction =
 	| { op: 'goto'; x: number; z: number }
 	| { op: 'patrol'; radius: number }
 	| { op: 'follow'; durationSec: number }
+	| { op: 'guard'; radius: number; durationSec: number }
+	| { op: 'build'; kind: 'cube' | 'ramp' | 'bridge' }
 	| { op: 'scan' }
 	| { op: 'harvest' }
 	| { op: 'light' }
@@ -30,6 +32,8 @@ export interface BotScriptPreset {
 
 export const BOT_SCRIPT_PRESETS: BotScriptPreset[] = [
 	{ id: 'patrol-scan', labelKey: 'bots.script.presets.patrolScan', script: 'patrol 10; scan; wait 2; loop' },
+	{ id: 'guard-perimeter', labelKey: 'bots.script.presets.guard', script: 'guard 8 10; scan; loop' },
+	{ id: 'assist-build', labelKey: 'bots.script.presets.build', script: 'goto here; build cube; wait 1' },
 	{ id: 'come-light', labelKey: 'bots.script.presets.comeLight', script: 'goto here; light; scan' },
 	{ id: 'harvest-loop', labelKey: 'bots.script.presets.harvest', script: 'patrol 8; harvest; wait 3; loop' },
 	{ id: 'return-home', labelKey: 'bots.script.presets.returnHome', script: 'return; wait 1' }
@@ -104,6 +108,22 @@ export function parseBotScript(
 				return { ok: false, error: `Invalid wait duration in "${part}"` };
 			}
 			instructions.push({ op: 'wait', sec });
+		} else if (cmd === 'guard') {
+			const radius = tokens[1] !== undefined ? Number(tokens[1]) : 8;
+			const durationSec = tokens[2] !== undefined ? Number(tokens[2]) : 12;
+			if (!Number.isFinite(radius) || radius < 2 || radius > 36) {
+				return { ok: false, error: `Invalid guard radius (2-36) in "${part}"` };
+			}
+			if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 60) {
+				return { ok: false, error: `Invalid guard seconds in "${part}"` };
+			}
+			instructions.push({ op: 'guard', radius, durationSec });
+		} else if (cmd === 'build') {
+			const rawKind = (tokens[1] || 'cube').toLowerCase();
+			if (rawKind !== 'cube' && rawKind !== 'ramp' && rawKind !== 'bridge') {
+				return { ok: false, error: `Invalid build kind "${rawKind}" (use cube|ramp|bridge)` };
+			}
+			instructions.push({ op: 'build', kind: rawKind });
 		} else if (cmd === 'scan' || cmd === 'harvest' || cmd === 'light' || cmd === 'return') {
 			instructions.push({ op: cmd });
 		} else {
@@ -148,7 +168,11 @@ export function stepBotScriptOnAgent(
 	agent: DaemonAgentState,
 	dt: number,
 	ctx: DaemonStepContext
-): { handled: boolean; event?: 'scan' | 'harvest' | 'light' | 'finished' } {
+): {
+	handled: boolean;
+	event?: 'scan' | 'harvest' | 'light' | 'build' | 'guard-pulse' | 'finished';
+	buildKind?: 'cube' | 'ramp' | 'bridge';
+} {
 	const prog = agent.script;
 	if (!prog || !prog.running || prog.instructions.length === 0) {
 		return { handled: false };
@@ -167,6 +191,16 @@ export function stepBotScriptOnAgent(
 		agent.state = 'SYNC';
 		agent.statusLabel = `${labelPrefix} LOOP`;
 		return { handled: true };
+	}
+
+	if (ins.op === 'build') {
+		agent.state = 'SYNC';
+		agent.handshakeTimer = 0.7;
+		agent.speed = 0;
+		agent.statusLabel = `${labelPrefix} BUILD ${ins.kind.toUpperCase()}`;
+		prog.lastStepLabel = agent.statusLabel;
+		advancePc(prog);
+		return { handled: true, event: 'build', buildKind: ins.kind };
 	}
 
 	if (ins.op === 'scan' || ins.op === 'harvest' || ins.op === 'light') {
@@ -191,6 +225,36 @@ export function stepBotScriptOnAgent(
 			return { handled: true, event: done };
 		}
 		return { handled: true };
+	}
+
+	if (ins.op === 'guard') {
+		const startedPulse = prog.waitTimer <= 0;
+		if (startedPulse) prog.waitTimer = ins.durationSec;
+		prog.waitTimer -= dt;
+		agent.guardRadius = ins.radius;
+		const ang = agent.phase * 1.1;
+		const gx = agent.homeX + Math.cos(ang) * ins.radius;
+		const gz = agent.homeZ + Math.sin(ang) * ins.radius;
+		const dx = gx - agent.x;
+		const dz = gz - agent.z;
+		const d = Math.hypot(dx, dz);
+		agent.state = 'EXECUTE';
+		agent.alert = false;
+		if (d > 0.5) {
+			agent.yaw = Math.atan2(-dx, -dz);
+			agent.speed = 6.2;
+			agent.x += (dx / d) * Math.min(d, agent.speed * dt);
+			agent.z += (dz / d) * Math.min(d, agent.speed * dt);
+		} else {
+			agent.speed = 0;
+		}
+		agent.statusLabel = `${labelPrefix} GUARD ${Math.max(0, prog.waitTimer).toFixed(0)}s`;
+		prog.lastStepLabel = agent.statusLabel;
+		if (prog.waitTimer <= 0) {
+			const done = advancePc(prog);
+			return { handled: true, event: done ?? (startedPulse ? 'guard-pulse' : undefined) };
+		}
+		return { handled: true, event: startedPulse ? 'guard-pulse' : undefined };
 	}
 
 	if (ins.op === 'follow') {

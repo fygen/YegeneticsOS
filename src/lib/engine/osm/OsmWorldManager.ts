@@ -26,7 +26,7 @@ import {
 	signedPolygonArea2D,
 	tilePixelToLatLon
 } from './OsmGeoMath';
-import { classifyOsmPoi, type OsmPoiCategory } from './OsmPoiCatalog';
+import { classifyOsmPoi, getOsmPoiSpec, type OsmPoiCategory } from './OsmPoiCatalog';
 
 const CHUNK_SIZE_M = 256;
 const MAX_POI_SPRITES = 18;
@@ -1894,6 +1894,44 @@ export class OsmWorldManager {
 				return bestY;
 			}
 		};
+	}
+
+	findNearestPoiInfo(
+		wx: number,
+		wz: number,
+		maxDist = 260
+	): { x: number; z: number; name: string; icon: string } | null {
+		const merged = this.collectMergedPois();
+		let best: { x: number; z: number; name: string; icon: string } | null = null;
+		let bestDistSq = maxDist * maxDist;
+		for (const p of merged) {
+			if (!p.name) continue;
+			const dx = p.x - wx;
+			const dz = p.z - wz;
+			const d2 = dx * dx + dz * dz;
+			if (d2 > 36 && d2 < bestDistSq) {
+				bestDistSq = d2;
+				best = {
+					x: p.x,
+					z: p.z,
+					name: p.name,
+					icon: getOsmPoiSpec(p.category).icon
+				};
+			}
+		}
+		return best;
+	}
+
+	countPoisNear(wx: number, wz: number, radiusM = 120): number {
+		const merged = this.collectMergedPois();
+		const r2 = radiusM * radiusM;
+		let count = 0;
+		for (const p of merged) {
+			const dx = p.x - wx;
+			const dz = p.z - wz;
+			if (dx * dx + dz * dz <= r2) count += 1;
+		}
+		return count;
 	}
 
 	getHudSnapshot(playerX: number, playerZ: number, playerY = 1.75, playerYaw = 0): OsmHudState | null {

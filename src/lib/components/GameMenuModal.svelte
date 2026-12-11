@@ -20,7 +20,8 @@
 		Keyboard,
 		RotateCcw,
 		Sliders,
-		Radio
+		Radio,
+		Cpu
 	} from 'lucide-svelte';
 	import { appState } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -214,6 +215,10 @@
 						<button type="button" class="menu-card" onclick={() => appState.cycleQuality()}>
 							<Gauge size={16} />
 							<span>{t('quality.label', appState.lang)}: {t(`quality.${appState.quality}`, appState.lang)}</span>
+						</button>
+						<button type="button" class="menu-card" onclick={() => appState.cycleBotDensity()}>
+							<Cpu size={16} />
+							<span>{t('bots.density.label', appState.lang)}: {t(`bots.density.${appState.botDensity}`, appState.lang)}</span>
 						</button>
 						<button type="button" class="menu-card" onclick={() => appState.toggleSfx()}>
 							{#if appState.sfxEnabled}

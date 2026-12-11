@@ -30,7 +30,8 @@
 		MapPin,
 		Globe,
 		Sun,
-		Moon
+		Moon,
+		Cpu
 	} from 'lucide-svelte';
 	import { appState, THEME_HEX } from '$lib/stores/appState.svelte';
 	import { t } from '$lib/i18n';
@@ -369,6 +370,11 @@
 	});
 
 	$effect(() => {
+		const d = appState.botDensity;
+		if (world) world.setBotDensity(d);
+	});
+
+	$effect(() => {
 		const hex = THEME_HEX[appState.themePreset];
 		if (world) world.setThemeColor(hex);
 	});
@@ -522,6 +528,19 @@
 				>
 					<MapIcon size={13} />
 					<span>[M]</span>
+				</button>
+				<button
+					type="button"
+					class="hud-btn cyan"
+					class:lit={Boolean(hud.activeBotCard)}
+					onclick={() => {
+						soundEngine.playUiClick();
+						world?.toggleOsmHelperDrone();
+					}}
+					title={t('bots.actions.osmDrone', appState.lang)}
+				>
+					<Cpu size={13} />
+					<span class="hide-sm">{t('bots.actions.osmDrone', appState.lang)}</span>
 				</button>
 			{/if}
 			{#if hud.navHud}
@@ -1677,6 +1696,15 @@
 									{hud.activeBotCard.following ? t('bots.unfollow', appState.lang) : t('bots.follow', appState.lang)}
 								</button>
 							{/if}
+							<button type="button" class="bot-act-btn accent" onclick={() => world?.dispatchBotGuide()}>
+								{t('bots.actions.guide', appState.lang)}
+							</button>
+							<button type="button" class="bot-act-btn" onclick={() => world?.dispatchBotRepair()}>
+								{t('bots.actions.repair', appState.lang)}
+							</button>
+							<button type="button" class="bot-act-btn" onclick={() => world?.dispatchBotSummonVehicle()}>
+								{t('bots.actions.summonVehicle', appState.lang)}
+							</button>
 							<button type="button" class="bot-act-btn" onclick={() => world?.triggerActiveBotScan()}>
 								{t('bots.scan', appState.lang)}
 							</button>

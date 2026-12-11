@@ -305,6 +305,32 @@ export class PulseCycleManager {
 		return true;
 	}
 
+	summonNearestOrSpawn(x: number, y: number, z: number, yaw: number, color = '#00f0ff'): VehicleEntity {
+		let best: VehicleEntity | null = null;
+		let bestD = Infinity;
+		for (let i = 0; i < this.cycles.length; i++) {
+			const c = this.cycles[i];
+			if (c.id === this.activeCycleId) continue;
+			const d = Math.hypot(c.pos.x - x, c.pos.z - z);
+			if (d < bestD) {
+				bestD = d;
+				best = c;
+			}
+		}
+		if (best) {
+			best.pos.set(x, y, z);
+			best.yaw = yaw;
+			best.velY = 0;
+			best.speed = 0;
+			best.roll = 0;
+			best.group.position.copy(best.pos);
+			best.group.rotation.set(0, yaw, 0);
+			soundEngine.playEnergyPickup();
+			return best;
+		}
+		return this.spawnCycle(x, y, z, yaw, color);
+	}
+
 	dismount(): { x: number; y: number; z: number; yaw: number } | null {
 		const active = this.getActiveCycle();
 		if (!active) return null;

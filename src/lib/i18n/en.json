@@ -484,10 +484,25 @@
       "stop": "Stop",
       "presets": {
         "patrolScan": "Patrol & Scan",
+        "guard": "Guard Perimeter",
+        "build": "Build Block",
         "comeLight": "Come & Light",
         "harvest": "Harvest Loop",
         "returnHome": "Return Home"
       }
+    },
+    "density": {
+      "label": "Bot Density",
+      "off": "Off (0)",
+      "low": "Low (4)",
+      "normal": "Normal (8)",
+      "high": "High (14)"
+    },
+    "actions": {
+      "guide": "Show Route",
+      "repair": "Repair & Charge",
+      "summonVehicle": "Summon Vehicle",
+      "osmDrone": "Drone"
     }
   },
   "city": {

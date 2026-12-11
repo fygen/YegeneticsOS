@@ -25,6 +25,7 @@ import {
 import { ChunkedMapRenderer } from '$lib/engine/ChunkedMapRenderer';
 import { controlBindings } from '$lib/engine/ControlBindings';
 import { CyberDaemonSystem } from '$lib/engine/CyberDaemonSystem';
+import { resolveInteractPriority } from '$lib/engine/InteractPriority';
 import {
 	ArchSectorManager
 } from '$lib/engine/arch/ArchSectorManager';
@@ -92,21 +93,23 @@ import { ControlsManager, type BoxObstacle } from '$lib/three/ControlsManager';
 import { GliderRig } from '$lib/three/GliderRig';
 import { RemoteAvatarManager } from '$lib/three/RemoteAvatarManager';
 import { createSafeWebGLRenderer, disposeWebGLRenderer } from '$lib/three/webgl';
-import type {
-	BotFaction,
-	DaemonClass,
-	DiscThrowEvent,
-	GravityMode,
-	MapBlockBehavior,
-	PacketWeatherState,
-	PerfTelemetry,
-	PurgeCollapseStyle,
-	PurgeVariant,
-	QualityLevel,
-	SkillKitId,
-	SpawnableEntityKind,
-	SwingStyle,
-	WorldPresetId
+import {
+	BOT_DENSITY_LIMITS,
+	type BotDensity,
+	type BotFaction,
+	type DaemonClass,
+	type DiscThrowEvent,
+	type GravityMode,
+	type MapBlockBehavior,
+	type PacketWeatherState,
+	type PerfTelemetry,
+	type PurgeCollapseStyle,
+	type PurgeVariant,
+	type QualityLevel,
+	type SkillKitId,
+	type SpawnableEntityKind,
+	type SwingStyle,
+	type WorldPresetId
 } from '$lib/types';
 
 export type BuilderToolKind =
@@ -740,13 +743,7 @@ export class CustomMapWorld implements SceneRuntime {
 					}
 					return;
 				}
-				const hadBot = this.triggerInteract();
-				if (!hadBot && !this.vehicles.isMounted()) {
-					const pose = this.controls.getPoseSnapshot();
-					if (this.vehicles.findNearestCycle(pose.x, pose.z)) {
-						this.toggleMountCycle();
-					}
-				}
+				this.triggerInteract();
 			},
 			onFpsChange: (locked) => this.callbacks.onFpsChange?.(locked),
 			onPointerDelta: (dx, dy) => {
@@ -1536,12 +1533,26 @@ export class CustomMapWorld implements SceneRuntime {
 				`${b.daemonClass ? `DAEMON ${b.daemonClass.toUpperCase()}` : `BOT ${b.name || i + 1} [${(b.faction || 'enemy').toUpperCase()}]`}`
 			);
 		}
-		if (!this.buildMode && spawnedDaemonsCount === 0 && (this.map.infinite || this.map.biome === 'cyber-city')) {
-			this.daemonSystem.spawnDaemon('crawler-guide', 4, 1.6, 4);
-			this.daemonSystem.spawnDaemon('garbage-collector', -6, 0, 2);
-			this.daemonSystem.spawnDaemon('firewall-guard', -9, 0, -6);
-			this.daemonSystem.spawnDaemon('data-runner', 8, 0, -4);
-			this.daemonSystem.spawnDaemon('cron-swarm', 0, 2.2, -8);
+		const maxDaemons = this.isOsmWorldMap() ? 0 : BOT_DENSITY_LIMITS[appState.botDensity];
+		this.daemonSystem.setMaxDaemons(maxDaemons);
+		if (
+			!this.buildMode &&
+			!this.isOsmWorldMap() &&
+			maxDaemons > 0 &&
+			spawnedDaemonsCount === 0 &&
+			(this.map.infinite || this.map.biome === 'cyber-city')
+		) {
+			const starters: Array<[DaemonClass, number, number, number]> = [
+				['crawler-guide', 4, 1.6, 4],
+				['garbage-collector', -6, 0, 2],
+				['firewall-guard', -9, 0, -6],
+				['data-runner', 8, 0, -4],
+				['cron-swarm', 0, 2.2, -8]
+			];
+			for (let i = 0; i < Math.min(starters.length, maxDaemons); i++) {
+				const [cls, sx, sy, sz] = starters[i];
+				this.daemonSystem.spawnDaemon(cls, sx, sy, sz);
+			}
 		}
 
 		// Player Spawns (Build-mode cyan holo pads + facing arrow)
@@ -2184,32 +2195,65 @@ export class CustomMapWorld implements SceneRuntime {
 		appState.showToast(`QUEST COMPLETE · +${credits} CR · +${buffer} BUFFER`, 3800);
 	}
 
+	setBotDensity(density: BotDensity): void {
+		const limit = this.isOsmWorldMap() ? 0 : BOT_DENSITY_LIMITS[density];
+		this.daemonSystem.setMaxDaemons(limit);
+		this.emitBuilderHud(true);
+	}
+
 	/**
 	 * Unified interaction handler shared by PC [E] and Mobile Interact slot:
-	 * 1) If hovering or close to a Daemon Bot -> instant quick buff/effect + compact interactive card
-	 * 2) Otherwise mount/dismount nearest Neon Motor or NeoCopter.
+	 * Uses strict priority: Dismount -> Near Vehicle Mount -> City -> Focused Bot -> OSM Inspect.
 	 */
 	triggerInteract(): boolean {
 		if (this.buildMode) return false;
-		if (this.isOsmWorldMap() && this.osmManager) {
+		const p = this.getPlayerPosition();
+		const isMounted = this.vehicles.isMounted();
+		const nearCycle = isMounted ? null : this.vehicles.findNearestCycle(p.x, p.z, 3.8);
+		const nearVehicleDistM = nearCycle ? Math.hypot(nearCycle.pos.x - p.x, nearCycle.pos.z - p.z) : null;
+		const hasCityPrompt = Boolean(this.isLegacyCityMap() && this.cityInteractive && this.cityPrompt);
+		const hoveredBot = this.daemonSystem?.getHoveredAgent() ?? null;
+		let inspectedTarget: OsmInspectTarget | null = null;
+		if (
+			this.isOsmWorldMap() &&
+			this.osmManager &&
+			!isMounted &&
+			nearVehicleDistM === null &&
+			!hoveredBot
+		) {
 			this.camera.getWorldDirection(this._fwd);
-			const inspected = this.osmManager.inspectAimedBuildingOrPoi(this.camera.position, this._fwd, 48);
-			if (inspected) {
-				this.activeOsmInspect = inspected;
-				this.controls.exitPointerLock();
-				soundEngine.playUiClick();
-				this.emitBuilderHud(true);
-				return true;
-			}
-			if (this.activeOsmInspect) {
-				this.activeOsmInspect = null;
-				soundEngine.playUiClick();
-				this.emitBuilderHud(true);
-				return true;
-			}
+			inspectedTarget = this.osmManager.inspectAimedBuildingOrPoi(this.camera.position, this._fwd, 38);
 		}
-		if (this.isLegacyCityMap() && this.cityInteractive) {
-			const p = this.getPlayerPosition();
+
+		const action = resolveInteractPriority({
+			isMounted,
+			nearVehicleDistM,
+			hasCityPrompt,
+			hasFocusedBot: Boolean(hoveredBot),
+			hasOsmAimTarget: Boolean(inspectedTarget),
+			hasOpenOsmInspect: Boolean(this.activeOsmInspect)
+		});
+
+		if (action === 'dismount' || action === 'mount') {
+			this.activeOsmInspect = null;
+			this.toggleMountCycle();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (action === 'osm-inspect' && inspectedTarget) {
+			this.activeOsmInspect = inspectedTarget;
+			this.controls.exitPointerLock();
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (action === 'osm-close') {
+			this.activeOsmInspect = null;
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+			return true;
+		}
+		if (action === 'city' && this.isLegacyCityMap() && this.cityInteractive) {
 			const feet = { x: p.x, y: Math.max(0, p.y - 1.75), z: p.z };
 			const curEnergy = appState.buffs.infiniteEnergy ? 9999 : appState.vitals.energy;
 			const outcome = this.cityInteractive.interactNearest(feet, curEnergy);
@@ -2299,37 +2343,35 @@ export class CustomMapWorld implements SceneRuntime {
 				}
 			}
 		}
-		const ping = this.daemonSystem?.pingHovered();
-		if (ping?.ok && ping.agent) {
-			const a = ping.agent;
-			const quick = this.botQuestManager.triggerQuickAction(a.daemonClass);
-			if (quick.energyDelta > 0) appState.addEnergy(quick.energyDelta);
-			if (quick.creditDelta > 0) appState.addCredits(quick.creditDelta);
-			if (quick.bufferDelta > 0) this.voxelBufferCount += quick.bufferDelta;
-			if (quick.speedBoostSec > 0) this.botSpeedBoostTimer = Math.max(this.botSpeedBoostTimer, quick.speedBoostSec);
-			if (quick.shieldSec > 0) this.botShieldTimer = Math.max(this.botShieldTimer, quick.shieldSec);
-			if (quick.scanTrigger) this.triggerActiveBotScan(a.x, a.z);
+		if (action === 'bot') {
+			const ping = this.daemonSystem?.pingHovered();
+			if (ping?.ok && ping.agent) {
+				const a = ping.agent;
+				const quick = this.botQuestManager.triggerQuickAction(a.daemonClass);
+				if (quick.energyDelta > 0) appState.addEnergy(quick.energyDelta);
+				if (quick.creditDelta > 0) appState.addCredits(quick.creditDelta);
+				if (quick.bufferDelta > 0) this.voxelBufferCount += quick.bufferDelta;
+				if (quick.speedBoostSec > 0) this.botSpeedBoostTimer = Math.max(this.botSpeedBoostTimer, quick.speedBoostSec);
+				if (quick.shieldSec > 0) this.botShieldTimer = Math.max(this.botShieldTimer, quick.shieldSec);
+				if (quick.scanTrigger) this.triggerActiveBotScan(a.x, a.z);
 
-			this.activeBotCard = {
-				id: a.id,
-				pid: a.pid,
-				daemonClass: a.daemonClass,
-				statusLabel: a.statusLabel,
-				following: Boolean(a.followUser),
-				quickSummary: quick.summaryKey,
-				canFollow: a.daemonClass === 'crawler-guide' || a.daemonClass === 'garbage-collector',
-				scriptRaw: a.script?.raw ?? 'patrol 10; scan; wait 2; loop',
-				scriptRunning: Boolean(a.script?.running),
-				scriptStatus: a.script?.lastStepLabel ?? a.statusLabel
-			};
-			soundEngine.playEnergyPickup();
-			if (ping.message) appState.showToast(ping.message, 3200);
-			this.emitBuilderHud(true);
-			return true;
-		}
-		if (this.vehicles.isMounted() || this.vehicles.findNearestCycle(this.getPlayerPosition().x, this.getPlayerPosition().z)) {
-			this.toggleMountCycle();
-			return false;
+				this.activeBotCard = {
+					id: a.id,
+					pid: a.pid,
+					daemonClass: a.daemonClass,
+					statusLabel: a.statusLabel,
+					following: Boolean(a.followUser),
+					quickSummary: quick.summaryKey,
+					canFollow: a.daemonClass === 'crawler-guide' || a.daemonClass === 'garbage-collector',
+					scriptRaw: a.script?.raw ?? 'patrol 10; scan; wait 2; loop',
+					scriptRunning: Boolean(a.script?.running),
+					scriptStatus: a.script?.lastStepLabel ?? a.statusLabel
+				};
+				soundEngine.playEnergyPickup();
+				if (ping.message) appState.showToast(ping.message, 3200);
+				this.emitBuilderHud(true);
+				return true;
+			}
 		}
 		return false;
 	}
@@ -2548,6 +2590,154 @@ export class CustomMapWorld implements SceneRuntime {
 	closeActiveBotCard(): void {
 		this.activeBotCard = null;
 		this.emitBuilderHud(true);
+	}
+
+	private sampleWorldSupportY(x: number, z: number): number {
+		if (this.isOsmWorldMap() && this.osmManager) {
+			return this.osmManager.sampleWorldHeight(x, z);
+		}
+		if (this.isArchWorldMap() && this.archManager) {
+			return this.archManager.getGroundHeight(x, z);
+		}
+		return 0;
+	}
+
+	toggleOsmHelperDrone(): boolean {
+		if (!this.isOsmWorldMap() || !this.osmManager) return false;
+		if (this.daemonSystem.getDaemonCount() > 0) {
+			this.daemonSystem.clearDaemons();
+			this.activeBotCard = null;
+			soundEngine.playUiClick();
+			this.emitBuilderHud(true);
+			return false;
+		}
+		const p = this.getPlayerPosition();
+		const hx = p.x - Math.sin(p.yaw) * 3.2;
+		const hz = p.z - Math.cos(p.yaw) * 3.2;
+		const hy = this.sampleWorldSupportY(hx, hz);
+		const a = this.daemonSystem.ensureHelperDroneNear(hx, hy, hz);
+		this.activeBotCard = {
+			id: a.id,
+			pid: a.pid,
+			daemonClass: a.daemonClass,
+			statusLabel: a.statusLabel,
+			following: true,
+			quickSummary: 'bots.quick.guide',
+			canFollow: true,
+			scriptRaw: a.script?.raw ?? 'patrol 10; scan; wait 2; loop',
+			scriptRunning: false,
+			scriptStatus: a.statusLabel
+		};
+		a.followUser = true;
+		soundEngine.playEnergyPickup();
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	/**
+	 * Role 1: Smart Guide & 3D Route Navigation toward nearest OSM POI, City objective, or Waypoint.
+	 */
+	dispatchBotGuide(): boolean {
+		const agent =
+			(this.activeBotCard ? this.daemonSystem.getAgentById(this.activeBotCard.id) : null) ??
+			this.daemonSystem.getPrimaryAgent();
+		if (!agent) return false;
+		const p = this.getPlayerPosition();
+		let target: { x: number; z: number; label: string } | null = null;
+		if (this.waypointTarget && this.waypointTarget.timer > 2) {
+			target = { x: this.waypointTarget.x, z: this.waypointTarget.z, label: 'WAYPOINT' };
+		} else if (this.isOsmWorldMap() && this.osmManager) {
+			const poi = this.osmManager.findNearestPoiInfo(p.x, p.z, 320);
+			if (poi) {
+				target = { x: poi.x, z: poi.z, label: poi.name.slice(0, 18).toUpperCase() };
+			}
+		} else if (this.isLegacyCityMap() && this.cityInteractive) {
+			const markers = this.cityInteractive.getNavMarkers(p.x, p.z, 220);
+			const nextMarker = markers.find((m) => !m.solved) ?? markers[0];
+			if (nextMarker) {
+				target = { x: nextMarker.x, z: nextMarker.z, label: nextMarker.kind.toUpperCase() };
+			}
+		} else if (this.archManager) {
+			const pt = this.archManager.findNearestInterestPoint(p.x, p.z);
+			if (pt) {
+				target = { x: pt.x, z: pt.z, label: pt.kind.toUpperCase() };
+			}
+		}
+		if (!target) {
+			target = {
+				x: p.x - Math.sin(p.yaw) * 45,
+				z: p.z - Math.cos(p.yaw) * 45,
+				label: 'SECTOR SCAN'
+			};
+		}
+		const gy = this.sampleWorldSupportY(target.x, target.z);
+		this.waypointTarget = { x: target.x, y: gy, z: target.z, timer: 60 };
+		this.daemonSystem.setGuideTarget(agent.id, target);
+		if (this.activeBotCard && this.activeBotCard.id === agent.id) {
+			this.activeBotCard = {
+				...this.activeBotCard,
+				following: false,
+				scriptRunning: false,
+				scriptStatus: `GUIDING -> ${target.label}`
+			};
+		}
+		soundEngine.playEnergyPickup();
+		const distM = Math.round(Math.hypot(target.x - p.x, target.z - p.z));
+		appState.showToast(`◆ ${target.label} (${distM}m)`, 2800);
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	/**
+	 * Role 2: Field Technician — repairs nearest dark streetlamp/circuit and recharges player energy/shield.
+	 */
+	dispatchBotRepair(): boolean {
+		const agent =
+			(this.activeBotCard ? this.daemonSystem.getAgentById(this.activeBotCard.id) : null) ??
+			this.daemonSystem.getPrimaryAgent();
+		const p = this.getPlayerPosition();
+		let repairedMsg = '';
+		if (this.isLegacyCityMap() && this.cityInteractive) {
+			const lit = this.cityInteractive.igniteNearestLampAt(p.x, p.z, 55);
+			if (lit.lit && lit.x !== undefined && lit.z !== undefined) {
+				appState.addCredits(20);
+				this.emitSparks(new THREE.Vector3(lit.x, 3.6, lit.z), '#00ff9d', 14);
+				repairedMsg = '+20 CR';
+			}
+		}
+		appState.addEnergy(45);
+		this.botShieldTimer = Math.max(this.botShieldTimer, 6.0);
+		if (agent) {
+			agent.handshakeTimer = 1.2;
+			agent.state = 'SYNC';
+			agent.statusLabel = 'REPAIR + SHIELD';
+			this.emitSparks(new THREE.Vector3(agent.x, agent.y + 1.5, agent.z), '#00ff9d', 12);
+		}
+		soundEngine.playEnergyPickup();
+		appState.showToast(`⚡ +45 EN · 🛡 6s${repairedMsg ? ` · ${repairedMsg}` : ''}`, 2400);
+		this.emitBuilderHud(true);
+		return true;
+	}
+
+	/**
+	 * Role 3: Tactical Vehicle Summoner + OSM 120m Area Scout Sweep.
+	 */
+	dispatchBotSummonVehicle(): boolean {
+		const p = this.getPlayerPosition();
+		const vx = p.x - Math.sin(p.yaw) * 4.2;
+		const vz = p.z - Math.cos(p.yaw) * 4.2;
+		const vy = this.sampleWorldSupportY(vx, vz);
+		const color = this.map.theme || '#00f0ff';
+		this.vehicles.summonNearestOrSpawn(vx, vy, vz, p.yaw, color);
+		this.emitSparks(new THREE.Vector3(vx, vy + 0.9, vz), color, 12);
+		let extra = '';
+		if (this.isOsmWorldMap() && this.osmManager) {
+			const poiCount = this.osmManager.countPoisNear(p.x, p.z, 120);
+			extra = ` · ${poiCount} POI (120m)`;
+		}
+		appState.showToast(`🏍️ VEHICLE READY${extra}`, 2500);
+		this.emitBuilderHud(true);
+		return true;
 	}
 
 	setSelectedVoxelBlock(id: number) {
@@ -4314,7 +4504,7 @@ export class CustomMapWorld implements SceneRuntime {
 					Math.hypot(curPos.x - this.lastUserMoveVec.x, curPos.z - this.lastUserMoveVec.z) / Math.max(0.008, dt);
 				this.lastUserMoveVec.set(curPos.x, curPos.y, curPos.z);
 				const firstFirewall = this.map.objects.find((o) => o.t === 'firewall-bldg');
-				if ((isArch || this.map.infinite) && !this.buildMode) {
+				if ((isArch || this.map.infinite) && !this.isOsmWorldMap() && !this.buildMode && BOT_DENSITY_LIMITS[appState.botDensity] > 0) {
 					this.sectorPopTimer += dt;
 					if (this.sectorPopTimer >= 0.9) {
 						this.sectorPopTimer = 0;
@@ -4341,7 +4531,11 @@ export class CustomMapWorld implements SceneRuntime {
 					ddosActive: wRes.state === 'ddos-storm',
 					shelterPos: firstFirewall ? { x: firstFirewall.x, z: firstFirewall.z } : null,
 					bounds: this.map.infinite ? null : this.map.bounds,
-					sampleGroundY: isArch && this.archManager ? (x, z) => this.archManager!.getGroundHeight(x, z) : undefined
+					sampleGroundY: this.isOsmWorldMap() && this.osmManager
+						? (x, z) => this.osmManager!.sampleWorldHeight(x, z)
+						: isArch && this.archManager
+							? (x, z) => this.archManager!.getGroundHeight(x, z)
+							: undefined
 				});
 				const prevHoveredBot = this.hoveredDaemonLabel;
 				this.hoveredDaemonLabel = daemonRes.hoveredLabel;
@@ -4369,6 +4563,31 @@ export class CustomMapWorld implements SceneRuntime {
 									appState.showToast(`BOT [PID:${ev.pid}] SOKAK LAMBASINI YAKTI! +20 CR`, 2200);
 								}
 							}
+						} else if (ev.event === 'guard-pulse') {
+							this.emitSparks(new THREE.Vector3(ev.x, ev.y + 1.5, ev.z), '#00f0ff', 12);
+							if (Math.hypot(ev.x - curPos.x, ev.z - curPos.z) < 12) {
+								this.botShieldTimer = Math.max(this.botShieldTimer, 4.0);
+							}
+						} else if (ev.event === 'build') {
+							if (!this.isOsmWorldMap() && this.map.objects.length < MAX_MAP_OBJECTS) {
+								const bKind = ev.buildKind ?? 'cube';
+								const obj: MapObjectDef = {
+									t: bKind === 'ramp' ? 'ramp' : 'cube',
+									x: Math.round(ev.x),
+									y: Math.max(0, Math.round(ev.y)),
+									z: Math.round(ev.z),
+									sx: bKind === 'bridge' ? 3 : 2,
+									sy: bKind === 'bridge' ? 0.5 : 2,
+									sz: bKind === 'bridge' ? 4 : 2,
+									c: '#00f0ff'
+								};
+								this.map.objects.push(obj);
+								this.rebuildFromSchema();
+								this.emitLiveOp({ op: 'add-obj', obj });
+							}
+							soundEngine.playEnergyPickup();
+							this.emitSparks(new THREE.Vector3(ev.x, ev.y + 1.2, ev.z), '#00f0ff', 12);
+							appState.showToast(`BOT [PID:${ev.pid}] BUILD OK`, 1800);
 						}
 					}
 					if (this.activeBotCard) {
@@ -4970,7 +5189,12 @@ export class CustomMapWorld implements SceneRuntime {
 		if (this.vehicles.isMounted()) {
 			const exit = this.vehicles.dismount();
 			this.controls.setExternalDrive(false);
-			if (exit) this.controls.setPose(exit.x, exit.y, exit.z, exit.yaw, -0.02);
+			if (exit) {
+				const gy = this.sampleWorldSupportY(exit.x, exit.z);
+				const safeY = Math.max(exit.y, gy + 1.75);
+				this.controls.setPose(exit.x, safeY, exit.z, exit.yaw, -0.02);
+			}
+			this.activeOsmInspect = null;
 			this.emitVehicleHud(0, false, true);
 			return false;
 		}
